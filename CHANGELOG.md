@@ -4,6 +4,9 @@
 
 ## Unreleased — 2026-11-24
 
+- `prepare`의 VFR 안내 문구를 실제 `cfr-proxy`/`prepare` 옵션과 proxy 파일명에 맞추고, 문구 속 명령을 실제 파서로 검사하는 테스트를 추가했습니다.
+- `silence-split`은 사람 검수본(`07_TRANSCRIPTS/transcript_reviewed.srt`)이 없으면 검수 전 자막으로 진행하지 않고 needs_review와 종료 코드 2로 멈춥니다. 검수 전 자막은 `--input-srt`로 직접 지정할 때만 씁니다.
+- `premiere_subtitle_verification.json` 스키마(`contracts/schemas/premiere-subtitle-verification-v1.schema.json`)와 예시, 표준 라이브러리 검증 함수를 추가하고 패키지 검사가 이 검증을 쓰게 했습니다.
 - 기존 VEA Python 엔진, `vea` CLI, Workspace Resolver, config와 회귀 테스트를 clean-history 브랜치에 이전했습니다.
 - Smart Silence 검토용 Premiere UXP 패널과 Node.js 순수 로직 테스트를 이전했습니다.
 - automation_VESupport의 Timeline Plan, Recipe, 이미지·자막·무음 planner, 안전 편집 primitive와 legacy fixture를 범용화해 이전했습니다.

@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:video-editing-automation:premiere-subtitle-verification:v1",
+  "title": "Premiere subtitle verification evidence",
+  "description": "Evidence written to 10_REPORTS/premiere_subtitle_verification.json after a person checks the imported SRT caption track in Premiere. Paths are relative to the VEA project folder. The engine additionally checks that project_id matches project.json, that both paths stay inside the project folder, and that the recorded sha256/size_bytes match the files on disk.",
+  "type": "object",
+  "required": [
+    "status",
+    "project_id",
+    "project_path",
+    "caption_track",
+    "cue_count",
+    "save_evidence",
+    "source_immutability",
+    "observed_samples",
+    "mac_original_project"
+  ],
+  "properties": {
+    "status": { "const": "verified" },
+    "project_id": { "type": "string", "minLength": 1 },
+    "project_path": {
+      "description": "Validation copy of the Premiere project, relative to the VEA project folder.",
+      "type": "string",
+      "minLength": 1
+    },
+    "sequence": { "type": "string", "minLength": 1 },
+    "sequence_duration": {
+      "description": "Sequence duration as HH:MM:SS:FF or HH:MM:SS;FF.",
+      "type": "string",
+      "pattern": "^\\d+:\\d{2}:\\d{2}[:;]\\d{2}$"
+    },
+    "caption_track": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "Subtitle" },
+        "name": { "type": "string", "minLength": 1 }
+      }
+    },
+    "cue_count": { "type": "integer", "minimum": 1 },
+    "save_evidence": {
+      "description": "State of the saved validation copy named by project_path.",
+      "type": "object",
+      "required": ["saved", "title_has_unsaved_marker", "sha256", "size_bytes"],
+      "properties": {
+        "saved": { "const": true },
+        "title_has_unsaved_marker": { "const": false },
+        "sha256": { "$ref": "#/$defs/Sha256" },
+        "size_bytes": { "$ref": "#/$defs/SizeBytes" }
+      }
+    },
+    "source_immutability": {
+      "description": "The original Premiere project, which must be unchanged by validation.",
+      "type": "object",
+      "required": ["unchanged", "path", "sha256", "size_bytes"],
+      "properties": {
+        "unchanged": { "const": true },
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/Sha256" },
+        "size_bytes": { "$ref": "#/$defs/SizeBytes" }
+      }
+    },
+    "observed_samples": {
+      "description": "Caption and video checks; start, middle, end and cut_boundary must each be seen with both caption and video visible.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["point", "caption_visible", "video_visible"],
+        "properties": {
+          "point": { "type": "string", "minLength": 1 },
+          "caption_visible": { "type": "boolean" },
+          "video_visible": { "type": "boolean" }
+        }
+      },
+      "allOf": [
+        { "contains": { "$ref": "#/$defs/VisibleSample", "properties": { "point": { "const": "start" } } } },
+        { "contains": { "$ref": "#/$defs/VisibleSample", "properties": { "point": { "const": "middle" } } } },
+        { "contains": { "$ref": "#/$defs/VisibleSample", "properties": { "point": { "const": "end" } } } },
+        { "contains": { "$ref": "#/$defs/VisibleSample", "properties": { "point": { "const": "cut_boundary" } } } }
+      ]
+    },
+    "mac_original_project": {
+      "description": "The original project handed over for editing was not opened or saved during validation.",
+      "type": "object",
+      "required": ["opened_or_saved_during_validation"],
+      "properties": {
+        "opened_or_saved_during_validation": { "const": false }
+      }
+    }
+  },
+  "$defs": {
+    "Sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "SizeBytes": { "type": "integer", "minimum": 0 },
+    "VisibleSample": {
+      "type": "object",
+      "required": ["point", "caption_visible", "video_visible"],
+      "properties": {
+        "caption_visible": { "const": true },
+        "video_visible": { "const": true }
+      }
+    }
+  }
+}

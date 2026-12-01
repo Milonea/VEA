@@ -11,7 +11,7 @@ from vea.cli import _attach_silence_review_result
 from vea.cli import _update_silence_split_manifest
 
 
-def _project(tmp_path: Path) -> tuple[Path, Path, Path]:
+def _project(tmp_path: Path, *, reviewed: bool = True) -> tuple[Path, Path, Path]:
     project = tmp_path / "VEA"
     premiere = project / "08_PREMIERE" / "verified.prproj"
     premiere.parent.mkdir(parents=True)
@@ -29,13 +29,15 @@ def _project(tmp_path: Path) -> tuple[Path, Path, Path]:
         json.dumps({"fps": {"numerator": 30, "denominator": 1}, "duration_frames": 90, "clips": []}),
         encoding="utf-8",
     )
-    transcript = project / "07_TRANSCRIPTS" / "transcript.srt"
-    transcript.parent.mkdir()
-    transcript.write_text(
+    srt_text = (
         "1\n00:00:00,000 --> 00:00:01,000\n첫 문장\n\n"
-        "2\n00:00:02,000 --> 00:00:02,500\n다음 문장\n",
-        encoding="utf-8",
+        "2\n00:00:02,000 --> 00:00:02,500\n다음 문장\n"
     )
+    (project / "07_TRANSCRIPTS").mkdir()
+    (project / "07_TRANSCRIPTS" / "transcript.srt").write_text(srt_text, encoding="utf-8")
+    transcript = project / "07_TRANSCRIPTS" / "transcript_reviewed.srt"
+    if reviewed:
+        transcript.write_text(srt_text, encoding="utf-8")
     report_dir = project / "10_REPORTS"
     report_dir.mkdir()
     report = {
@@ -59,7 +61,7 @@ def _run(project: Path, *extra: str) -> int:
     return args.handler(args)
 
 
-def test_silence_split_uses_hash_matched_verification_and_existing_srt(tmp_path, capsys):
+def test_silence_split_uses_hash_matched_verification_and_reviewed_srt(tmp_path, capsys):
     project, premiere, transcript = _project(tmp_path)
 
     result = _run(project)
@@ -83,6 +85,28 @@ def test_silence_split_uses_hash_matched_verification_and_existing_srt(tmp_path,
     manifest_assets = {item["path"]: item for item in manifest["assets"]}
     assert manifest_assets["10_REPORTS/silence_split_plan.json"]["generated_at"] == plan["generated_at"]
     assert "후보 1개" in capsys.readouterr().out
+
+
+def test_silence_split_stops_with_needs_review_without_reviewed_srt(tmp_path, capsys):
+    project, _, transcript = _project(tmp_path, reviewed=False)
+
+    result = _run(project)
+
+    assert result == 2
+    assert not transcript.exists()
+    assert "needs_review" in capsys.readouterr().out
+    assert not (project / "10_REPORTS" / "silence_split_plan.json").exists()
+    assert not (project / "10_REPORTS" / "silence_candidates.json").exists()
+
+
+def test_silence_split_accepts_explicit_input_srt_without_reviewed_copy(tmp_path):
+    project, _, _ = _project(tmp_path, reviewed=False)
+
+    result = _run(project, "--input-srt", "07_TRANSCRIPTS/transcript.srt")
+
+    plan = json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text(encoding="utf-8"))
+    assert result == 0
+    assert plan["input"]["path"] == str((project / "07_TRANSCRIPTS" / "transcript.srt").resolve())
 
 
 def test_explicit_unverified_project_does_not_inherit_sequence_or_caption_evidence(tmp_path):

@@ -15,6 +15,7 @@ from .checkpoint import atomic_write_json, atomic_write_text, file_fingerprint
 from .media import MediaInfo
 from .models import FrameRate, TimelineClip
 from .paths import normalize_path, same_path
+from .premiere_verification import validate_premiere_subtitle_verification
 from .project import PROJECT_FOLDERS
 from .validation import validate_project, write_validation_report
 
@@ -144,68 +145,34 @@ def _has_completed_windows_transcription(project_dir: Path) -> bool:
 
 def _has_verified_premiere_subtitles(project_dir: Path, project_id: str | None) -> bool:
     evidence = _read_json_if_present(project_dir / "10_REPORTS" / "premiere_subtitle_verification.json")
-    if evidence.get("status") != "verified" or evidence.get("project_id") != project_id:
+    if validate_premiere_subtitle_verification(evidence):
         return False
-    caption_track = evidence.get("caption_track")
-    if not isinstance(caption_track, dict) or caption_track.get("type") != "Subtitle":
-        return False
-    try:
-        cue_count = int(evidence.get("cue_count") or 0)
-    except (TypeError, ValueError):
-        return False
-    if cue_count <= 0:
+    if evidence["project_id"] != project_id:
         return False
 
     root = project_dir.resolve()
 
-    def resolve_project_path(value: Any) -> Path | None:
-        if not isinstance(value, str) or not value.strip():
+    def resolve_project_path(value: str) -> Path | None:
+        if not value.strip():
             return None
         path = (root / value.replace("/", os.sep)).resolve()
         return path if path.is_relative_to(root) else None
 
-    save_evidence = evidence.get("save_evidence")
-    source_evidence = evidence.get("source_immutability")
-    if not isinstance(save_evidence, dict) or not isinstance(source_evidence, dict):
-        return False
-    if save_evidence.get("saved") is not True or save_evidence.get("title_has_unsaved_marker") is not False:
-        return False
-    if source_evidence.get("unchanged") is not True:
-        return False
-
-    validation_project = resolve_project_path(evidence.get("project_path"))
-    original_project = resolve_project_path(source_evidence.get("path"))
+    save_evidence = evidence["save_evidence"]
+    source_evidence = evidence["source_immutability"]
+    validation_project = resolve_project_path(evidence["project_path"])
+    original_project = resolve_project_path(source_evidence["path"])
     if validation_project is None or original_project is None:
         return False
     if not validation_project.is_file() or not original_project.is_file():
         return False
-    if _sha256(validation_project) != save_evidence.get("sha256"):
+    if _sha256(validation_project) != save_evidence["sha256"]:
         return False
-    if validation_project.stat().st_size != save_evidence.get("size_bytes"):
+    if validation_project.stat().st_size != save_evidence["size_bytes"]:
         return False
-    if _sha256(original_project) != source_evidence.get("sha256"):
+    if _sha256(original_project) != source_evidence["sha256"]:
         return False
-    if original_project.stat().st_size != source_evidence.get("size_bytes"):
-        return False
-
-    samples = evidence.get("observed_samples")
-    if not isinstance(samples, list):
-        return False
-    verified_points = {
-        sample.get("point")
-        for sample in samples
-        if isinstance(sample, dict)
-        and sample.get("caption_visible") is True
-        and sample.get("video_visible") is True
-    }
-    if not {"start", "middle", "end", "cut_boundary"}.issubset(verified_points):
-        return False
-
-    original_project_evidence = evidence.get("mac_original_project")
-    return (
-        isinstance(original_project_evidence, dict)
-        and original_project_evidence.get("opened_or_saved_during_validation") is False
-    )
+    return original_project.stat().st_size == source_evidence["size_bytes"]
 
 
 def premiere_verification_status(project_dir: str | Path) -> str:

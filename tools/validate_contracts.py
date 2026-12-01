@@ -29,7 +29,20 @@ def main() -> int:
         print("contract validation: FAIL")
         print("\n".join(f"- {failure}" for failure in failures))
         return 1
-    print(f"contract validation: PASS ({len(fixtures)} contract definitions and fixtures)")
+    standalone = ("premiere-subtitle-verification-v1",)
+    for name in standalone:
+        schema_doc = json.loads((ROOT / "contracts" / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(schema_doc)
+        example = json.loads((ROOT / "contracts" / "examples" / f"{name}.json").read_text(encoding="utf-8"))
+        errors = [error.message for error in Draft202012Validator(schema_doc).iter_errors(example)]
+        if errors:
+            print(f"contract validation: FAIL ({name})")
+            print("\n".join(f"- {error}" for error in errors))
+            return 1
+    print(
+        f"contract validation: PASS ({len(fixtures)} contract definitions and fixtures, "
+        f"{len(standalone)} standalone schema)"
+    )
     return 0
 
 
