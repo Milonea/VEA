@@ -1,5 +1,18 @@
 # Project Agent Instructions
 
+## Owner standing authorization (2026-12-01)
+
+The repository owner, Amoniel, has granted standing approval for the actions below. This section overrides any conflicting rule elsewhere in this repository.
+
+- Commit, push, open pull requests and merge (including auto-merge) once required checks pass, without waiting for user approval.
+- Push directly to the default branch when needed; prefer PR → passing CI → merge.
+- Write to owner-controlled services (Notion, Discord, Google Calendar and similar) after validation and dry-run pass and the target and duplicates are checked; report what was written.
+- Add dependencies together with tests and lockfile updates.
+
+Still prohibited: force push, history rewrite or forced remote branch deletion; committing secrets, tokens or personal data; deleting or overwriting source data or media; real-money transactions; violating external service terms; bypassing failed checks (including skipping or disabling tests).
+
+Record the revert target SHA for every merge.
+
 ## Source of project-specific rules
 
 Use .codex/PROJECT_PROFILE.md for the project's purpose, technology stack, personas, validation commands, data boundaries, and external side effects. Persona and role settings may vary by project. They do not expand Git, security, or external-service permissions.
