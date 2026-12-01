@@ -21,9 +21,14 @@
 
 | 읽는 곳 | 쓰는 필드 | 결과 |
 | --- | --- | --- |
-| 전달 패키지 검증 (`prepare`, `handoff`, `verify`, `relink` 등) | 스키마 필수 필드 전부 + 파일 대조 | `manifest.json`의 `compatibility.premiere_import_verified`, `validation.md`와 `codex_handoff.md`의 "Premiere 앱 검증" 상태 |
+| 전달 패키지 검증 | 스키마 필수 필드 전부 + 파일 대조 | 결과가 기록되는 곳은 명령마다 다릅니다(아래 설명) |
 | `vea silence-split` | `status`, `project_path`, `save_evidence.sha256`, `save_evidence.size_bytes`, `sequence`, `sequence_duration`, `cue_count`, `caption_track.name` | 기준 `.prproj`, 시퀀스 이름, 길이, 캡션 트랙 이름을 자동으로 정하고, 자막 수가 다르면 needs_review로 멈춥니다 |
 | 버전 인덱스 (`vea project ...`) | `status`, `project_path`, `save_evidence.sha256`, `save_evidence.size_bytes`, `verified_at` | 해당 `.prproj` 버전을 `verified`로 표시합니다 |
+
+전달 패키지 검증 결과가 기록되는 곳:
+
+- **`vea verify`**: `10_REPORTS/validation.md`의 "Premiere 앱 검증" 줄과 `10_REPORTS/codex_handoff.md`만 갱신합니다. `manifest.json`의 `compatibility.premiere_import_verified`는 바꾸지 않습니다(manifest에는 `codex_handoff.md`의 해시만 반영).
+- **패키지를 만드는 명령**: `manifest.json`의 `compatibility.premiere_import_verified`는 패키지를 다시 만들 때만 갱신됩니다. `vea handoff`가 대표적이고, 같은 패키지 생성 단계를 거치는 `prepare`/`resume`/`roughcut`, `audio`, `transcribe`, `relink`도 갱신합니다. JSON을 작성한 뒤 manifest에 반영하려면 `vea handoff <PROJECT>`를 실행합니다.
 
 전달 패키지 검증은 두 단계입니다.
 
@@ -93,7 +98,19 @@ Windows PowerShell (`Get-FileHash`는 대문자를 출력하므로 `ToLower()`�
 python -c "import hashlib, pathlib, sys; p = pathlib.Path(sys.argv[1]); print(hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_size)" 08_PREMIERE/Show_VALIDATION.prproj
 ```
 
-`source_immutability`에 적을 원래 프로젝트도 같은 방법으로 계산합니다. 해시를 구한 뒤에는 Premiere에서 그 파일을 다시 저장하지 마세요. `project_path`에는 Premiere 자동 저장 사본이 아니라 직접 저장한 파일을 적습니다.
+해시를 구한 뒤에는 Premiere에서 그 파일을 다시 저장하지 마세요. `project_path`에는 Premiere 자동 저장 사본이 아니라 직접 저장한 파일을 적습니다.
+
+### 4.1 `source_immutability`: 검증 전후 비교
+
+`source_immutability`는 검증 작업이 원래 프로젝트를 바꾸지 않았다는 증빙입니다. 검증이 끝난 뒤 한 번만 계산하면 "바뀌지 않았다"를 보여 줄 수 없으므로, 전후 두 번 계산해 비교합니다.
+
+1. **검증 시작 전**: 원래 프로젝트(예: `08_PREMIERE/Show.prproj`)의 SHA-256과 크기를 위 방법으로 계산해 따로 적어 둡니다. 이 파일은 Premiere에서 열기 전에 계산합니다.
+2. 원래 프로젝트를 Premiere에서 연 경우에는 고치지 말고 곧바로 **다른 이름으로 저장**해 검증용 사본(`project_path`)을 만듭니다. 이후 작업은 사본에서만 합니다.
+3. **검증과 사본 저장이 끝난 뒤**: 원래 프로젝트의 SHA-256과 크기를 다시 계산합니다.
+4. 1번과 3번 값이 **둘 다 같을 때만** `source_immutability`에 `path`, 그 `sha256`, `size_bytes`를 적고 `unchanged`를 `true`로 둡니다.
+5. 값이 다르면 원래 프로젝트가 바뀐 것입니다. `unchanged`를 `true`로 적지 말고, 원래 프로젝트를 버전 인덱스나 백업에서 확인한 뒤 검증을 다시 합니다.
+
+엔진은 4번에 적은 해시·크기를 현재 파일과 다시 대조합니다. 검증 전 값은 엔진이 알 수 없으므로 1번 기록은 사람이 보관합니다.
 
 ## 5. 예시
 
@@ -135,10 +152,12 @@ PR #3의 예시 파일(`contracts/examples/premiere-subtitle-verification-v1.jso
 
 ```bash
 vea verify <PROJECT>
+vea handoff <PROJECT>
 vea silence-split <PROJECT>
 ```
 
 - `vea verify`가 쓰는 `10_REPORTS/validation.md`의 "Premiere 앱 검증"이 `미수행`이 아니면 스키마 검사와 프로젝트 대조를 모두 통과한 것입니다.
+- `manifest.json`의 `compatibility.premiere_import_verified`까지 `true`로 반영하려면 `vea handoff <PROJECT>`를 실행합니다. `vea verify`만으로는 이 값이 바뀌지 않습니다.
 - `vea silence-split`이 만든 `10_REPORTS/silence_split_validation.md`의 "기준본 검증 일치"가 `예`이면 분할 계획 쪽 대조를 통과한 것입니다.
 - PR #3 병합 후에는 Python에서 `validate_premiere_subtitle_verification()`을 직접 불러 스키마 오류 목록을 볼 수 있습니다. 빈 목록이면 형식이 맞습니다. 이 함수를 부르는 CLI 명령은 아직 없습니다.
 
