@@ -1,10 +1,13 @@
 # Premiere 자막 검증 JSON 작성 절차
 
-> **메모: 스키마 확정 시 맞춤 예정.** `premiere_subtitle_verification.json`의 공식 JSON Schema는 아직 없습니다(작업 중). 이 문서는 현재 코드의 검사 조건을 기준으로 씁니다. 스키마가 확정되면 필드 이름, 필수 여부, 예시를 스키마에 맞춰 고칩니다.
+> **메모: 스키마는 PR #3에서 정의되며 아직 병합 전입니다.** 이 문서의 필드 규칙은 PR #3(head `624a4d2`)의 스키마 초안에 맞췄습니다. 아래 경로는 PR #3이 병합된 뒤에 저장소에서 유효합니다. 스키마가 병합 전에 바뀌면 이 문서도 다시 맞춥니다.
+>
+> - 스키마: `contracts/schemas/premiere-subtitle-verification-v1.schema.json`
+> - 예시(템플릿): `contracts/examples/premiere-subtitle-verification-v1.json` (템플릿을 만드는 명령은 따로 없습니다. 이 파일을 복사해 고칩니다)
+> - 검증 코드: `engine/src/vea/premiere_verification.py`의 `validate_premiere_subtitle_verification()`. `engine/src/vea/package.py`의 `_has_verified_premiere_subtitles()`가 이 함수를 씁니다
 
-기준 코드:
+다른 기준 코드:
 
-- `engine/src/vea/package.py`의 `_has_verified_premiere_subtitles()` (전달 패키지 검증)
 - `engine/src/vea/cli.py`의 `_command_silence_split()` (`vea silence-split`의 기준본 선택)
 - `engine/src/vea/versioning.py`의 `_verified_evidence()` (버전 인덱스의 `verified` 표시)
 
@@ -18,11 +21,16 @@
 
 | 읽는 곳 | 쓰는 필드 | 결과 |
 | --- | --- | --- |
+| 전달 패키지 검증 (`prepare`, `handoff`, `verify`, `relink` 등) | 스키마 필수 필드 전부 + 파일 대조 | `manifest.json`의 `compatibility.premiere_import_verified`, `validation.md`와 `codex_handoff.md`의 "Premiere 앱 검증" 상태 |
 | `vea silence-split` | `status`, `project_path`, `save_evidence.sha256`, `save_evidence.size_bytes`, `sequence`, `sequence_duration`, `cue_count`, `caption_track.name` | 기준 `.prproj`, 시퀀스 이름, 길이, 캡션 트랙 이름을 자동으로 정하고, 자막 수가 다르면 needs_review로 멈춥니다 |
-| 전달 패키지 검증 (`prepare`, `handoff`, `verify`, `relink` 등) | 아래 2절의 **모든** 필드 | `manifest.json`의 `compatibility.premiere_import_verified`, `validation.md`와 `codex_handoff.md`의 "Premiere 앱 검증" 상태 |
 | 버전 인덱스 (`vea project ...`) | `status`, `project_path`, `save_evidence.sha256`, `save_evidence.size_bytes`, `verified_at` | 해당 `.prproj` 버전을 `verified`로 표시합니다 |
 
-전달 패키지 검증이 가장 엄격합니다. `silence-split`에 필요한 필드만 채우면 분할 계획은 만들어지지만, 패키지 쪽에서는 "미수행"으로 남습니다.
+전달 패키지 검증은 두 단계입니다.
+
+1. **스키마 검사**: 필드 형식과 값이 스키마를 따르는지 봅니다(`validate_premiere_subtitle_verification()`).
+2. **프로젝트 대조**: `project_id`가 `project.json`과 같은지, `project_path`와 `source_immutability.path`가 프로젝트 폴더 안의 실제 파일인지, 기록한 `sha256`·`size_bytes`가 디스크의 파일과 같은지 봅니다. 이 단계는 스키마로 표현되지 않습니다.
+
+`silence-split`은 위 표의 필드만 직접 읽습니다. 그래서 스키마 검사를 통과하지 못해도 분할 계획은 만들어질 수 있지만, 패키지 쪽에서는 "미수행"으로 남습니다. 스키마의 필수 필드를 모두 채우세요.
 
 ## 2. 언제 작성하나
 
@@ -32,93 +40,93 @@
 
 ## 3. 필드
 
-| 필드 | 형식 | 의미와 값 구하는 법 | 검사하는 곳 |
-| --- | --- | --- | --- |
-| `status` | 문자열 `"verified"` | 확인을 마쳤을 때만 `"verified"`. 다른 값이면 세 곳 모두 무시합니다 | 전부 |
-| `project_id` | 문자열 | `<PROJECT>/project.json`의 `project_id` 값을 그대로 복사 | 패키지 |
-| `project_path` | 프로젝트 기준 상대 경로, `/` 구분 | 자막을 확인하고 저장한 `.prproj`. 예: `08_PREMIERE/Show_SUBTITLE_CHECK.prproj`. 프로젝트 폴더 밖이면 무시됩니다 | 전부 |
-| `sequence` | 문자열 | 확인한 시퀀스 이름(Premiere 표시 그대로) | silence-split |
-| `sequence_duration` | `HH:MM:SS:FF` 또는 드롭프레임 `HH:MM:SS;FF` | Premiere 시퀀스 길이 타임코드. 선택 항목이지만 형식이 틀리면 `silence-split`이 실패합니다 | silence-split |
-| `cue_count` | 정수, 1 이상 | Premiere 캡션 트랙의 자막 개수. `silence-split` 입력 SRT의 자막 수와 같아야 합니다 | 패키지, silence-split |
-| `caption_track.name` | 문자열 | 캡션 트랙 이름(예: `C1`) | silence-split |
-| `caption_track.type` | 문자열 `"Subtitle"` | 캡션 트랙 형식. 대소문자까지 정확히 `Subtitle` | 패키지 |
-| `save_evidence.saved` | `true` | 저장을 마쳤는지 | 패키지 |
-| `save_evidence.title_has_unsaved_marker` | `false` | 저장 후 Premiere 창 제목에 미저장 표시(`*`)가 없었는지 | 패키지 |
-| `save_evidence.sha256` | 소문자 16진수 64자 | `project_path` 파일의 SHA-256(4절) | 전부 |
-| `save_evidence.size_bytes` | 정수 | `project_path` 파일 크기(바이트) | 전부 |
-| `save_evidence.last_write_time_utc` | ISO 8601 문자열 | 선택. `verified_at`이 없을 때 버전 인덱스가 확인 시각으로 씁니다 | 버전 인덱스 |
-| `source_immutability.path` | 프로젝트 기준 상대 경로 | 검증 작업 **전** 기준본 `.prproj`(예: 러프컷 XML을 가져와 저장한 파일). 프로젝트 안에 있어야 합니다 | 패키지 |
-| `source_immutability.sha256` | 소문자 16진수 64자 | 위 파일의 현재 SHA-256 | 패키지 |
-| `source_immutability.size_bytes` | 정수 | 위 파일 크기 | 패키지 |
-| `source_immutability.unchanged` | `true` | 검증 중 기준본을 바꾸지 않았음을 확인 | 패키지 |
-| `observed_samples` | 배열 | 화면 확인 지점 목록. `point`가 `start`, `middle`, `end`, `cut_boundary` 네 개를 모두 포함하고, 각 항목의 `caption_visible`과 `video_visible`이 `true`여야 합니다 | 패키지 |
-| `mac_original_project.opened_or_saved_during_validation` | `false` | 다른 컴퓨터의 원래 프로젝트를 검증 중 열거나 저장하지 않았음. 필드 이름이 특정 운영 시나리오(Windows에서 검증, Mac 원본)에 묶여 있습니다. 스키마 확정 때 바뀔 수 있습니다 | 패키지 |
-| `verified_at` | ISO 8601 문자열 | 선택. 확인 시각 | 버전 인덱스 |
+"스키마" 열의 **필수**는 스키마 `required`에 있는 필드입니다. 필수 객체 안의 하위 필드도 같은 방식으로 표시했습니다.
+
+| 필드 | 스키마 | 형식 | 의미와 값 구하는 법 | 쓰는 곳 |
+| --- | --- | --- | --- | --- |
+| `status` | 필수 | 상수 `"verified"` | 확인을 마쳤을 때만 씁니다. 다른 값이면 세 곳 모두 무시합니다 | 전부 |
+| `project_id` | 필수 | 빈 문자열이 아닌 문자열 | `<PROJECT>/project.json`의 `project_id` 값을 그대로 복사. 다르면 프로젝트 대조에서 실패합니다 | 패키지 |
+| `project_path` | 필수 | 빈 문자열이 아닌 문자열 | 자막을 확인하고 저장한 검증용 `.prproj`의 프로젝트 기준 상대 경로, `/` 구분. 예: `08_PREMIERE/Show_VALIDATION.prproj`. 프로젝트 폴더 밖이면 무시됩니다 | 전부 |
+| `sequence` | 선택 | 빈 문자열이 아닌 문자열 | 확인한 시퀀스 이름(Premiere 표시 그대로). 없으면 `silence-split`에 `--sequence-name`이 필요합니다 | silence-split |
+| `sequence_duration` | 선택 | `HH:MM:SS:FF` 또는 드롭프레임 `HH:MM:SS;FF` (패턴 `^\d+:\d{2}:\d{2}[:;]\d{2}$`) | Premiere 시퀀스 길이 타임코드 | silence-split |
+| `caption_track` | 필수 | 객체 | 아래 두 하위 필드 | — |
+| `caption_track.type` | 필수 | 상수 `"Subtitle"` | 캡션 트랙 형식. 대소문자까지 정확히 `Subtitle` | 패키지 |
+| `caption_track.name` | 선택 | 빈 문자열이 아닌 문자열 | 캡션 트랙 이름(예: `C1`) | silence-split |
+| `cue_count` | 필수 | 정수, 1 이상. **문자열 `"218"`은 거부** | Premiere 캡션 트랙의 자막 개수. `silence-split` 입력 SRT의 자막 수와 같아야 합니다 | 패키지, silence-split |
+| `save_evidence` | 필수 | 객체 | `project_path` 파일(검증용 사본)의 저장 상태 | — |
+| `save_evidence.saved` | 필수 | 상수 `true` | 저장을 마쳤는지 | 패키지 |
+| `save_evidence.title_has_unsaved_marker` | 필수 | 상수 `false` | 저장 후 Premiere 창 제목에 미저장 표시(`*`)가 없었는지 | 패키지 |
+| `save_evidence.sha256` | 필수 | 소문자 16진수 64자 (`^[0-9a-f]{64}$`) | `project_path` 파일의 SHA-256(4절) | 전부 |
+| `save_evidence.size_bytes` | 필수 | 0 이상의 정수 | `project_path` 파일 크기(바이트) | 전부 |
+| `source_immutability` | 필수 | 객체 | 검증으로 바뀌면 안 되는 원래 Premiere 프로젝트의 상태 | — |
+| `source_immutability.unchanged` | 필수 | 상수 `true` | 검증 중 원래 프로젝트를 바꾸지 않았음을 확인 | 패키지 |
+| `source_immutability.path` | 필수 | 빈 문자열이 아닌 문자열 | 원래 Premiere 프로젝트의 프로젝트 기준 상대 경로(예: 러프컷 XML을 가져와 저장한 `08_PREMIERE/Show.prproj`). 프로젝트 안의 실제 파일이어야 합니다 | 패키지 |
+| `source_immutability.sha256` | 필수 | 소문자 16진수 64자 | 위 파일의 현재 SHA-256 | 패키지 |
+| `source_immutability.size_bytes` | 필수 | 0 이상의 정수 | 위 파일 크기 | 패키지 |
+| `observed_samples` | 필수 | 배열 | 화면 확인 지점 목록. 항목마다 `point`(빈 문자열이 아닌 문자열), `caption_visible`(boolean), `video_visible`(boolean)이 필수입니다. `start`, `middle`, `end`, `cut_boundary` 네 지점마다 `caption_visible`과 `video_visible`이 모두 `true`인 항목이 하나 이상 있어야 합니다. 다른 지점을 더 적어도 됩니다 | 패키지 |
+| `mac_original_project` | 필수 | 객체 | 편집을 맡긴 원래 프로젝트를 검증 중 열거나 저장하지 않았음 | — |
+| `mac_original_project.opened_or_saved_during_validation` | 필수 | 상수 `false` | 위 내용을 확인한 값. 필드 이름은 스키마 초안 그대로입니다 | 패키지 |
+| `verified_at` | 스키마에 없음 | ISO 8601 문자열 | 확인 시각. 스키마가 추가 필드를 막지 않아 함께 적을 수 있고, 버전 인덱스가 확인 시각으로 씁니다 | 버전 인덱스 |
+| `save_evidence.last_write_time_utc` | 스키마에 없음 | ISO 8601 문자열 | `verified_at`이 없을 때 버전 인덱스가 대신 씁니다 | 버전 인덱스 |
 
 ## 4. 해시와 크기 구하기
 
-프로젝트 폴더에서 실행합니다. 결과의 해시는 **소문자**로 적습니다.
+프로젝트 폴더에서 실행합니다. 스키마는 해시를 **소문자**로만 받습니다.
 
 macOS:
 
 ```bash
-shasum -a 256 08_PREMIERE/Show_SUBTITLE_CHECK.prproj
-stat -f %z 08_PREMIERE/Show_SUBTITLE_CHECK.prproj
+shasum -a 256 08_PREMIERE/Show_VALIDATION.prproj
+stat -f %z 08_PREMIERE/Show_VALIDATION.prproj
 ```
 
 Windows PowerShell (`Get-FileHash`는 대문자를 출력하므로 `ToLower()`가 필요합니다):
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 .\08_PREMIERE\Show_SUBTITLE_CHECK.prproj).Hash.ToLower()
-(Get-Item .\08_PREMIERE\Show_SUBTITLE_CHECK.prproj).Length
+(Get-FileHash -Algorithm SHA256 .\08_PREMIERE\Show_VALIDATION.prproj).Hash.ToLower()
+(Get-Item .\08_PREMIERE\Show_VALIDATION.prproj).Length
 ```
 
 공통(Python):
 
 ```bash
-python -c "import hashlib, pathlib, sys; p = pathlib.Path(sys.argv[1]); print(hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_size)" 08_PREMIERE/Show_SUBTITLE_CHECK.prproj
+python -c "import hashlib, pathlib, sys; p = pathlib.Path(sys.argv[1]); print(hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_size)" 08_PREMIERE/Show_VALIDATION.prproj
 ```
 
-해시를 구한 뒤에는 Premiere에서 그 파일을 다시 저장하지 마세요. `project_path`에는 Premiere 자동 저장 사본이 아니라 직접 저장한 파일을 적습니다.
+`source_immutability`에 적을 원래 프로젝트도 같은 방법으로 계산합니다. 해시를 구한 뒤에는 Premiere에서 그 파일을 다시 저장하지 마세요. `project_path`에는 Premiere 자동 저장 사본이 아니라 직접 저장한 파일을 적습니다.
 
 ## 5. 예시
 
-해시와 크기는 자리표시 값입니다. 실제 값으로 바꾸세요.
+PR #3의 예시 파일(`contracts/examples/premiere-subtitle-verification-v1.json`)과 같은 구조입니다. 마지막 `verified_at`만 스키마 밖 선택 필드로 더했습니다. `project_id`, 해시, 크기는 자리표시 값이니 실제 값으로 바꾸세요.
 
 ```json
 {
   "status": "verified",
   "project_id": "0123456789ab",
-  "project_path": "08_PREMIERE/Show_SUBTITLE_CHECK.prproj",
+  "project_path": "08_PREMIERE/Show_VALIDATION.prproj",
   "sequence": "Show_ROUGHCUT",
   "sequence_duration": "00:12:34:15",
+  "caption_track": { "type": "Subtitle", "name": "C1" },
   "cue_count": 218,
-  "caption_track": {
-    "name": "C1",
-    "type": "Subtitle"
-  },
   "save_evidence": {
     "saved": true,
     "title_has_unsaved_marker": false,
-    "sha256": "<project_path 파일의 SHA-256, 소문자 64자>",
-    "size_bytes": 1234567,
-    "last_write_time_utc": "2026-12-02T05:30:00Z"
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+    "size_bytes": 1234567
   },
   "source_immutability": {
-    "path": "08_PREMIERE/Show_ROUGHCUT.prproj",
-    "sha256": "<기준본 파일의 SHA-256, 소문자 64자>",
-    "size_bytes": 1200000,
-    "unchanged": true
+    "unchanged": true,
+    "path": "08_PREMIERE/Show.prproj",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+    "size_bytes": 1200000
   },
   "observed_samples": [
-    {"point": "start", "caption_visible": true, "video_visible": true},
-    {"point": "middle", "caption_visible": true, "video_visible": true},
-    {"point": "end", "caption_visible": true, "video_visible": true},
-    {"point": "cut_boundary", "caption_visible": true, "video_visible": true}
+    { "point": "start", "caption_visible": true, "video_visible": true },
+    { "point": "middle", "caption_visible": true, "video_visible": true },
+    { "point": "end", "caption_visible": true, "video_visible": true },
+    { "point": "cut_boundary", "caption_visible": true, "video_visible": true }
   ],
-  "mac_original_project": {
-    "opened_or_saved_during_validation": false
-  },
+  "mac_original_project": { "opened_or_saved_during_validation": false },
   "verified_at": "2026-12-02T14:30:00+09:00"
 }
 ```
@@ -130,18 +138,28 @@ vea verify <PROJECT>
 vea silence-split <PROJECT>
 ```
 
-- `vea verify`가 쓰는 `10_REPORTS/validation.md`의 "Premiere 앱 검증"이 `미수행`이 아니면 패키지 검사를 통과한 것입니다.
+- `vea verify`가 쓰는 `10_REPORTS/validation.md`의 "Premiere 앱 검증"이 `미수행`이 아니면 스키마 검사와 프로젝트 대조를 모두 통과한 것입니다.
 - `vea silence-split`이 만든 `10_REPORTS/silence_split_validation.md`의 "기준본 검증 일치"가 `예`이면 분할 계획 쪽 대조를 통과한 것입니다.
+- PR #3 병합 후에는 Python에서 `validate_premiere_subtitle_verification()`을 직접 불러 스키마 오류 목록을 볼 수 있습니다. 빈 목록이면 형식이 맞습니다. 이 함수를 부르는 CLI 명령은 아직 없습니다.
 
 ## 6. 흔한 오류
 
+스키마 검사 오류 문구는 `validate_premiere_subtitle_verification()`이 돌려주는 메시지입니다(영문).
+
 | 증상 | 원인 | 해결 |
 | --- | --- | --- |
+| `validation.md`의 Premiere 앱 검증이 계속 `미수행` | 스키마 검사 또는 프로젝트 대조 중 하나라도 실패 | 아래 항목과 3절 표를 한 줄씩 대조합니다 |
+| `missing required field: ...` | 스키마 필수 필드 누락. 자주 빠지는 것: `source_immutability`, `observed_samples`, `mac_original_project` | 5절 예시 구조대로 채웁니다 |
+| `cue_count must be an integer of at least 1` | `"218"`처럼 문자열로 적었거나 0 | 따옴표 없는 정수로 적습니다 |
+| `save_evidence.sha256 must be 64 lowercase hex characters` | PowerShell 대문자 출력을 그대로 붙임, 앞뒤 공백, 파일 이름까지 붙여 넣음 | 4절대로 소문자 64자만 적습니다 |
+| `save_evidence.size_bytes must be a non-negative integer` | 크기를 문자열이나 `1.2MB`처럼 적음 | 바이트 단위 정수로 적습니다 |
+| `caption_track.type must be 'Subtitle'` | `subtitle`, `Subtitles`, `SRT` 등 | 정확히 `Subtitle` |
+| `observed_samples must show caption and video visible at: ...` | 네 지점 중 일부 누락, `point` 철자 오류(`cut-boundary` 등), `true` 대신 `"true"` | `start`, `middle`, `end`, `cut_boundary` 네 개를 boolean `true`로 적습니다 |
+| `sequence_duration must look like HH:MM:SS:FF` | 초 단위 숫자, 프레임 자리 누락 | 타임코드로 고치거나 필드를 빼고 `silence-split`에 `--sequence-duration`(초)을 줍니다. 현재 `silence-split`도 같은 형식 오류에 `Premiere 시퀀스 길이 타임코드를 읽을 수 없습니다`로 실패합니다 |
+| 스키마는 통과하는데 계속 `미수행` | 프로젝트 대조 실패: `project_id` 불일치, 경로가 프로젝트 밖이거나 파일 없음, 해시·크기가 현재 파일과 다름 | `project.json`의 `project_id`와 두 파일의 해시·크기를 다시 확인합니다 |
 | `silence-split`: `Premiere 검증 리포트의 파일 해시가 현재 기준본과 다릅니다.` | JSON 작성 후 `.prproj`를 다시 저장했거나, 해시·크기를 잘못 적음 | 4절로 다시 계산해 `save_evidence`를 고칩니다 |
 | `silence-split`: `Premiere 기준본 검증 리포트가 없습니다.` | 파일이 없거나 `status`가 `verified`가 아니거나 `project_path`가 비어 있음 | 파일 이름과 위치(`10_REPORTS/premiere_subtitle_verification.json`), `status`를 확인합니다 |
 | `silence-split`: `Premiere 기준 프로젝트는 VEA 프로젝트 폴더 안에 있어야 합니다.` | `project_path`가 프로젝트 밖을 가리킴 | `.prproj`를 `08_PREMIERE`에 저장하고 상대 경로를 씁니다 |
-| `silence-split`: `Premiere 시퀀스 길이 타임코드를 읽을 수 없습니다` | `sequence_duration` 형식 오류(초 단위 숫자, 프레임 자리 누락 등) | `HH:MM:SS:FF`로 고치거나 필드를 빼고 `--sequence-duration`(초)을 줍니다 |
-| `silence-split` 코드 2, `verified_caption_count_mismatch` | `cue_count`와 입력 SRT 자막 수가 다름. 입력이 `transcript_reviewed.srt`가 아닌 다른 파일로 잡혔을 수 있음 | `--input-srt 07_TRANSCRIPTS/transcript_reviewed.srt`를 명시하고 Premiere의 자막 수를 다시 셉니다 |
-| `validation.md`의 Premiere 앱 검증이 계속 `미수행` | 패키지 쪽 필드 중 하나라도 조건을 못 맞춤. 자주 틀리는 것: `project_id` 불일치, `caption_track.type` 대소문자, 해시 대문자, `size_bytes`를 문자열로 적음, `observed_samples` 네 지점 중 누락, `source_immutability.path` 파일이 없음 | 3절 표를 한 줄씩 대조합니다 |
+| `silence-split` 코드 2, `verified_caption_count_mismatch` | `cue_count`와 입력 SRT 자막 수가 다름 | 입력이 `transcript_reviewed.srt`인지 확인하고 Premiere의 자막 수를 다시 셉니다 |
 | 버전 목록에서 `verified`가 붙지 않음 | 해시·크기 불일치, 또는 `project_path`가 등록한 파일과 다름 | 등록한 파일과 같은 경로인지 확인하고 해시를 다시 계산합니다 |
 | JSON을 읽지 못함 | 문법 오류(마지막 쉼표, 따옴표), UTF-8이 아닌 인코딩 | JSON 검사기로 확인하고 UTF-8로 저장합니다 |

@@ -109,7 +109,7 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 
 `prepare`가 VFR을 의심하면 코드 2로 멈추고 안내 문구를 출력합니다.
 
-> **주의**: 현재 `prepare`가 출력하는 안내 문구의 `vea cfr-proxy SOURCE --output ...`은 실제 파서와 맞지 않습니다. `cfr-proxy`에는 `--output` 옵션이 없고 `--project-dir`이 필수입니다. 아래의 실제 명령을 쓰세요. 코드의 안내 문구 수정은 하레 담당 작업입니다.
+> **주의**: 현재 `prepare`가 출력하는 안내 문구의 `vea cfr-proxy SOURCE --output ...`은 실제 파서와 맞지 않습니다. `cfr-proxy`에는 `--output` 옵션이 없고 `--project-dir`이 필수입니다. 아래의 실제 명령을 쓰세요. 코드의 안내 문구 수정은 하레 담당 작업입니다(PR #3, 병합 전).
 
 ```bash
 vea cfr-proxy <SOURCE> --project-dir <PROJECT>
@@ -225,7 +225,7 @@ vea silence-split <PROJECT> --premiere-project 08_PREMIERE/<기준본>.prproj --
 - 결과가 이미 있고 입력이나 설정이 바뀌었으면 실패합니다. 갱신할 때만 `--overwrite`를 붙입니다.
 - `auto_delete=true`나 보존 설정을 끄는 설정은 항상 거부됩니다.
 
-> **주의**: `--input-srt`를 주지 않으면 `transcript_reviewed.srt` → `transcript.srt` → `transcript_after_ai_review.srt` 순서로 처음 있는 파일을 씁니다. `transcript_reviewed.srt`가 없으면 **사람 검수 전의 `transcript.srt`로 경고 없이 진행**합니다. 실행 전에 `transcript_reviewed.srt`가 있는지 확인하거나 `--input-srt 07_TRANSCRIPTS/transcript_reviewed.srt`를 명시하세요. 생성된 `silence_split_validation.md`의 "입력 자막" 줄로 실제 입력을 다시 확인합니다.
+> **주의**: `--input-srt`를 주지 않으면 `transcript_reviewed.srt` → `transcript.srt` → `transcript_after_ai_review.srt` 순서로 처음 있는 파일을 씁니다. `transcript_reviewed.srt`가 없으면 **사람 검수 전의 `transcript.srt`로 경고 없이 진행**합니다. 실행 전에 `transcript_reviewed.srt`가 있는지 확인하거나 `--input-srt 07_TRANSCRIPTS/transcript_reviewed.srt`를 명시하세요. 생성된 `silence_split_validation.md`의 "입력 자막" 줄로 실제 입력을 다시 확인합니다. PR #3(병합 전)은 이 폴백을 없애고, 검수본이 없으면 needs_review(코드 2)로 멈추게 바꿉니다.
 
 ### 4.11 REVIEW 사본 처리 (사람, UXP 패널)
 
@@ -295,7 +295,7 @@ vea project index <PROJECT>
 1. **`vea subtitles` 덮어쓰기**: 출력 파일이 있는지 검사하지 않습니다. `--output`을 생략하면 전사 JSON 옆의 `transcript.srt`를 덮어씁니다. 검수 중인 SRT(`transcript_before_review.srt`, `transcript_reviewed.srt` 등)를 `--output`으로 지정하지 마세요. `vea premiere-video-only-xml`도 입력과 같은 경로만 막고 기존 출력은 덮어씁니다.
 2. **`edit_map.json`·`cuts.csv` 스냅샷 없음**: `prepare`, `roughcut`, `resume`을 다시 실행하면 두 파일을 스냅샷 없이 교체합니다. 타임스탬프 사본은 `roughcut.xml`에만 남습니다. 보이스 WAV도 확인 없이 교체됩니다.
 3. **`relink` 롤백 없음**: 여러 JSON과 XML을 하나씩 원자적으로 쓰지만 전체가 하나의 트랜잭션은 아니고, relink 전 상태 백업도 없습니다. 중간에 실패하면 메타데이터끼리 어긋날 수 있습니다. 실행 전 `project.json`, `02_INSTRUCTIONS/`, `03_ANALYSIS/`, `04_ROUGHCUT/`, `manifest.json`을 복사해 두세요.
-4. **`silence-split`의 미검수 SRT 폴백**: [4.10](#410-smart-silence-분할-계획-자동-계획만)의 주의대로 검수본이 없으면 `transcript.srt`로 조용히 진행합니다.
+4. **`silence-split`의 미검수 SRT 폴백**: [4.10](#410-smart-silence-분할-계획-자동-계획만)의 주의대로 검수본이 없으면 `transcript.srt`로 조용히 진행합니다(PR #3에서 수정 예정, 병합 전).
 
 ## 6. 장애와 재개
 
