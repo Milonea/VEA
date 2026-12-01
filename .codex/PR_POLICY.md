@@ -13,7 +13,7 @@ Do not auto-merge a change while any of these conditions applies:
 - The change needs a user decision about product behavior or an ambiguous requirement.
 - A security, credential, access-control, privacy, or data-loss risk is unresolved.
 - A database or data migration is destructive or has no verified rollback.
-- A paid external service, live account, production deployment, or external write is part of the requested outcome and has not been explicitly authorized.
+- A paid external service, real-money action, or production deployment is part of the requested outcome and has not been explicitly authorized. Writes to owner-controlled services are pre-authorized by the owner standing authorization in AGENTS.md.
 - A required hardware, host-application, legal, or live-service check is essential to prove correctness and has not been completed.
 - The pull request has an explicit blocking label, failing or unavailable required check, merge conflict, or unresolved review thread.
 
