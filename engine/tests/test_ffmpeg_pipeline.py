@@ -734,3 +734,33 @@ def test_prepare_rejects_sequence_fps_that_differs_from_source(synthetic_media, 
     )
     assert code == 1
     assert not (tmp_path / "mismatched-project" / "04_ROUGHCUT" / "roughcut.xml").exists()
+
+
+@pytest.mark.parametrize("command", ["prepare", "receive", "roughcut", "resume"])
+def test_regeneration_snapshots_pair_before_writes(synthetic_media, tmp_path, monkeypatch, command):
+    project = tmp_path / "project"
+    prepare = ["prepare", "--source", str(synthetic_media), "--instructions", "00:00:00~00:00:01 유지", "--project-dir", str(project), "--audio-streams", "1"]
+    assert main(prepare) == 0
+    paths = [project / "04_ROUGHCUT" / name for name in ("edit_map.json", "cuts.csv")]
+    before = [path.read_bytes() for path in paths]
+    argv = [command] + prepare[1:] if command in {"prepare", "receive"} else [command, str(project)]
+    assert main(argv) == 0
+    snapshot = next((project / "04_ROUGHCUT" / "snapshots").iterdir())
+    assert [(snapshot / path.name).read_bytes() for path in paths] == before
+    copies = 0
+    real_copy = shutil.copy2
+
+    def fail_second(source, target):
+        nonlocal copies
+        copies += 1
+        if copies == 2:
+            raise OSError("injected snapshot failure")
+        return real_copy(source, target)
+
+    for path in paths:
+        path.write_bytes(b"previous distinct artifact")
+    before = [path.read_bytes() for path in paths]
+    monkeypatch.setattr("vea.output_guard.shutil.copy2", fail_second)
+    assert main(argv) == 1
+    assert [path.read_bytes() for path in paths] == before
+    assert len(list((project / "04_ROUGHCUT" / "snapshots").iterdir())) == 1
