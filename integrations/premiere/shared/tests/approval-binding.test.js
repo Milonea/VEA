@@ -7,9 +7,11 @@ const path = require("node:path");
 const test = require("node:test");
 
 const {
+  ApprovalLedger,
   approvalBindingDigest,
   canonicalJson,
   createApprovalRecord,
+  isDateTime,
   sha256Hex,
   verifyApprovalRecord
 } = require("../approval-binding");
@@ -26,7 +28,10 @@ function syntheticHost() {
   const state = {
     files: { "/plugin/media/title.png": "synthetic-title-v1", "/fixture/audio/sting.wav": "synthetic-sting-v1" },
     target: { project_id: "project-fixture", sequence_id: "sequence-main" },
-    insertions: 0
+    insertions: 0,
+    writes: [],
+    onFingerprint: null,
+    afterVideo: null
   };
   const paths = {
     getExternalRoot: async () => ({ id: "fixture-workspace" }),
@@ -34,28 +39,34 @@ function syntheticHost() {
     resolvePluginAssetPath: async (value) => `/plugin/${value}`,
     fingerprintInput: async (resolved) => {
       if (!(resolved in state.files)) throw new Error("synthetic input missing");
-      return digestOf(state.files[resolved]);
+      const fingerprint = digestOf(state.files[resolved]);
+      if (state.onFingerprint) state.onFingerprint(resolved);
+      return fingerprint;
     }
   };
   const premiere = {
     getActiveTarget: async () => ({ ...state.target }),
     preflight: async () => ({ ok: true, checks: [{ name: "track-clear", ok: true }] }),
-    insertMedia: async () => {
+    insertMedia: async (resolved, track, duration, label, options) => {
       state.insertions += 1;
+      state.writes.push({ kind: "video", path: resolved, target: options && options.target });
+      if (state.afterVideo) state.afterVideo();
       return { operation: { status: "success", stages: [] }, playerPosition: 120 };
     },
-    insertAudio: async () => {
+    insertAudio: async (resolved, track, position, label, offset, options) => {
       state.insertions += 1;
+      state.writes.push({ kind: "audio", path: resolved, target: options && options.target });
       return null;
     }
   };
-  return { state, paths, premiere };
+  return { state, paths, premiere, ledger: new ApprovalLedger({ now: () => "2026-12-02T00:00:00Z" }) };
 }
 
 function baseRequest(host) {
   return {
     paths: host.paths,
     premiere: host.premiere,
+    approvalLedger: host.ledger,
     planId: "plan-fixture",
     feature: "title",
     assetPath: "media/title.png",
@@ -70,7 +81,7 @@ async function approve(host, request) {
   const pending = await runInsertionFlow(request);
   assert.equal(pending.status, "awaiting_approval");
   assert.equal(host.state.insertions, 0);
-  return createApprovalRecord(pending.approval_request.binding, { approvedAt: "2026-12-02T00:00:00Z" });
+  return host.ledger.issue(pending.approval_request.binding);
 }
 
 test("pure SHA-256 matches node:crypto, including multibyte text", () => {
@@ -88,7 +99,8 @@ test("shared ApprovalRecord fixture digest matches the canonical binding", () =>
   const record = FIXTURES.ApprovalRecord;
   assert.equal(approvalBindingDigest(FIXTURES.ApprovalBinding), record.binding_digest);
   assert.equal(digestOf(canonicalJson(record.binding)), record.binding_digest);
-  assert.equal(verifyApprovalRecord(record, FIXTURES.ApprovalBinding).ok, true);
+  const issuedDigest = (id) => (id === record.approval_id ? record.binding_digest : null);
+  assert.equal(verifyApprovalRecord(record, FIXTURES.ApprovalBinding, { issuedDigest }).ok, true);
 });
 
 test("unchanged plan, target, inputs and operation pass and mutate once", async () => {
@@ -101,6 +113,8 @@ test("unchanged plan, target, inputs and operation pass and mutate once", async 
   const stage = result.stages.find((item) => item.name === "approval");
   assert.equal(stage.code, "APPROVAL_VERIFIED");
   assert.equal(stage.binding_digest, approvalRecord.binding_digest);
+  assert.deepEqual(host.state.writes.map((write) => write.target), [host.state.target, host.state.target]);
+  assert.deepEqual(host.state.writes.map((write) => write.path), ["/plugin/media/title.png", "/fixture/audio/sting.wav"]);
 });
 
 const CHANGES = [
@@ -131,7 +145,7 @@ for (const [label, field, mutate] of CHANGES) {
     assert.deepEqual(stage.changed_fields, [field]);
     assert.notEqual(result.approval_request.binding_digest, approvalRecord.binding_digest);
 
-    const reapproved = createApprovalRecord(result.approval_request.binding);
+    const reapproved = host.ledger.issue(result.approval_request.binding);
     const retried = await runInsertionFlow({ ...changedRequest, approvalRecord: reapproved });
     assert.equal(retried.status, "success");
   });
@@ -143,7 +157,11 @@ const FORGERIES = [
   ["digest malformed", "APPROVAL_RECORD_INVALID", (record) => { record.binding_digest = "approved"; }],
   ["extra field injected", "APPROVAL_RECORD_INVALID", (record) => { record.approved = true; }],
   ["binding field removed", "APPROVAL_RECORD_INVALID", (record) => { delete record.binding.input_fingerprint; }],
-  ["unknown schema version", "APPROVAL_RECORD_INVALID", (record) => { record.schema_version = 2; }]
+  ["unknown schema version", "APPROVAL_RECORD_INVALID", (record) => { record.schema_version = 2; }],
+  ["approval id removed", "APPROVAL_RECORD_INVALID", (record) => { delete record.approval_id; }],
+  ["approved_at not a date-time", "APPROVAL_RECORD_INVALID", (record) => { record.approved_at = "yesterday"; }],
+  ["approved_at impossible date", "APPROVAL_RECORD_INVALID", (record) => { record.approved_at = "2026-02-30T00:00:00Z"; }],
+  ["approval id swapped", "APPROVAL_NOT_ISSUED", (record) => { record.approval_id = "apr-forged"; }]
 ];
 
 for (const [label, code, tamper] of FORGERIES) {
@@ -160,15 +178,106 @@ for (const [label, code, tamper] of FORGERIES) {
   });
 }
 
-test("a self-consistent record forged for other conditions is rejected as stale", async () => {
+test("a self-consistent record the ledger did not issue is rejected, even for the live conditions", async () => {
   const host = syntheticHost();
   const request = baseRequest(host);
-  const genuine = await approve(host, request);
-  const forged = createApprovalRecord({ ...genuine.binding, operation_fingerprint: `sha256:${"a".repeat(64)}` });
+  const pending = await runInsertionFlow(request);
+  const forged = createApprovalRecord(pending.approval_request.binding, { approvalId: "apr-forged", approvedAt: "2026-12-02T00:00:00Z" });
   const result = await runInsertionFlow({ ...request, approvalRecord: forged });
-  assert.equal(result.status, "awaiting_approval");
-  assert.equal(result.stages.find((item) => item.name === "approval").code, "APPROVAL_STALE");
+  assert.equal(result.status, "failed");
+  assert.equal(result.reapproval_required, true);
+  assert.equal(result.stages.find((item) => item.name === "approval").code, "APPROVAL_NOT_ISSUED");
+  const otherLedger = new ApprovalLedger();
+  const fromOtherLedger = otherLedger.issue(pending.approval_request.binding);
+  const crossLedger = await runInsertionFlow({ ...request, approvalRecord: fromOtherLedger });
+  assert.equal(crossLedger.stages.find((item) => item.name === "approval").code, "APPROVAL_NOT_ISSUED");
   assert.equal(host.state.insertions, 0);
+});
+
+test("a ledger id issued for other conditions cannot be reused with a recomputed digest", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const genuine = await approve(host, { ...request, durationSeconds: 5 });
+  const pending = await runInsertionFlow(request);
+  const forged = createApprovalRecord(pending.approval_request.binding, { approvalId: genuine.approval_id });
+  const result = await runInsertionFlow({ ...request, approvalRecord: forged });
+  assert.equal(result.stages.find((item) => item.name === "approval").code, "APPROVAL_NOT_ISSUED");
+  assert.equal(host.state.insertions, 0);
+});
+
+test("an approval record is single-use and needs a ledger", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const approvalRecord = await approve(host, request);
+  const withoutLedger = await runInsertionFlow({ ...request, approvalLedger: null, approvalRecord });
+  assert.equal(withoutLedger.stages.find((item) => item.name === "approval").code, "APPROVAL_PROVENANCE_UNAVAILABLE");
+  assert.equal(host.state.insertions, 0);
+  assert.equal((await runInsertionFlow({ ...request, approvalRecord })).status, "success");
+  const replay = await runInsertionFlow({ ...request, approvalRecord });
+  assert.equal(replay.status, "failed");
+  assert.equal(replay.stages.find((item) => item.name === "approval").code, "APPROVAL_ALREADY_USED");
+  assert.equal(host.state.insertions, 2);
+});
+
+test("a target switch while inputs are hashed stops the write and requires re-approval", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const approvalRecord = await approve(host, request);
+  host.state.onFingerprint = (resolved) => {
+    if (resolved === "/plugin/media/title.png") host.state.target = { project_id: "project-fixture", sequence_id: "sequence-other" };
+  };
+  const result = await runInsertionFlow({ ...request, approvalRecord });
+  assert.equal(result.status, "awaiting_approval");
+  assert.equal(result.reapproval_required, true);
+  const stage = result.stages.find((item) => item.name === "approval");
+  assert.equal(stage.code, "APPROVAL_STALE");
+  assert.deepEqual(stage.changed_fields, ["target"]);
+  assert.equal(host.state.insertions, 0);
+});
+
+test("an audio input changed after the video write stops the audio write and requires re-approval", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const approvalRecord = await approve(host, request);
+  host.state.afterVideo = () => { host.state.files["/fixture/audio/sting.wav"] = "synthetic-sting-v2"; };
+  const result = await runInsertionFlow({ ...request, approvalRecord });
+  assert.equal(result.status, "partial");
+  assert.equal(result.reapproval_required, true);
+  const stage = result.stages.find((item) => item.name === "audio");
+  assert.equal(stage.code, "APPROVAL_STALE");
+  assert.deepEqual(stage.changed_fields, ["input_fingerprint"]);
+  assert.deepEqual(host.state.writes.map((write) => write.kind), ["video"]);
+});
+
+test("a target switch after the video write stops the audio write", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const approvalRecord = await approve(host, request);
+  host.state.afterVideo = () => { host.state.target = { project_id: "project-other", sequence_id: "sequence-main" }; };
+  const result = await runInsertionFlow({ ...request, approvalRecord });
+  assert.equal(result.status, "partial");
+  assert.deepEqual(result.stages.find((item) => item.name === "audio").changed_fields, ["target"]);
+  assert.deepEqual(host.state.writes.map((write) => write.kind), ["video"]);
+});
+
+test("the audio write uses the path verified during binding, not a re-resolved one", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const approvalRecord = await approve(host, request);
+  host.state.files["/fixture/elsewhere/sting.wav"] = "synthetic-unapproved";
+  host.state.afterVideo = () => { host.paths.resolveExternalAssetPath = async (value) => `/fixture/elsewhere/${value.split("/").pop()}`; };
+  const result = await runInsertionFlow({ ...request, approvalRecord });
+  assert.equal(result.status, "success");
+  assert.equal(host.state.writes[1].path, "/fixture/audio/sting.wav");
+});
+
+test("approved_at accepts only RFC 3339 date-times", () => {
+  assert.equal(isDateTime("2026-12-02T09:00:00Z"), true);
+  assert.equal(isDateTime("2026-12-02T09:00:00.250+09:00"), true);
+  for (const value of ["2026-12-02", "2026-12-02 09:00:00Z", "2026-13-01T00:00:00Z", "2026-02-29T00:00:00Z", "2026-12-02T24:00:00Z", 1]) {
+    assert.equal(isDateTime(value), false, String(value));
+  }
+  assert.throws(() => createApprovalRecord(FIXTURES.ApprovalBinding, { approvalId: "apr-1", approvedAt: "yesterday" }));
 });
 
 test("non-object and boolean approvals never mutate", async () => {

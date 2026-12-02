@@ -4,23 +4,38 @@
  * Binds a user approval to the exact conditions it was given for.
  *
  * An approval record holds the four binding values (plan_id, target project
- * and sequence, input fingerprint, operation fingerprint) and
- * `binding_digest`, the SHA-256 of their canonical JSON. Before any host
- * mutation the caller recomputes the binding from live state and calls
- * `verifyApprovalRecord`. A record whose digest does not match its own
- * binding is rejected as tampered; a record whose binding differs from the
- * live binding is stale and needs a new approval.
+ * and sequence, input fingerprint, operation fingerprint), `binding_digest`
+ * (the SHA-256 of their canonical JSON) and `approval_id`. Before any host
+ * mutation the caller recomputes the binding from live state and verifies the
+ * record against it:
  *
- * The digest detects edits and mismatches. It is not a signature: anyone who
- * can write a record can also compute a matching digest, so records must be
- * created only from the approval UI. The module has no dependencies so that it
- * runs in UXP as well as Node.js; the contract shape is
+ *   1. shape         -> APPROVAL_RECORD_INVALID
+ *   2. digest        -> APPROVAL_RECORD_TAMPERED (digest does not match binding)
+ *   3. provenance    -> APPROVAL_NOT_ISSUED / APPROVAL_ALREADY_USED /
+ *                       APPROVAL_PROVENANCE_UNAVAILABLE
+ *   4. conditions    -> APPROVAL_STALE (binding differs from live state)
+ *
+ * Provenance: the digest alone is not a signature, because anyone who can
+ * write a record can compute a matching digest. The trusted approval UI
+ * therefore issues records through an `ApprovalLedger`, which keeps the
+ * issued approval_id -> binding_digest list on the verifier side and consumes
+ * each id on its first successful verification. A record that the ledger did
+ * not issue is rejected even if it is self-consistent. The ledger lives in the
+ * verifier's memory: it does not survive a restart (approve again), and it
+ * does not protect against code that runs in the same process with access to
+ * the ledger object itself.
+ *
+ * The module has no dependencies so that it runs in UXP as well as Node.js;
+ * the contract shape is
  * contracts/schemas/contracts-v1.schema.json#/$defs/ApprovalRecord.
  */
 
 const BINDING_FIELDS = Object.freeze(["plan_id", "project_id", "sequence_id", "input_fingerprint", "operation_fingerprint"]);
-const RECORD_FIELDS = Object.freeze(["schema_version", "binding", "binding_digest", "approved_at"]);
+const RECORD_FIELDS = Object.freeze(["schema_version", "approval_id", "binding", "binding_digest", "approved_at"]);
 const FINGERPRINT_PATTERN = /^sha256:[0-9a-f]{64}$/;
+const APPROVAL_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+// RFC 3339 date-time, same pattern as the shared schema's ApprovalRecord.approved_at.
+const DATE_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/;
 
 const SHA256_K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -141,21 +156,41 @@ function approvalBindingDigest(binding) {
   return sha256Fingerprint(approvalBinding(binding));
 }
 
-function createApprovalRecord(binding, { approvedAt } = {}) {
+function isDateTime(value) {
+  if (typeof value !== "string") return false;
+  const match = DATE_TIME_PATTERN.exec(value);
+  if (!match) return false;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false;
+  if (match[9] !== undefined && (Number(match[9]) > 23 || Number(match[10]) > 59)) return false;
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day >= 1 && day <= daysInMonth;
+}
+
+function createApprovalRecord(binding, { approvalId, approvedAt } = {}) {
   const normalized = approvalBinding(binding);
-  const record = { schema_version: 1, binding: normalized, binding_digest: approvalBindingDigest(normalized) };
-  if (approvedAt !== undefined) record.approved_at = String(approvedAt);
+  if (typeof approvalId !== "string" || !APPROVAL_ID_PATTERN.test(approvalId)) {
+    throw Object.assign(new TypeError("approvalId must match the approval id pattern"), { code: "APPROVAL_RECORD_INVALID" });
+  }
+  const record = { schema_version: 1, approval_id: approvalId, binding: normalized, binding_digest: approvalBindingDigest(normalized) };
+  if (approvedAt !== undefined) {
+    if (!isDateTime(approvedAt)) throw Object.assign(new TypeError("approvedAt must be an RFC 3339 date-time"), { code: "APPROVAL_RECORD_INVALID" });
+    record.approved_at = approvedAt;
+  }
   return record;
+}
+
+function reject(code, message, changed = []) {
+  return { ok: false, code, message, changed_fields: changed, reapproval_required: true };
 }
 
 /**
  * Returns { ok, code, message, changed_fields, reapproval_required }.
- * Codes: APPROVAL_VERIFIED, APPROVAL_RECORD_INVALID, APPROVAL_RECORD_TAMPERED,
- * APPROVAL_STALE. Every non-ok result requires a new approval.
+ * `issuedDigest(approvalId)` must return the binding_digest the verifier issued
+ * for that id, or null. Every non-ok result requires a new approval.
  */
-function verifyApprovalRecord(record, currentBinding) {
+function verifyApprovalRecord(record, currentBinding, { issuedDigest } = {}) {
   const current = approvalBinding(currentBinding);
-  const reject = (code, message, changed = []) => ({ ok: false, code, message, changed_fields: changed, reapproval_required: true });
   if (!record || typeof record !== "object" || Array.isArray(record)) {
     return reject("APPROVAL_RECORD_INVALID", "approval record must be an object");
   }
@@ -163,14 +198,23 @@ function verifyApprovalRecord(record, currentBinding) {
   if (record.schema_version !== 1 || unknown.length) {
     return reject("APPROVAL_RECORD_INVALID", "approval record has an unsupported shape");
   }
+  if (typeof record.approval_id !== "string" || !APPROVAL_ID_PATTERN.test(record.approval_id)) {
+    return reject("APPROVAL_RECORD_INVALID", "approval record approval_id is missing or malformed");
+  }
   if (bindingErrors(record.binding).length || typeof record.binding_digest !== "string" || !FINGERPRINT_PATTERN.test(record.binding_digest)) {
     return reject("APPROVAL_RECORD_INVALID", "approval record binding or digest is malformed");
   }
-  if (record.approved_at !== undefined && typeof record.approved_at !== "string") {
-    return reject("APPROVAL_RECORD_INVALID", "approval record approved_at must be a string");
+  if (record.approved_at !== undefined && !isDateTime(record.approved_at)) {
+    return reject("APPROVAL_RECORD_INVALID", "approval record approved_at must be an RFC 3339 date-time");
   }
   if (approvalBindingDigest(record.binding) !== record.binding_digest) {
     return reject("APPROVAL_RECORD_TAMPERED", "approval record digest does not match its binding");
+  }
+  if (typeof issuedDigest !== "function") {
+    return reject("APPROVAL_PROVENANCE_UNAVAILABLE", "no verifier-side approval ledger was supplied");
+  }
+  if (issuedDigest(record.approval_id) !== record.binding_digest) {
+    return reject("APPROVAL_NOT_ISSUED", "approval record was not issued by the approval ledger for this binding");
   }
   const changed = [];
   if (record.binding.plan_id !== current.plan_id) changed.push("plan_id");
@@ -183,12 +227,55 @@ function verifyApprovalRecord(record, currentBinding) {
   return { ok: true, code: "APPROVAL_VERIFIED", message: "approval matches the current plan, target, inputs and operation", changed_fields: [], reapproval_required: false };
 }
 
+function defaultApprovalId() {
+  const random = globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function"
+    ? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")
+    : `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
+  return `apr-${random}`;
+}
+
+/**
+ * Verifier-side list of issued approvals. Only the trusted approval UI calls
+ * issue(); the insertion flow calls verify(), which consumes the id on success.
+ */
+class ApprovalLedger {
+  constructor({ newId = defaultApprovalId, now = () => new Date().toISOString() } = {}) {
+    this._issued = new Map();
+    this._used = new Set();
+    this._newId = newId;
+    this._now = now;
+  }
+
+  issue(binding) {
+    let approvalId = this._newId();
+    while (this._issued.has(approvalId)) approvalId = this._newId();
+    const record = createApprovalRecord(binding, { approvalId, approvedAt: this._now() });
+    this._issued.set(approvalId, record.binding_digest);
+    return JSON.parse(JSON.stringify(record));
+  }
+
+  verify(record, currentBinding) {
+    if (record && typeof record === "object" && this._used.has(record.approval_id)) {
+      return reject("APPROVAL_ALREADY_USED", "approval record was already used; approve again");
+    }
+    const verdict = verifyApprovalRecord(record, currentBinding, { issuedDigest: (id) => (this._issued.has(id) ? this._issued.get(id) : null) });
+    if (verdict.ok) this._used.add(record.approval_id);
+    return verdict;
+  }
+
+  revoke(approvalId) {
+    this._issued.delete(approvalId);
+  }
+}
+
 module.exports = {
+  ApprovalLedger,
   BINDING_FIELDS,
   approvalBinding,
   approvalBindingDigest,
   canonicalJson,
   createApprovalRecord,
+  isDateTime,
   sha256Fingerprint,
   sha256Hex,
   verifyApprovalRecord

@@ -1,7 +1,7 @@
 "use strict";
 
 const { sanitizeErrorMessage } = require("./error-sanitizer");
-const { approvalBinding, approvalBindingDigest, sha256Fingerprint, verifyApprovalRecord } = require("./approval-binding");
+const { approvalBinding, approvalBindingDigest, sha256Fingerprint } = require("./approval-binding");
 
 /**
  * Injectable boundary for the UXP panel's path -> preflight -> Premiere flow.
@@ -9,13 +9,20 @@ const { approvalBinding, approvalBindingDigest, sha256Fingerprint, verifyApprova
  * objects. No adapter in this module is allowed to mutate the source before
  * preflight succeeds.
  *
- * Approval is an ApprovalRecord (see approval-binding.js), not a boolean. After
- * preflight and immediately before the host mutation, the flow rebuilds the
- * binding from live state: the plan id, the active project and sequence from
- * premiere.getActiveTarget(), the input fingerprint from
- * paths.fingerprintInput(), and the operation fingerprint from the call
- * arguments. Any difference from the approved binding stops the flow and asks
- * for a new approval.
+ * Approval is an ApprovalRecord issued by an ApprovalLedger (see
+ * approval-binding.js), not a boolean. After preflight and immediately before
+ * the host mutation, the flow rebuilds the binding from live state: the plan
+ * id, the active project and sequence from premiere.getActiveTarget() (read
+ * before and after the inputs are fingerprinted; a change in between stops the
+ * flow), the input fingerprint from paths.fingerprintInput(), and the
+ * operation fingerprint from the call arguments. Any difference from the
+ * approved binding stops the flow and asks for a new approval.
+ *
+ * The writes use exactly what was verified: the video write receives the
+ * verified target and resolved path, and the audio write receives the audio
+ * path resolved during binding. Before the audio write the flow re-reads the
+ * target and re-fingerprints that audio file; a change stops the audio write.
+ * Host adapters must write only to the `target` they are given.
  */
 
 const STAGES = ["external_root", "asset_resolution", "cache", "preflight", "approval", "insert", "audio", "complete"];
@@ -109,39 +116,78 @@ function operationDescriptor({ feature, assetPath, assetKind, durationSeconds, v
   };
 }
 
-async function inputFingerprint(paths, resolvedAsset, audio) {
+function staleError(message, changedFields) {
+  return Object.assign(new Error(message), { code: "APPROVAL_STALE", changed_fields: changedFields });
+}
+
+async function readTarget(premiere) {
+  const target = await premiere.getActiveTarget();
+  return { project_id: target && target.project_id, sequence_id: target && target.sequence_id };
+}
+
+function sameTarget(left, right) {
+  return left.project_id === right.project_id && left.sequence_id === right.sequence_id;
+}
+
+async function fingerprintFile(paths, resolvedPath) {
+  const fingerprint = await paths.fingerprintInput(resolvedPath);
+  if (!/^sha256:[0-9a-f]{64}$/.test(String(fingerprint))) throw new Error("paths.fingerprintInput must return a sha256 fingerprint");
+  return fingerprint;
+}
+
+/**
+ * Captures the binding plus the exact target and inputs the writes must use.
+ * The active target is read before and after fingerprinting so that a switch
+ * during the (asynchronous) hashing cannot slip past the comparison.
+ */
+async function captureApprovalContext({ planId, paths, premiere, resolvedAsset, audio, operation }) {
+  if (typeof planId !== "string" || !planId.trim()) throw new Error("planId is required to bind approval");
+  if (typeof premiere.getActiveTarget !== "function") throw new Error("premiere.getActiveTarget is required to bind approval to a project and sequence");
   if (typeof paths.fingerprintInput !== "function") throw new Error("paths.fingerprintInput is required to bind approval to inputs");
-  const inputs = [{ role: "video", fingerprint: await paths.fingerprintInput(resolvedAsset) }];
+  const before = await readTarget(premiere);
+  const videoFingerprint = await fingerprintFile(paths, resolvedAsset);
+  const inputs = [{ role: "video", fingerprint: videoFingerprint }];
+  let audioPath = null;
+  let audioFingerprint = null;
   if (audio) {
-    let fingerprint = "missing";
-    let audioPath = null;
     try {
       audioPath = typeof paths.resolveExternalAssetPath === "function" ? await paths.resolveExternalAssetPath(audio.path) : null;
     } catch (_error) {
       audioPath = null;
     }
-    if (audioPath) fingerprint = await paths.fingerprintInput(audioPath);
-    inputs.push({ role: "audio", fingerprint });
+    audioFingerprint = audioPath ? await fingerprintFile(paths, audioPath) : "missing";
+    inputs.push({ role: "audio", fingerprint: audioFingerprint });
   }
-  for (const input of inputs) {
-    if (input.fingerprint !== "missing" && !/^sha256:[0-9a-f]{64}$/.test(String(input.fingerprint))) {
-      throw new Error("paths.fingerprintInput must return a sha256 fingerprint");
-    }
-  }
-  return sha256Fingerprint(inputs);
-}
-
-async function currentApprovalBinding({ planId, paths, premiere, resolvedAsset, audio, operation }) {
-  if (typeof planId !== "string" || !planId.trim()) throw new Error("planId is required to bind approval");
-  if (typeof premiere.getActiveTarget !== "function") throw new Error("premiere.getActiveTarget is required to bind approval to a project and sequence");
-  const target = await premiere.getActiveTarget();
-  return approvalBinding({
+  const after = await readTarget(premiere);
+  if (!sameTarget(before, after)) throw staleError("the active project or sequence changed while inputs were fingerprinted", ["target"]);
+  const binding = approvalBinding({
     plan_id: planId,
-    project_id: target && target.project_id,
-    sequence_id: target && target.sequence_id,
-    input_fingerprint: await inputFingerprint(paths, resolvedAsset, audio),
+    project_id: after.project_id,
+    sequence_id: after.sequence_id,
+    input_fingerprint: sha256Fingerprint(inputs),
     operation_fingerprint: sha256Fingerprint(operation)
   });
+  return { binding, target: after, audioPath, audioFingerprint };
+}
+
+/** Re-reads the target and the audio fingerprint right before the audio write. */
+async function audioDrift(paths, premiere, context) {
+  const changed = [];
+  try {
+    const before = await readTarget(premiere);
+    let fingerprint = null;
+    try {
+      fingerprint = await fingerprintFile(paths, context.audioPath);
+    } catch (_error) {
+      fingerprint = null;
+    }
+    const after = await readTarget(premiere);
+    if (!sameTarget(before, context.target) || !sameTarget(after, context.target)) changed.push("target");
+    if (fingerprint !== context.audioFingerprint) changed.push("input_fingerprint");
+  } catch (_error) {
+    changed.push("target");
+  }
+  return changed;
 }
 
 async function runInsertionFlow({
@@ -156,6 +202,7 @@ async function runInsertionFlow({
   dryRun = false,
   planId,
   approvalRecord = null,
+  approvalLedger = null,
   approval,
   preflightConfig = {}
 } = {}) {
@@ -223,9 +270,9 @@ async function runInsertionFlow({
   }
   addStage(result, "preflight", true, "PREFLIGHT_OK", "preflight passed", { checks: clone(preflight.checks || []) });
   // Rebuilt from live state right before mutation; never taken from the caller's record.
-  let binding;
+  let context = null;
   try {
-    binding = await currentApprovalBinding({
+    context = await captureApprovalContext({
       planId,
       paths,
       premiere,
@@ -236,10 +283,15 @@ async function runInsertionFlow({
   } catch (error) {
     if (!dryRun) {
       result.stage = "approval";
+      if (error.code === "APPROVAL_STALE") {
+        result.status = "awaiting_approval";
+        result.reapproval_required = true;
+        return addStage(result, "approval", false, error.code, errorMessage(error), { changed_fields: error.changed_fields });
+      }
       return addStage(result, "approval", false, error.code || "APPROVAL_BINDING_UNAVAILABLE", errorMessage(error));
     }
-    binding = null;
   }
+  const binding = context ? context.binding : null;
   result.approval_request = binding ? { binding: clone(binding), binding_digest: approvalBindingDigest(binding) } : null;
   if (dryRun) {
     result.status = "dry_run";
@@ -258,7 +310,9 @@ async function runInsertionFlow({
     }
     return result;
   }
-  const verdict = verifyApprovalRecord(approvalRecord, binding);
+  const verdict = approvalLedger && typeof approvalLedger.verify === "function"
+    ? approvalLedger.verify(approvalRecord, binding)
+    : { ok: false, code: "APPROVAL_PROVENANCE_UNAVAILABLE", message: "a verifier-side approval ledger is required", changed_fields: [] };
   if (!verdict.ok) {
     result.status = verdict.code === "APPROVAL_STALE" ? "awaiting_approval" : "failed";
     result.stage = "approval";
@@ -271,7 +325,7 @@ async function runInsertionFlow({
     const methodName = assetKind === "media" ? "insertMedia" : "insertMogrt";
     const method = premiere[methodName];
     if (typeof method !== "function") throw new Error(`premiere.${methodName} is required`);
-    result.video = await method.call(premiere, resolvedAsset, videoTrackIndex, durationSeconds, `${feature || "asset"} video insertion`);
+    result.video = await method.call(premiere, resolvedAsset, videoTrackIndex, durationSeconds, `${feature || "asset"} video insertion`, { target: clone(context.target) });
     const videoFailure = operationFailure(result.video);
     if (videoFailure) throw videoFailure;
     addStage(result, "insert", true, "VIDEO_INSERTED", "video/MOGRT insertion completed");
@@ -290,22 +344,31 @@ async function runInsertionFlow({
   }
 
   if (audio) {
-    let audioPath;
-    try {
-      if (typeof paths.resolveExternalAssetPath !== "function") throw new Error("paths.resolveExternalAssetPath is required");
-      audioPath = await paths.resolveExternalAssetPath(audio.path);
-      if (!audioPath) throw new Error(`audio asset was not found: ${audio.path}`);
-    } catch (error) {
+    // Use the audio path resolved and fingerprinted during binding; never re-resolve after the video write.
+    const audioPath = context.audioPath;
+    if (!audioPath) {
+      const message = `audio asset was not found: ${audio.path}`;
       result.status = "partial";
-      result.audio = { ok: false, warning: errorMessage(error) };
-      addStage(result, "audio", false, "AUDIO_MISSING", errorMessage(error), { required: audio.required === true });
+      result.audio = { ok: false, warning: message };
+      addStage(result, "audio", false, "AUDIO_MISSING", message, { required: audio.required === true });
       result.stage = "complete";
       addStage(result, "complete", true, "PARTIAL_SUCCESS", "video succeeded; audio was skipped");
       return result;
     }
+    const drift = await audioDrift(paths, premiere, context);
+    if (drift.length) {
+      const message = `approved conditions changed before the audio write: ${drift.join(", ")}`;
+      result.status = "partial";
+      result.reapproval_required = true;
+      result.audio = { ok: false, warning: message };
+      addStage(result, "audio", false, "APPROVAL_STALE", message, { changed_fields: drift, required: audio.required === true });
+      result.stage = "complete";
+      addStage(result, "complete", true, "PARTIAL_SUCCESS", "video succeeded; audio stopped for re-approval");
+      return result;
+    }
     try {
       if (typeof premiere.insertAudio !== "function") throw new Error("premiere.insertAudio is required");
-      const warning = await premiere.insertAudio(audioPath, audio.trackIndex, result.video && result.video.playerPosition, `${feature || "asset"} audio insertion`, audio.startOffsetFrames || 0);
+      const warning = await premiere.insertAudio(audioPath, audio.trackIndex, result.video && result.video.playerPosition, `${feature || "asset"} audio insertion`, audio.startOffsetFrames || 0, { target: clone(context.target) });
       if (warning) throw new Error(String(warning));
       result.audio = { ok: true };
       addStage(result, "audio", true, "AUDIO_INSERTED", "audio insertion completed");

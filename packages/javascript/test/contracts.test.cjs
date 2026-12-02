@@ -43,3 +43,10 @@ test("approval record digest is recomputed from the canonical binding", () => {
   record.binding.plan_id = "plan-forged";
   assert.ok(validateContract("ApprovalRecord", record).some((error) => error.includes("binding_digest")));
 });
+
+test("approval record approved_at must be an RFC 3339 date-time", () => {
+  for (const approvedAt of ["2026-12-02", "2026-02-30T00:00:00Z", "yesterday"]) {
+    const record = { ...structuredClone(fixtures.ApprovalRecord), approved_at: approvedAt };
+    assert.ok(validateContract("ApprovalRecord", record).some((error) => error.includes("approved_at")), approvedAt);
+  }
+});

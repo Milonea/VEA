@@ -380,15 +380,20 @@
       "additionalProperties": false
     },
     "ApprovalRecord": {
-      "description": "binding_digest is sha256 over the canonical JSON of binding (sorted keys, no whitespace, UTF-8). It detects edits; it is not a signature.",
+      "description": "binding_digest is sha256 over the canonical JSON of binding (sorted keys, no whitespace, UTF-8). It detects edits; it is not a signature. Provenance is checked against the verifier-side ledger that issued approval_id.",
       "type": "object",
       "properties": {
         "schema_version": { "$ref": "#/$defs/SchemaVersion" },
+        "approval_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
         "binding": { "$ref": "#/$defs/ApprovalBinding" },
         "binding_digest": { "$ref": "#/$defs/Sha256Fingerprint" },
-        "approved_at": { "type": "string", "format": "date-time" }
+        "approved_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+        }
       },
-      "required": ["schema_version", "binding", "binding_digest"],
+      "required": ["schema_version", "approval_id", "binding", "binding_digest"],
       "additionalProperties": false
     },
     "Sha256Fingerprint": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },

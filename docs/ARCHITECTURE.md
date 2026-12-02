@@ -41,7 +41,7 @@ flowchart TD
 | --- | --- | --- |
 | Python 엔진 | 코드 2 `needs_review` | 검증·입력 보류이며 승인 토큰이 아닙니다. argparse 오류도 코드 2이므로 stderr를 구분합니다. |
 | Smart Silence UXP | 검수본·준비 완료 상태 검사, 적용 시작 및 Save As 직전 계획 재확인, 사용자 버튼·저장 대화상자 | 기준 프로젝트·시퀀스를 확인하고 새 REVIEW 사본으로 저장합니다. |
-| 공유 JS 삽입 흐름 | Preflight 후 `ApprovalRecord`의 결속 값을 적용 직전 라이브 상태와 대조, dry-run 경로 | boolean 승인은 받지 않습니다. 결속 값이 하나라도 다르거나 기록이 변조되면 삽입 함수를 호출하지 않고 재승인을 요구합니다. |
+| 공유 JS 삽입 흐름 | Preflight 후 검증기 쪽 `ApprovalLedger`가 발급한 `ApprovalRecord`를 쓰기 직전 라이브 상태와 대조, dry-run 경로 | boolean 승인은 받지 않습니다. 아래 판정이 `APPROVAL_VERIFIED`가 아니면 영상 삽입 함수를 호출하지 않습니다. |
 
 **공유 JS 삽입 승인 결속:** `runInsertionFlow`는 Preflight 통과 뒤 다음 네 요소로 `ApprovalBinding`을 다시 계산합니다.
 
@@ -52,14 +52,31 @@ flowchart TD
 | 입력 지문 | `paths.fingerprintInput()`이 돌려준 영상(과 오디오) 파일의 `sha256:` 지문을 정규화해 다시 해시한 값 |
 | 작업 내용 fingerprint | 자산 경로·종류, 길이, 트랙, 오디오 설정, Preflight 설정을 정규화해 해시한 값 |
 
-승인 전 호출은 `awaiting_approval`과 함께 `approval_request`(결속 값과 `binding_digest`)를 돌려줍니다. 사용자가 승인하면 UI가 `createApprovalRecord`로 기록을 만들고, 적용 호출은 그 기록을 `approvalRecord`로 넘깁니다. `binding_digest`는 결속 값의 정규화 JSON(키 정렬, 공백 없음, UTF-8)에 대한 SHA-256이며 Python `vea_contracts`와 JS가 같은 값을 계산합니다. 판정은 다음과 같습니다.
+대상은 지문 계산 전과 후에 두 번 읽습니다. 두 값이 다르면 결속 값을 만들지 않고 멈춥니다(아래 "기록 판정 전에 흐름 자체가 멈추는 경우" 참고).
 
-- 그대로이면 `APPROVAL_VERIFIED` 후 삽입합니다.
-- 결속 값이 바뀌면 `APPROVAL_STALE`, 상태 `awaiting_approval`, `reapproval_required: true`와 바뀐 요소(`plan_id`, `target`, `input_fingerprint`, `operation_fingerprint`)를 보고합니다.
-- 기록의 digest가 자기 결속 값과 맞지 않으면 `APPROVAL_RECORD_TAMPERED`, 형식이 다르면 `APPROVAL_RECORD_INVALID`이며 상태는 `failed`입니다.
-- 결속에 필요한 adapter나 `planId`가 없으면 `APPROVAL_BINDING_UNAVAILABLE`로 멈춥니다. boolean `approval: true`는 `APPROVAL_BINDING_REQUIRED`로 승인 대기에 머뭅니다.
+**발급과 출처.** 승인 전 호출은 `awaiting_approval`과 함께 `approval_request`(결속 값과 `binding_digest`)를 돌려줍니다. 사용자가 승인 버튼을 누르면 신뢰된 승인 UI가 `ApprovalLedger.issue(binding)`로 기록을 발급합니다. 원장은 검증기 쪽 메모리에 `approval_id → binding_digest` 목록을 두고, 적용 호출은 그 기록을 `approvalRecord`로, 같은 원장을 `approvalLedger`로 넘깁니다. `binding_digest`는 결속 값의 정규화 JSON(키 정렬, 공백 없음, UTF-8)에 대한 SHA-256이며 Python `vea_contracts`와 JS가 같은 값을 계산합니다. `approved_at`은 RFC 3339 date-time(실제 달력 날짜)이어야 합니다.
 
-digest는 변조·불일치 감지용이며 서명이 아닙니다. 기록을 쓸 수 있는 주체는 맞는 digest도 계산할 수 있으므로 기록은 승인 UI에서만 만듭니다. 실제 UXP adapter 연결과 호스트 검증은 남아 있습니다. 충돌 정책 기본 `block`, 원본 수정·자동 삭제 금지는 계약의 경계입니다. 부분 성공·중단·실패와 완전 성공은 구분해 보고합니다.
+**판정 순서.** `ApprovalLedger.verify`는 위에서부터 처음 걸리는 조건 하나로 판정합니다. 성공하면 그 `approval_id`를 소진하므로 같은 기록은 한 번만 쓸 수 있습니다. 성공 외에는 모두 `reapproval_required: true`이며 영상 삽입은 0회입니다.
+
+| 조건 | 코드 | 상태 |
+| --- | --- | --- |
+| 이미 성공에 쓴 `approval_id` | `APPROVAL_ALREADY_USED` | `failed` |
+| 객체가 아님, 알 수 없는 필드, `schema_version` 불일치, `approval_id`·결속 값·digest 형식 오류, `approved_at`이 RFC 3339가 아님 | `APPROVAL_RECORD_INVALID` | `failed` |
+| digest가 기록 자신의 결속 값과 맞지 않음 | `APPROVAL_RECORD_TAMPERED` | `failed` |
+| 원장에 없는 `approval_id`, 또는 원장이 그 id로 발급한 digest와 다름 | `APPROVAL_NOT_ISSUED` | `failed` |
+| 결속 값 중 `plan_id`, `target`(프로젝트·시퀀스), `input_fingerprint`, `operation_fingerprint`가 다름 | `APPROVAL_STALE`(바뀐 요소를 `changed_fields`로 보고) | `awaiting_approval` |
+| 모두 통과 | `APPROVAL_VERIFIED` | 삽입 진행 |
+
+기록 판정 전에 흐름 자체가 멈추는 경우는 다음과 같습니다.
+
+- 기록은 있는데 `approvalLedger`가 없으면 기록 내용과 상관없이 `APPROVAL_PROVENANCE_UNAVAILABLE`, `failed`, `reapproval_required: true`입니다.
+- 기록이 없으면 `APPROVAL_REQUIRED`, boolean `approval: true`만 넘기면 `APPROVAL_BINDING_REQUIRED`이며 둘 다 `awaiting_approval`입니다.
+- 지문 계산 중 대상이 바뀌면 `APPROVAL_STALE`(`changed_fields: ["target"]`), `awaiting_approval`, `reapproval_required: true`입니다.
+- `planId`, `getActiveTarget`, `fingerprintInput`이 없거나 지문이 `sha256:` 형식이 아니면 `APPROVAL_BINDING_UNAVAILABLE`, 대상 ID가 빈 문자열이면 `APPROVAL_BINDING_INVALID`이며 둘 다 `failed`입니다. Dry-run은 이때도 계속하고 `approval_request`를 `null`로 둡니다.
+
+**쓰기에 쓰는 값.** 영상 삽입 함수는 검증한 자산 경로와 마지막 인자 `{ target }`(검증한 프로젝트·시퀀스)을 받습니다. 오디오는 결속 계산 때 해석하고 지문을 구한 경로를 그대로 쓰며, 영상 삽입 뒤에 다시 해석하지 않습니다. 오디오 쓰기 직전에는 대상을 다시 읽고 그 오디오 파일의 지문을 다시 계산합니다. 하나라도 다르면 오디오를 쓰지 않고 `partial`, `reapproval_required: true`, 오디오 단계 `APPROVAL_STALE`을 보고합니다. 이미 들어간 영상은 되돌리지 않습니다. 결속 때 오디오 경로를 찾지 못했으면 기존처럼 `AUDIO_MISSING`, `partial`입니다. Host adapter는 넘겨받은 `target`에만 써야 합니다.
+
+**출처 방식의 한계.** digest만으로는 기록의 일관성만 알 수 있으므로, 출처는 검증기 쪽 `approval_id` 목록으로 확인합니다. 원장은 프로세스 메모리에만 있어 패널을 다시 열면 비워지고, 그 전에 받은 승인은 다시 받아야 합니다. 원장 객체에 접근할 수 있는 같은 프로세스의 코드는 기록을 발급할 수 있으므로, 원장은 승인 버튼 처리기와 삽입 흐름 사이에서만 공유합니다. Python `verify_approval_record`는 같은 판정을 위해 `issued_approvals`(`approval_id → binding_digest`)를 인자로 받지만, 한 번만 쓰도록 소진하는 처리는 호출자 몫입니다. 실제 UXP adapter 연결과 호스트 검증은 남아 있습니다. 충돌 정책 기본 `block`, 원본 수정·자동 삭제 금지는 계약의 경계입니다. 부분 성공·중단·실패와 완전 성공은 구분해 보고합니다.
 
 ## 저장소와 Workspace
 

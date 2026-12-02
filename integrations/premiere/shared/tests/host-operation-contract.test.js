@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 const { runInsertionFlow } = require("../host-operation-contract");
-const { createApprovalRecord } = require("../approval-binding");
+const { ApprovalLedger } = require("../approval-binding");
 const { sanitizeForDisplay, sanitizeText } = require("../error-sanitizer");
 const { ProjectItemCache } = require("../project-item-cache");
 
@@ -67,7 +67,8 @@ test("insertion flow reports complete success only after the injected host succe
   const request = { ...value, planId: "plan-fixture", assetPath: "media/title.png", assetKind: "media", durationSeconds: 2 };
   const pending = await runInsertionFlow(request);
   assert.equal(pending.status, "awaiting_approval");
-  const result = await runInsertionFlow({ ...request, approvalRecord: createApprovalRecord(pending.approval_request.binding) });
+  const approvalLedger = new ApprovalLedger();
+  const result = await runInsertionFlow({ ...request, approvalLedger, approvalRecord: approvalLedger.issue(pending.approval_request.binding) });
   assert.equal(result.status, "success");
   assert.equal(insertedPath, "/plugin/media/title.png");
   assert.equal(result.source_mutations, 0);
