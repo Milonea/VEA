@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .write_tracking import prepare_write
+
 import hashlib
 import json
 import os
@@ -457,8 +459,11 @@ def create_version_snapshot(
 
     target = version_path(source.parent, str(project_name), normalized_stage, source.suffix)
     temporary = target.with_name(f".{target.name}.tmp")
+    prepare_write(target)
+    prepare_write(temporary)
     try:
-        shutil.copyfile(source, temporary)
+        with source.open("rb") as source_handle, temporary.open("wb") as target_handle:
+            shutil.copyfileobj(source_handle, target_handle)
         os.replace(temporary, target)
     finally:
         if temporary.exists():

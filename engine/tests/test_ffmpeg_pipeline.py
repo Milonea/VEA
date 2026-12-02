@@ -303,6 +303,15 @@ def test_relink_updates_cfr_map_proxy_reference(synthetic_media, tmp_path):
     replacement = replacement_dir / proxy.name
     shutil.copy2(proxy, replacement)
 
+    # Same layout, different bytes: rejecting the SHA must not rewrite anything.
+    bad = tmp_path / "different-bytes.mkv"
+    bad.write_bytes(synthetic_media.read_bytes() + b"different content")
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_mode)
+              for p in project.rglob("*") if p.is_file()}
+    assert main(["relink", str(project), "--source", str(bad)]) == 1
+    for path, state in before.items():
+        assert (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode) == state
+
     assert main(["relink", str(project), "--source", str(replacement)]) == 0
     mapping = json.loads((project / "03_ANALYSIS" / "cfr_time_map.json").read_text(encoding="utf-8"))
     manifest = json.loads((project / "manifest.json").read_text(encoding="utf-8"))
@@ -714,6 +723,85 @@ def test_relink_requires_confirmation_without_saved_content_hash(synthetic_media
     metadata = json.loads((project / "project.json").read_text(encoding="utf-8"))
     assert metadata["source_relink"]["match"] == "technical_signature_only_user_confirmed"
     assert main(["verify", str(project)]) == 2
+
+
+@pytest.mark.parametrize("failure_stage", ["metadata", "xml", "csv", "copy", "handoff", "checkpoint", "report", "rollback", "backup", "post_replace_interrupt"])
+def test_relink_recovers_all_outputs(synthetic_media, tmp_path, monkeypatch, capsys, failure_stage):
+    from vea import relink, relink_recovery
+    project = tmp_path / "recovery"
+    assert main(["prepare", "--source", str(synthetic_media), "--instructions",
+                 "00:00:00~00:00:01 유지", "--project-dir", str(project),
+                 "--audio-streams", "1", "--hash-media", "--include-source"]) == 0
+    replacement = tmp_path / "new-name.mkv"
+    shutil.copy2(synthetic_media, replacement)
+    before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    source_bytes = synthetic_media.read_bytes()
+
+    def fail(*args, **kwargs):
+        raise OSError("injected failure")
+
+    if failure_stage == "post_replace_interrupt":
+        original_replace = os.replace
+        interrupted = False
+        def replace_then_interrupt(source, target):
+            nonlocal interrupted
+            result = original_replace(source, target)
+            if Path(target) == project / "project.json" and not interrupted:
+                interrupted = True
+                raise KeyboardInterrupt()
+            return result
+        monkeypatch.setattr(os, "replace", replace_then_interrupt)
+    elif failure_stage == "backup":
+        monkeypatch.setattr(relink_recovery.shutil, "copy2", fail)
+    elif failure_stage == "metadata":
+        original = relink.atomic_write_json
+        def fail_midway(path, value):
+            if Path(path).name == "tracks.json":
+                fail()
+            original(path, value)
+        monkeypatch.setattr(relink, "atomic_write_json", fail_midway)
+    elif failure_stage == "xml":
+        monkeypatch.setattr(relink, "_atomic_write_bytes", fail)
+    elif failure_stage == "csv":
+        monkeypatch.setattr(relink, "write_cuts_csv", fail)
+    elif failure_stage == "copy":
+        from vea import package
+        def partial_copy(source, project_dir, enabled):
+            target = Path(project_dir) / "01_SOURCE" / f".{Path(source).name}.copying"
+            from vea.write_tracking import prepare_write
+            prepare_write(target)
+            target.write_bytes(b"partial copy")
+            fail()
+        monkeypatch.setattr(package, "maybe_copy_source", partial_copy)
+    elif failure_stage == "handoff":
+        original = cli.finalize_handoff
+        def fail_after_handoff(*args, **kwargs):
+            original(*args, **kwargs)
+            fail()
+        monkeypatch.setattr(cli, "finalize_handoff", fail_after_handoff)
+    elif failure_stage == "checkpoint":
+        monkeypatch.setattr(cli.Checkpoint, "complete", fail)
+    else:
+        monkeypatch.setattr(cli, "refresh_codex_handoff_report", fail)
+        if failure_stage == "rollback":
+            monkeypatch.setattr(relink_recovery, "atomic_write_bytes", fail)
+    expected_code = 130 if failure_stage == "post_replace_interrupt" else 1
+    assert main(["relink", str(project), "--source", str(replacement)]) == expected_code
+    output = capsys.readouterr()
+    if failure_stage == "rollback":
+        assert "RELINK_ROLLBACK_FAILED" in output.err
+    else:
+        after = {p.relative_to(project): p.read_bytes() for p in project.rglob("*")
+                 if p.is_file() and "relink_backups" not in p.parts}
+        assert after == before
+        if failure_stage != "backup":
+            assert "RELINK_ROLLED_BACK" in output.err
+    assert synthetic_media.read_bytes() == source_bytes
+    assert replacement.read_bytes() == source_bytes
+    backups = list((project / "relink_backups").glob("before-relink-*"))
+    assert len(backups) == 1
+    if failure_stage != "backup":
+        assert (backups[0] / "project.json").read_bytes() == before[Path("project.json")]
 
 
 def test_prepare_rejects_sequence_fps_that_differs_from_source(synthetic_media, tmp_path):
