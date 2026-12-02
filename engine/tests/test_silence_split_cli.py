@@ -11,7 +11,7 @@ from vea.cli import _attach_silence_review_result
 from vea.cli import _update_silence_split_manifest
 
 
-def _project(tmp_path: Path) -> tuple[Path, Path, Path]:
+def _project(tmp_path: Path, *, reviewed: bool = True) -> tuple[Path, Path, Path]:
     project = tmp_path / "VEA"
     premiere = project / "08_PREMIERE" / "verified.prproj"
     premiere.parent.mkdir(parents=True)
@@ -29,23 +29,35 @@ def _project(tmp_path: Path) -> tuple[Path, Path, Path]:
         json.dumps({"fps": {"numerator": 30, "denominator": 1}, "duration_frames": 90, "clips": []}),
         encoding="utf-8",
     )
-    transcript = project / "07_TRANSCRIPTS" / "transcript.srt"
-    transcript.parent.mkdir()
-    transcript.write_text(
+    srt_text = (
         "1\n00:00:00,000 --> 00:00:01,000\n첫 문장\n\n"
-        "2\n00:00:02,000 --> 00:00:02,500\n다음 문장\n",
-        encoding="utf-8",
+        "2\n00:00:02,000 --> 00:00:02,500\n다음 문장\n"
     )
+    (project / "07_TRANSCRIPTS").mkdir()
+    (project / "07_TRANSCRIPTS" / "transcript.srt").write_text(srt_text, encoding="utf-8")
+    transcript = project / "07_TRANSCRIPTS" / "transcript_reviewed.srt"
+    if reviewed:
+        transcript.write_text(srt_text, encoding="utf-8")
     report_dir = project / "10_REPORTS"
     report_dir.mkdir()
     report = {
         "status": "verified",
+        "project_id": "test-1",
+        "source_immutability": {
+            "unchanged": True, "path": "08_PREMIERE/verified.prproj",
+            "sha256": hashlib.sha256(premiere.read_bytes()).hexdigest(),
+            "size_bytes": premiere.stat().st_size,
+        },
+        "observed_samples": [{"point": point, "caption_visible": True, "video_visible": True}
+                             for point in ("start", "middle", "end", "cut_boundary")],
+        "mac_original_project": {"opened_or_saved_during_validation": False},
         "project_path": "08_PREMIERE/verified.prproj",
         "sequence": "Verified Sequence",
         "sequence_duration": "00:00:03:00",
         "cue_count": 2,
-        "caption_track": {"name": "C1"},
+        "caption_track": {"name": "C1", "type": "Subtitle"},
         "save_evidence": {
+            "saved": True, "title_has_unsaved_marker": False,
             "sha256": hashlib.sha256(premiere.read_bytes()).hexdigest(),
             "size_bytes": premiere.stat().st_size,
         },
@@ -59,7 +71,54 @@ def _run(project: Path, *extra: str) -> int:
     return args.handler(args)
 
 
-def test_silence_split_uses_hash_matched_verification_and_existing_srt(tmp_path, capsys):
+def test_existing_plan_is_held_and_requires_regeneration(tmp_path):
+    project, _, transcript = _project(tmp_path)
+    assert _run(project) == 0
+    transcript.unlink()
+    assert _run(project) == 2
+    plan_path = project / "10_REPORTS" / "silence_split_plan.json"
+    assert json.loads(plan_path.read_text())["analysis"]["blocked"] is True
+    assert json.loads((project / "manifest.json").read_text())["smart_silence_split"]["validation_status"] == "needs_review"
+    assert json.loads((project / "manifest.json").read_text())["smart_silence_split"]["analysis_status"] == "needs_review"
+    assert json.loads((project / "checkpoint.json").read_text())["stages"]["silence_split_analysis"]["status"] == "needs_review"
+    transcript.write_text((project / "07_TRANSCRIPTS" / "transcript.srt").read_text())
+    with pytest.raises(FileExistsError):
+        _run(project)
+    assert _run(project, "--overwrite") == 0
+    assert json.loads(plan_path.read_text())["reviewed_input"] is True
+
+
+def test_verification_cue_change_invalidates_cache(tmp_path):
+    project, _, _ = _project(tmp_path)
+    assert _run(project) == 0
+    path = project / "10_REPORTS" / "premiere_subtitle_verification.json"
+    evidence = json.loads(path.read_text())
+    evidence["cue_count"] = 3
+    path.write_text(json.dumps(evidence))
+    with pytest.raises(FileExistsError):
+        _run(project)
+    plan = json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text())
+    assert plan["validation_status"] == "needs_review"
+    assert plan["analysis"]["blocked"] is True
+    manifest = json.loads((project / "manifest.json").read_text())
+    assert manifest["smart_silence_split"]["analysis_status"] == "needs_review"
+    assert manifest["smart_silence_split"]["validation_status"] == "needs_review"
+    assert json.loads((project / "checkpoint.json").read_text())["stages"]["silence_split_analysis"]["status"] == "needs_review"
+    assert _run(project, "--overwrite") == 2
+
+
+@pytest.mark.parametrize("field,value", [("cue_count", "2"), ("sequence_duration", 3)])
+def test_legacy_numbers_require_migration(tmp_path, field, value):
+    project, _, _ = _project(tmp_path)
+    path = project / "10_REPORTS" / "premiere_subtitle_verification.json"
+    evidence = json.loads(path.read_text())
+    evidence[field] = value
+    path.write_text(json.dumps(evidence))
+    with pytest.raises(ValueError):
+        _run(project)
+
+
+def test_silence_split_uses_hash_matched_verification_and_reviewed_srt(tmp_path, capsys):
     project, premiere, transcript = _project(tmp_path)
 
     result = _run(project)
@@ -83,6 +142,28 @@ def test_silence_split_uses_hash_matched_verification_and_existing_srt(tmp_path,
     manifest_assets = {item["path"]: item for item in manifest["assets"]}
     assert manifest_assets["10_REPORTS/silence_split_plan.json"]["generated_at"] == plan["generated_at"]
     assert "후보 1개" in capsys.readouterr().out
+
+
+def test_silence_split_stops_with_needs_review_without_reviewed_srt(tmp_path, capsys):
+    project, _, transcript = _project(tmp_path, reviewed=False)
+
+    result = _run(project)
+
+    assert result == 2
+    assert not transcript.exists()
+    assert "needs_review" in capsys.readouterr().out
+    assert json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text())["validation_status"] == "needs_review"
+    assert not (project / "10_REPORTS" / "silence_candidates.json").exists()
+
+
+def test_silence_split_accepts_explicit_input_srt_without_reviewed_copy(tmp_path):
+    project, _, _ = _project(tmp_path, reviewed=False)
+
+    result = _run(project, "--input-srt", "07_TRANSCRIPTS/transcript.srt")
+
+    plan = json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text(encoding="utf-8"))
+    assert result == 0
+    assert plan["input"]["path"] == str((project / "07_TRANSCRIPTS" / "transcript.srt").resolve())
 
 
 def test_explicit_unverified_project_does_not_inherit_sequence_or_caption_evidence(tmp_path):

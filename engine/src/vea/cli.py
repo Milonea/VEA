@@ -26,7 +26,7 @@ from .environment import collect_environment, select_transcription_device
 from .instruction_parser import parse_instructions
 from .media import AudioStream, MediaInfo, audio_preview_paths, make_audio_previews, probe_media, require_binary
 from .models import EditDecision, FrameRate, InstructionSet, TimelineClip
-from .package import finalize_handoff, premiere_verification_status, refresh_codex_handoff_report, write_cuts_csv
+from .package import finalize_handoff, premiere_verification_status, refresh_codex_handoff_report, write_cuts_csv, _has_verified_premiere_subtitles
 from .premiere import export_fcp7_xml, export_video_only_source_xml
 from .paths import normalize_path, same_path
 from .project import find_existing_projects, initialize_project, safe_project_name
@@ -249,12 +249,30 @@ def _command_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cfr_proxy_file_name(source: Path, rate: FrameRate | None = None) -> str:
+    rate_label = f"{rate.value.numerator}-{rate.value.denominator}" if rate else "source-fps"
+    return f"{source.stem}_cfr_{rate_label}.mp4"
+
+
+def _vfr_guidance_message(source: Path) -> str:
+    """Explain the CFR recovery path using only options the real parser accepts."""
+    proxy_name = _cfr_proxy_file_name(source)
+    return (
+        "원본은 VFR일 가능성이 있어 프레임 단위 XML 생성을 보류했습니다. "
+        "먼저 `vea cfr-proxy SOURCE --project-dir PROJECT`를 실행하세요"
+        "(FPS를 고정하려면 `vea cfr-proxy SOURCE --project-dir PROJECT --fps 30000/1001`처럼 지정). "
+        f"변환본은 `PROJECT/01_SOURCE/{proxy_name}`에 저장됩니다"
+        "(--fps를 지정하면 source-fps 대신 분자-분모, 예: 30000-1001). "
+        "그다음 `vea prepare --source PROXY --project-dir PROJECT --instructions-file INSTRUCTIONS_FILE`로 "
+        "그 변환본을 PROXY 자리에 넣어 다시 실행하세요. 변환기는 source 시간→CFR 프레임 매핑을 함께 기록합니다."
+    )
+
+
 def _command_cfr_proxy(args: argparse.Namespace) -> int:
     source = Path(normalize_path(args.source))
     project_dir = Path(args.project_dir).expanduser().resolve()
     rate = FrameRate.parse(args.fps) if args.fps else None
-    rate_label = f"{rate.value.numerator}-{rate.value.denominator}" if rate else "source-fps"
-    output = project_dir / "01_SOURCE" / f"{source.stem}_cfr_{rate_label}.mp4"
+    output = project_dir / "01_SOURCE" / _cfr_proxy_file_name(source, rate)
     metadata_path = project_dir / "project.json"
     metadata = _json_read(metadata_path) if metadata_path.is_file() else None
     if metadata:
@@ -601,11 +619,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
         atomic_write_json(project_dir / "02_INSTRUCTIONS" / "request.json", request_record)
 
     if media.video and media.video.get("is_vfr_heuristic") and cfr_conversion is None:
-        message = (
-            "원본은 VFR일 가능성이 있어 프레임 단위 XML 생성을 보류했습니다. "
-            "먼저 `vea cfr-proxy SOURCE --output PROJECT/01_SOURCE/source_cfr.mp4`를 실행한 뒤 "
-            "그 proxy를 `vea prepare --source`로 지정하세요. 변환기는 source 시간→CFR 프레임 매핑을 함께 기록합니다."
-        )
+        message = _vfr_guidance_message(source)
         checkpoint.fail("vfr_conversion", ValueError(message), status="needs_review")
         write_validation_report(
             project_dir / "10_REPORTS" / "validation.md",
@@ -1376,6 +1390,21 @@ def _update_silence_split_manifest(
     refresh_codex_handoff_report(root)
 
 
+def _hold_silence_split(root: Path, project_id: str | None, reason: str) -> None:
+    plan_path = root / "10_REPORTS" / "silence_split_plan.json"
+    plan = _json_read(plan_path) if plan_path.is_file() else {"schema_version": 1}
+    plan.update(validation_status="needs_review", reviewed_input=False)
+    plan.setdefault("analysis", {}).update(blocked=True, status="needs_review")
+    atomic_write_json(plan_path, plan)
+    manifest_path = root / "manifest.json"
+    manifest = _json_read(manifest_path) if manifest_path.is_file() else {}
+    manifest.setdefault("smart_silence_split", {}).update(
+        status="needs_review", analysis_status="needs_review", validation_status="needs_review")
+    atomic_write_json(manifest_path, manifest)
+    Checkpoint(root, project_id=project_id).fail(
+        "silence_split_analysis", ValueError(reason), status="needs_review")
+
+
 def _command_silence_split(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
     metadata_path = root / "project.json"
@@ -1425,6 +1454,18 @@ def _command_silence_split(args: argparse.Namespace) -> int:
     if disabled:
         raise ValueError("필수 보존·검증 설정은 true여야 합니다: " + ", ".join(disabled))
 
+    reviewed_srt = root / "07_TRANSCRIPTS" / "transcript_reviewed.srt"
+    if not args.input_srt and not args.input_json and not reviewed_srt.is_file():
+        _hold_silence_split(root, project_meta.get("project_id"), "reviewed transcript missing")
+        # Never fall back to an unreviewed transcript silently: the split plan
+        # must follow captions a person has checked against the original audio.
+        print(
+            "needs_review: 사람 검수를 마친 자막(07_TRANSCRIPTS/transcript_reviewed.srt)이 없어 "
+            "Smart Silence 분할 계획을 보류했습니다. 검수본 저장 후 silence-split을 --overwrite로 재실행하세요. resume은 silence-split을 재개하지 않습니다. "
+            "검수 전 자막을 의도적으로 쓰려면 --input-srt로 파일을 직접 지정하세요."
+        )
+        return 2
+
     edit_map_path = root / "04_ROUGHCUT" / "edit_map.json"
     manifest_path = root / "manifest.json"
     edit_map = _json_read(edit_map_path) if edit_map_path.is_file() else {}
@@ -1432,6 +1473,7 @@ def _command_silence_split(args: argparse.Namespace) -> int:
     fps = _fps_from_project(root, manifest, edit_map, args.fps)
     verification_path = root / "10_REPORTS" / "premiere_subtitle_verification.json"
     verification = _json_read(verification_path) if verification_path.is_file() else {}
+    evidence_valid = _has_verified_premiere_subtitles(root, project_meta.get("project_id"))
 
     if args.premiere_project:
         premiere_project = _resolve_project_input(root, args.premiere_project)
@@ -1443,14 +1485,14 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         saved = verification.get("save_evidence") or {}
         current = file_fingerprint(premiere_project, full_hash=True) if premiere_project.is_file() else {}
         verification_matches = (
-            verification.get("status") == "verified"
+            evidence_valid
             and same_verified_path
             and current.get("size_bytes") == saved.get("size_bytes")
             and current.get("sha256") == saved.get("sha256")
         )
     else:
         relative = verification.get("project_path")
-        if verification.get("status") != "verified" or not relative:
+        if not evidence_valid or not relative:
             raise ValueError("Premiere 기준본 검증 리포트가 없습니다. --premiere-project와 --sequence-name을 지정하세요.")
         premiere_project = _resolve_project_input(root, relative)
         saved = verification.get("save_evidence") or {}
@@ -1481,19 +1523,7 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         end_time_kind = "speech_end"
         cue_count = len(cues)
     else:
-        default_srt = next(
-            (
-                path
-                for path in (
-                    root / "07_TRANSCRIPTS" / "transcript_reviewed.srt",
-                    root / "07_TRANSCRIPTS" / "transcript.srt",
-                    root / "07_TRANSCRIPTS" / "transcript_after_ai_review.srt",
-                )
-                if path.is_file()
-            ),
-            None,
-        )
-        input_path = _resolve_project_input(root, args.input_srt, default_srt)
+        input_path = _resolve_project_input(root, args.input_srt, reviewed_srt)
         cues = read_srt(input_path)
         end_time_kind = "subtitle_end"
         cue_count = len(cues)
@@ -1515,6 +1545,7 @@ def _command_silence_split(args: argparse.Namespace) -> int:
                 cut_frames.add(int(clip[key]))
     settings_signature = {
         "project_id": project_meta.get("project_id"),
+        "verification": verification,
         "premiere_project": str(premiere_project),
         "premiere_project_sha256": file_fingerprint(premiere_project, full_hash=True)["sha256"],
         "sequence_name": sequence_name,
@@ -1562,6 +1593,9 @@ def _command_silence_split(args: argparse.Namespace) -> int:
     validation_path = report_dir / "silence_split_validation.md"
     outputs = [candidates_json, candidates_csv, plan_path, validation_path]
     checkpoint = Checkpoint(root, project_id=project_meta.get("project_id"))
+    if analysis.get("blocked") and plan_path.is_file():
+        _hold_silence_split(root, project_meta.get("project_id"), "silence analysis requires review")
+        checkpoint = Checkpoint(root, project_id=project_meta.get("project_id"))
     if checkpoint.cached("silence_split_analysis", signature, outputs):
         index = refresh_project_versions(root)
         _update_silence_split_manifest(
@@ -1590,6 +1624,8 @@ def _command_silence_split(args: argparse.Namespace) -> int:
     input_fp = file_fingerprint(input_path, full_hash=True)
     plan = {
         "schema_version": 1,
+        "reviewed_input": input_path.resolve() == reviewed_srt.resolve() and reviewed_srt.is_file(),
+        "validation_status": "needs_review" if analysis.get("blocked") else "analysis_ready",
         "project_id": project_meta.get("project_id"),
         "project_name": project_name,
         "project_dir": str(root),
@@ -2315,7 +2351,7 @@ def build_parser() -> argparse.ArgumentParser:
     command = sub.add_parser("silence-split", help="자막 사이 공백 후보와 Premiere 검토 작업 계획 생성")
     command.add_argument("project_dir")
     source_group = command.add_mutually_exclusive_group()
-    source_group.add_argument("--input-srt", help="기본: transcript_reviewed.srt, 없으면 transcript.srt")
+    source_group.add_argument("--input-srt", help="기본: 사람 검수본 transcript_reviewed.srt만 사용(없으면 needs_review, 종료 코드 2)")
     source_group.add_argument("--input-json", help="원시 Whisper JSON; speech_end에 subtitle_tail_seconds를 한 번 적용")
     command.add_argument("--premiere-project", help="VEA 프로젝트 안의 Premiere .prproj 기준본")
     command.add_argument("--sequence-name", help="시퀀스 이름; 검증 리포트에서 가져오지 못하면 필수")

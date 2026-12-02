@@ -1,0 +1,28 @@
+{
+  "status": "verified",
+  "project_id": "example-project-1",
+  "project_path": "08_PREMIERE/Example_VALIDATION.prproj",
+  "sequence": "Example Sequence",
+  "sequence_duration": "00:10:00:00",
+  "caption_track": { "type": "Subtitle", "name": "C1" },
+  "cue_count": 120,
+  "save_evidence": {
+    "saved": true,
+    "title_has_unsaved_marker": false,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+    "size_bytes": 2048
+  },
+  "source_immutability": {
+    "unchanged": true,
+    "path": "08_PREMIERE/Example.prproj",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+    "size_bytes": 1024
+  },
+  "observed_samples": [
+    { "point": "start", "caption_visible": true, "video_visible": true },
+    { "point": "middle", "caption_visible": true, "video_visible": true },
+    { "point": "end", "caption_visible": true, "video_visible": true },
+    { "point": "cut_boundary", "caption_visible": true, "video_visible": true }
+  ],
+  "mac_original_project": { "opened_or_saved_during_validation": false }
+}
