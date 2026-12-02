@@ -189,4 +189,8 @@ vea silence-split <PROJECT>
 
 `observed_samples`의 `point`에 배열을 넣으면 `observed_samples[0].point must be a non-empty string`처럼 오류 목록을 반환합니다. 해시와 `sequence_duration`에는 끝 줄바꿈을 넣지 마세요.
 
-기본 `silence-split`에서 검수본이 누락되면 코드 2로 계획·manifest·checkpoint를 보류합니다. 검수본 확정 후 `vea silence-split <PROJECT> --overwrite`로 재생성하며 `resume`으로는 재개하지 않습니다. UXP는 검수본 기반 준비 완료 계획을 적용 직전 다시 확인합니다.
+기본 `silence-split`에서 검수본이 누락되면 코드 2로 계획·manifest·checkpoint를 보류합니다. 검수본 확정 후 `vea silence-split <PROJECT> --overwrite`로 재생성하며 `resume`으로는 재개하지 않습니다.
+
+기존 계획이 있고 검증 기준본의 `cue_count`와 입력 자막 수가 달라 분석이 보류되면, `--overwrite` 안내 전에 기존 계획·manifest·checkpoint에 `needs_review`를 기록합니다. `--overwrite` 없이 실행하면 기존 산출물 오류(코드 1)가 나올 수 있고 기존 `silence_split_validation.md`는 최신이 아닐 수 있습니다. 계획의 보류 상태를 확인하고 자막 수 불일치 원인을 해소한 뒤 `vea silence-split <PROJECT> --overwrite`로 계획과 보고서를 재생성합니다.
+
+UXP는 검수본 기반 준비 완료 계획을 적용 시작 시 다시 읽고, 저장 대화상자가 닫힌 뒤 Save As 직전에도 다시 읽습니다. 각 시점에서 계획이 보류됐거나 준비 이후 바뀌었으면 중단합니다.

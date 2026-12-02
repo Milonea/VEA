@@ -244,7 +244,9 @@ vea silence-split <PROJECT> --premiere-project 08_PREMIERE/<기준본>.prproj --
 
 검수를 마치고 위 경로에 저장한 뒤 `vea silence-split <PROJECT> --overwrite`로 계획을 다시 만듭니다. `resume`은 silence-split을 재개하지 않습니다. `--input-srt`와 `--input-json`은 입력을 의도적으로 바꾸는 상호 배타 옵션입니다. 다른 입력의 분석 결과는 UXP 적용용 검수본 계획으로 간주하지 않습니다.
 
-UXP는 `reviewed_input=true`와 `validation_status=analysis_ready`인 계획만 적용하며, 적용 직전 계획 파일을 다시 읽어 보류되었거나 준비 이후 바뀐 계획을 거부합니다. 증빙 JSON 전체가 캐시 서명에 포함되므로 증빙을 바꿨을 때도 `--overwrite`로 재생성합니다.
+기존 계획이 있는 상태에서 검증 기준본의 자막 수와 입력 자막 수가 달라 분석이 보류되면, `--overwrite` 안내를 내기 전에 기존 계획·manifest·checkpoint에 `needs_review`를 기록합니다. 이때 `--overwrite` 없이 실행하면 기존 산출물 오류(코드 1)로 끝날 수 있으며, 기존 `silence_split_validation.md`는 최신 분석을 반영하지 않을 수 있습니다. 계획의 보류 상태도 함께 확인하고 자막 수 불일치 원인을 해소한 뒤 `vea silence-split <PROJECT> --overwrite`로 보고서와 계획을 재생성하세요.
+
+UXP는 `reviewed_input=true`와 `validation_status=analysis_ready`인 계획만 적용합니다. 적용 시작 시 계획 파일을 다시 읽고, 저장 대화상자가 닫힌 뒤 Save As 직전에도 다시 읽어 검사합니다. 두 시점 모두 계획이 보류되었거나 준비 이후 바뀌었으면 중단합니다. 증빙 JSON 전체가 캐시 서명에 포함되므로 증빙을 바꿨을 때도 `--overwrite`로 재생성합니다.
 
 ### 4.11 REVIEW 사본 처리 (사람, UXP 패널)
 
