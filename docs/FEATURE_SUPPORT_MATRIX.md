@@ -13,7 +13,7 @@
 | Whisper MLX | 미구현 | 원본에서도 backend 실행 경로가 확인되지 않음 |
 | Smart Silence Split 계산 | 코드 이전 | Python 테스트와 합성 fixture; 실제 Premiere 결과는 별도 확인 |
 | Smart Silence Premiere UXP 검토 패널 | 코드 이전, host 검증 대기 | 순수 JS 테스트; 설치·토큰·시퀀스 동작 미재검증 |
-| Premiere Preflight / Dry-run / explicit approval | 공통 안전 모듈 구현 | Mock 테스트; 실제 UXP Adapter 미연결 |
+| Premiere Preflight / Dry-run / 결속 승인(`ApprovalRecord`) | 공통 안전 모듈 구현 | 합성 Mock 테스트(네 결속 요소 변경·변조 기록 차단); 실제 UXP Adapter 미연결 |
 | 프로젝트별 Media Import Cache, error sanitization | 공통 모듈 이전 | Node.js 단위 테스트; Premiere 성능 검증 대기 |
 | Timeline Plan / Recipe planner | legacy planner 이전 + 부분 frame adapter | 원본 Node 테스트; 명시 FPS에서 프레임 정렬된 subset을 공통 EditPlan으로 변환, 비정렬 시간·미지원 action은 차단 |
 | 이미지/영상/MOGRT/오디오 편집 계획 | planner에 포함 | Asset 참조와 충돌 검사; 실제 Premiere 삽입은 host 미검증 |

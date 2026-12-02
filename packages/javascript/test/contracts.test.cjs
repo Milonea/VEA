@@ -36,3 +36,28 @@ test("asset paths cannot be absolute or escape the workspace", () => {
   assert.ok(validateContract("MediaAsset", { ...fixtures.MediaAsset, relative_path: "C:/private/file.mov" }).length > 0);
   assert.ok(validateContract("MediaAsset", { ...fixtures.MediaAsset, relative_path: "../../private/file.mov" }).length > 0);
 });
+
+test("approval record digest is recomputed from the canonical binding", () => {
+  const record = structuredClone(fixtures.ApprovalRecord);
+  assert.deepEqual(validateContract("ApprovalRecord", record), []);
+  record.binding.plan_id = "plan-forged";
+  assert.ok(validateContract("ApprovalRecord", record).some((error) => error.includes("binding_digest")));
+});
+
+test("approval record approved_at must be an RFC 3339 date-time", () => {
+  for (const approvedAt of ["2026-12-02", "2026-02-30T00:00:00Z", "yesterday"]) {
+    const record = { ...structuredClone(fixtures.ApprovalRecord), approved_at: approvedAt };
+    assert.ok(validateContract("ApprovalRecord", record).some((error) => error.includes("approved_at")), approvedAt);
+  }
+});
+
+test("approval record approved_at follows the shared date-time vectors", () => {
+  const { vectors } = JSON.parse(fs.readFileSync(path.join(root, "contracts/examples/approved-at-date-time-vectors.json"), "utf8"));
+  const pattern = new RegExp(loadSchema().$defs.ApprovalRecord.properties.approved_at.pattern);
+  for (const vector of vectors) {
+    const record = { ...structuredClone(fixtures.ApprovalRecord), approved_at: vector.value };
+    const rejected = validateContract("ApprovalRecord", record).some((error) => error.includes("approved_at"));
+    assert.equal(rejected, !vector.valid, `${vector.value} (${vector.note})`);
+    assert.equal(pattern.test(vector.value), vector.valid || vector.calendar_only === true, `schema pattern: ${vector.value}`);
+  }
+});

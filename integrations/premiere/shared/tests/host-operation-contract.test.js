@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 const { runInsertionFlow } = require("../host-operation-contract");
+const { ApprovalLedger } = require("../approval-binding");
 const { sanitizeForDisplay, sanitizeText } = require("../error-sanitizer");
 const { ProjectItemCache } = require("../project-item-cache");
 
@@ -12,9 +13,11 @@ function adapters({ preflight, insertMedia, insertMogrt, insertAudio } = {}) {
     paths: {
       getExternalRoot: async () => ({ id: "fixture-workspace" }),
       resolveExternalAssetPath: async (value) => `/fixture/${value}`,
-      resolvePluginAssetPath: async (value) => `/plugin/${value}`
+      resolvePluginAssetPath: async (value) => `/plugin/${value}`,
+      fingerprintInput: async () => `sha256:${"0".repeat(64)}`
     },
     premiere: {
+      getActiveTarget: async () => ({ project_id: "project-fixture", sequence_id: "sequence-fixture" }),
       preflight: preflight || (async () => ({ ok: true, checks: [{ name: "track-clear", ok: true }] })),
       insertMedia: insertMedia || (async () => ({ operation: { status: "success", stages: [] }, playerPosition: 120 })),
       insertMogrt: insertMogrt || (async () => ({ operation: { status: "success", stages: [] }, playerPosition: 120 })),
@@ -48,9 +51,10 @@ test("insertion flow dry-run resolves and preflights but does not call the host 
 test("insertion flow waits for explicit approval after a successful preflight", async () => {
   let insertions = 0;
   const value = adapters({ insertMedia: async () => { insertions += 1; } });
-  const result = await runInsertionFlow({ ...value, assetPath: "media/title.png", assetKind: "media", durationSeconds: 2 });
+  const result = await runInsertionFlow({ ...value, planId: "plan-fixture", assetPath: "media/title.png", assetKind: "media", durationSeconds: 2 });
   assert.equal(result.status, "awaiting_approval");
   assert.equal(result.stage, "approval");
+  assert.match(result.approval_request.binding_digest, /^sha256:[0-9a-f]{64}$/);
   assert.equal(insertions, 0);
 });
 
@@ -60,7 +64,11 @@ test("insertion flow reports complete success only after the injected host succe
     insertedPath = path;
     return { operation: { status: "success", stages: [] }, playerPosition: 120 };
   } });
-  const result = await runInsertionFlow({ ...value, assetPath: "media/title.png", assetKind: "media", durationSeconds: 2, approval: true });
+  const request = { ...value, planId: "plan-fixture", assetPath: "media/title.png", assetKind: "media", durationSeconds: 2 };
+  const pending = await runInsertionFlow(request);
+  assert.equal(pending.status, "awaiting_approval");
+  const approvalLedger = new ApprovalLedger();
+  const result = await runInsertionFlow({ ...request, approvalLedger, approvalRecord: approvalLedger.issue(pending.approval_request.binding) });
   assert.equal(result.status, "success");
   assert.equal(insertedPath, "/plugin/media/title.png");
   assert.equal(result.source_mutations, 0);
