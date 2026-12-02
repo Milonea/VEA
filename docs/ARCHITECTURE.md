@@ -41,9 +41,25 @@ flowchart TD
 | --- | --- | --- |
 | Python 엔진 | 코드 2 `needs_review` | 검증·입력 보류이며 승인 토큰이 아닙니다. argparse 오류도 코드 2이므로 stderr를 구분합니다. |
 | Smart Silence UXP | 검수본·준비 완료 상태 검사, 적용 시작 및 Save As 직전 계획 재확인, 사용자 버튼·저장 대화상자 | 기준 프로젝트·시퀀스를 확인하고 새 REVIEW 사본으로 저장합니다. |
-| 공유 JS 삽입 흐름 | Preflight 후 `approval` boolean(기본 false), dry-run 경로 | 현재 호출자가 전달한 값으로 통과 여부를 정하며 입력에 결속된 승인 기록은 아닙니다. |
+| 공유 JS 삽입 흐름 | Preflight 후 `ApprovalRecord`의 결속 값을 적용 직전 라이브 상태와 대조, dry-run 경로 | boolean 승인은 받지 않습니다. 결속 값이 하나라도 다르거나 기록이 변조되면 삽입 함수를 호출하지 않고 재승인을 요구합니다. |
 
-**향후 계획:** 승인을 `plan_id`, 대상 프로젝트·시퀀스, 입력 지문, 작업 내용의 fingerprint에 묶고 적용 직전 재검사합니다. 달라지면 재승인을 받도록 통합할 예정이며 현재 공통 런타임 보장으로 간주하지 않습니다. 충돌 정책 기본 `block`, 원본 수정·자동 삭제 금지는 계약의 경계입니다. 부분 성공·중단·실패와 완전 성공은 구분해 보고합니다.
+**공유 JS 삽입 승인 결속:** `runInsertionFlow`는 Preflight 통과 뒤 다음 네 요소로 `ApprovalBinding`을 다시 계산합니다.
+
+| 요소 | 계산 출처 |
+| --- | --- |
+| `plan_id` | 호출자가 넘긴 `planId` |
+| 대상 프로젝트·시퀀스 | `premiere.getActiveTarget()`의 `project_id`, `sequence_id` |
+| 입력 지문 | `paths.fingerprintInput()`이 돌려준 영상(과 오디오) 파일의 `sha256:` 지문을 정규화해 다시 해시한 값 |
+| 작업 내용 fingerprint | 자산 경로·종류, 길이, 트랙, 오디오 설정, Preflight 설정을 정규화해 해시한 값 |
+
+승인 전 호출은 `awaiting_approval`과 함께 `approval_request`(결속 값과 `binding_digest`)를 돌려줍니다. 사용자가 승인하면 UI가 `createApprovalRecord`로 기록을 만들고, 적용 호출은 그 기록을 `approvalRecord`로 넘깁니다. `binding_digest`는 결속 값의 정규화 JSON(키 정렬, 공백 없음, UTF-8)에 대한 SHA-256이며 Python `vea_contracts`와 JS가 같은 값을 계산합니다. 판정은 다음과 같습니다.
+
+- 그대로이면 `APPROVAL_VERIFIED` 후 삽입합니다.
+- 결속 값이 바뀌면 `APPROVAL_STALE`, 상태 `awaiting_approval`, `reapproval_required: true`와 바뀐 요소(`plan_id`, `target`, `input_fingerprint`, `operation_fingerprint`)를 보고합니다.
+- 기록의 digest가 자기 결속 값과 맞지 않으면 `APPROVAL_RECORD_TAMPERED`, 형식이 다르면 `APPROVAL_RECORD_INVALID`이며 상태는 `failed`입니다.
+- 결속에 필요한 adapter나 `planId`가 없으면 `APPROVAL_BINDING_UNAVAILABLE`로 멈춥니다. boolean `approval: true`는 `APPROVAL_BINDING_REQUIRED`로 승인 대기에 머뭅니다.
+
+digest는 변조·불일치 감지용이며 서명이 아닙니다. 기록을 쓸 수 있는 주체는 맞는 digest도 계산할 수 있으므로 기록은 승인 UI에서만 만듭니다. 실제 UXP adapter 연결과 호스트 검증은 남아 있습니다. 충돌 정책 기본 `block`, 원본 수정·자동 삭제 금지는 계약의 경계입니다. 부분 성공·중단·실패와 완전 성공은 구분해 보고합니다.
 
 ## 저장소와 Workspace
 

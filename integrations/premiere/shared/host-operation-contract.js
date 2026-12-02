@@ -1,12 +1,21 @@
 "use strict";
 
 const { sanitizeErrorMessage } = require("./error-sanitizer");
+const { approvalBinding, approvalBindingDigest, sha256Fingerprint, verifyApprovalRecord } = require("./approval-binding");
 
 /**
  * Injectable boundary for the UXP panel's path -> preflight -> Premiere flow.
  * The production adapters can call UXP/Premiere, while Node tests use plain
  * objects. No adapter in this module is allowed to mutate the source before
  * preflight succeeds.
+ *
+ * Approval is an ApprovalRecord (see approval-binding.js), not a boolean. After
+ * preflight and immediately before the host mutation, the flow rebuilds the
+ * binding from live state: the plan id, the active project and sequence from
+ * premiere.getActiveTarget(), the input fingerprint from
+ * paths.fingerprintInput(), and the operation fingerprint from the call
+ * arguments. Any difference from the approved binding stops the flow and asks
+ * for a new approval.
  */
 
 const STAGES = ["external_root", "asset_resolution", "cache", "preflight", "approval", "insert", "audio", "complete"];
@@ -82,6 +91,59 @@ function preflightIsSafe(preflight) {
   return isPreflightResponse(preflight) && preflight.ok === true;
 }
 
+function operationDescriptor({ feature, assetPath, assetKind, durationSeconds, videoTrackIndex, audio, preflightConfig }) {
+  return {
+    feature: feature || null,
+    asset_kind: assetKind,
+    asset_path: assetPath,
+    duration_seconds: durationSeconds === undefined ? null : durationSeconds,
+    video_track_index: videoTrackIndex === undefined ? null : videoTrackIndex,
+    audio: audio ? {
+      path: audio.path === undefined ? null : audio.path,
+      track_index: audio.trackIndex === undefined ? null : audio.trackIndex,
+      start_offset_frames: audio.startOffsetFrames || 0,
+      duration_seconds: audio.durationSeconds === undefined ? null : audio.durationSeconds,
+      required: audio.required === true
+    } : null,
+    preflight_config: clone(preflightConfig) || {}
+  };
+}
+
+async function inputFingerprint(paths, resolvedAsset, audio) {
+  if (typeof paths.fingerprintInput !== "function") throw new Error("paths.fingerprintInput is required to bind approval to inputs");
+  const inputs = [{ role: "video", fingerprint: await paths.fingerprintInput(resolvedAsset) }];
+  if (audio) {
+    let fingerprint = "missing";
+    let audioPath = null;
+    try {
+      audioPath = typeof paths.resolveExternalAssetPath === "function" ? await paths.resolveExternalAssetPath(audio.path) : null;
+    } catch (_error) {
+      audioPath = null;
+    }
+    if (audioPath) fingerprint = await paths.fingerprintInput(audioPath);
+    inputs.push({ role: "audio", fingerprint });
+  }
+  for (const input of inputs) {
+    if (input.fingerprint !== "missing" && !/^sha256:[0-9a-f]{64}$/.test(String(input.fingerprint))) {
+      throw new Error("paths.fingerprintInput must return a sha256 fingerprint");
+    }
+  }
+  return sha256Fingerprint(inputs);
+}
+
+async function currentApprovalBinding({ planId, paths, premiere, resolvedAsset, audio, operation }) {
+  if (typeof planId !== "string" || !planId.trim()) throw new Error("planId is required to bind approval");
+  if (typeof premiere.getActiveTarget !== "function") throw new Error("premiere.getActiveTarget is required to bind approval to a project and sequence");
+  const target = await premiere.getActiveTarget();
+  return approvalBinding({
+    plan_id: planId,
+    project_id: target && target.project_id,
+    sequence_id: target && target.sequence_id,
+    input_fingerprint: await inputFingerprint(paths, resolvedAsset, audio),
+    operation_fingerprint: sha256Fingerprint(operation)
+  });
+}
+
 async function runInsertionFlow({
   paths,
   premiere,
@@ -92,7 +154,9 @@ async function runInsertionFlow({
   videoTrackIndex,
   audio = null,
   dryRun = false,
-  approval = false,
+  planId,
+  approvalRecord = null,
+  approval,
   preflightConfig = {}
 } = {}) {
   const result = stageResult("failed", "external_root", {
@@ -158,18 +222,50 @@ async function runInsertionFlow({
     return addStage(result, "preflight", false, "PREFLIGHT_BLOCKED", "preflight blocked the operation", { checks: clone(preflight && Array.isArray(preflight.checks) ? preflight.checks : []) });
   }
   addStage(result, "preflight", true, "PREFLIGHT_OK", "preflight passed", { checks: clone(preflight.checks || []) });
+  // Rebuilt from live state right before mutation; never taken from the caller's record.
+  let binding;
+  try {
+    binding = await currentApprovalBinding({
+      planId,
+      paths,
+      premiere,
+      resolvedAsset,
+      audio,
+      operation: operationDescriptor({ feature, assetPath, assetKind, durationSeconds, videoTrackIndex, audio, preflightConfig })
+    });
+  } catch (error) {
+    if (!dryRun) {
+      result.stage = "approval";
+      return addStage(result, "approval", false, error.code || "APPROVAL_BINDING_UNAVAILABLE", errorMessage(error));
+    }
+    binding = null;
+  }
+  result.approval_request = binding ? { binding: clone(binding), binding_digest: approvalBindingDigest(binding) } : null;
   if (dryRun) {
     result.status = "dry_run";
     result.stage = "complete";
     addStage(result, "complete", true, "DRY_RUN", "no Premiere mutation was requested");
     return result;
   }
-  if (!approval) {
+  if (approvalRecord === null || approvalRecord === undefined) {
     result.status = "awaiting_approval";
     result.stage = "approval";
-    addStage(result, "approval", true, "APPROVAL_REQUIRED", "explicit user approval is required before Premiere mutation");
+    result.reapproval_required = false;
+    if (approval === true) {
+      addStage(result, "approval", true, "APPROVAL_BINDING_REQUIRED", "a boolean approval is not accepted; approve the bound approval_request instead");
+    } else {
+      addStage(result, "approval", true, "APPROVAL_REQUIRED", "explicit user approval is required before Premiere mutation");
+    }
     return result;
   }
+  const verdict = verifyApprovalRecord(approvalRecord, binding);
+  if (!verdict.ok) {
+    result.status = verdict.code === "APPROVAL_STALE" ? "awaiting_approval" : "failed";
+    result.stage = "approval";
+    result.reapproval_required = true;
+    return addStage(result, "approval", false, verdict.code, verdict.message, { changed_fields: verdict.changed_fields });
+  }
+  addStage(result, "approval", true, verdict.code, verdict.message, { binding_digest: result.approval_request.binding_digest });
 
   try {
     const methodName = assetKind === "media" ? "insertMedia" : "insertMogrt";
@@ -229,5 +325,5 @@ async function runInsertionFlow({
   return result;
 }
 
-module.exports = { STAGES, addStage, isPreflightCheck, isPreflightResponse, preflightIsSafe, runInsertionFlow, stageResult };
+module.exports = { STAGES, addStage, operationDescriptor, isPreflightCheck, isPreflightResponse, preflightIsSafe, runInsertionFlow, stageResult };
 

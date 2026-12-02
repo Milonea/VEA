@@ -335,6 +335,17 @@ vea project index <PROJECT>
 
 > **직접 출력 경로 지정 시:** PR #6의 subtitles 가드는 입력 JSON과 그 메타데이터에서 확인되는 원본 경로(예: `metadata.requested.source.path`)를 보호합니다. 중첩 객체·목록의 `path`, `source_file`, `audio_file`, `source_path`, `audio_path`, 문자열 `source`를 읽으며 상대 경로는 전사 JSON 폴더 기준입니다. 미기록 원본까지 탐색하는 기능은 아니므로 검수본이나 원본 경로를 출력으로 지정하지 마세요. 영상 전용 XML은 입력 XML과 XML 내 `file:` pathurl 미디어를 보호합니다. 두 명령 모두 출력 간 별칭 및 출력 심볼릭 링크도 거부합니다. `silence-preview --overwrite`는 별도 동작으로 지정한 출력을 교체하므로 원본 폴더 밖 새 이름을 사용하세요.
 
+### 5.1.1 공통 JS 삽입 승인 (개발 중 모듈)
+
+공통 삽입 모듈(`integrations/premiere/shared`)의 승인은 버튼 한 번의 예/아니오가 아니라 승인 당시 조건의 기록입니다. 기록은 다음 네 가지에 묶입니다.
+
+1. 계획 ID(`plan_id`)
+2. 대상 `.prproj`와 활성 시퀀스
+3. 넣을 파일(영상·오디오)의 내용 지문
+4. 작업 내용(트랙, 길이, 자산 경로, Preflight 설정)
+
+적용 직전에 네 가지를 다시 읽어 비교합니다. 승인 뒤 계획을 다시 만들었거나, 다른 프로젝트·시퀀스를 열었거나, 자산 파일을 교체했거나, 트랙·길이를 바꿨다면 삽입하지 않고 `APPROVAL_STALE`와 바뀐 항목을 보여 줍니다. 이때는 미리보기를 다시 확인하고 새로 승인합니다. 승인 기록을 손으로 고치면 `APPROVAL_RECORD_TAMPERED`로 거부됩니다. 이 모듈은 아직 실제 UXP 패널에 연결되지 않았습니다. 현재 Smart Silence 패널([4.11](#411-review-사본-처리-사람-uxp-패널))의 동작은 바뀌지 않습니다. 개발 경계는 [ARCHITECTURE.md](ARCHITECTURE.md#실행-안전-흐름)를 봅니다.
+
 ### 5.2 보호가 약한 곳 (주의)
 
 PR #6 반영 후 아래 1·2번 보호가 적용됩니다. relink는 PR #7 반영 후 아래 3번 복구 경계를 적용합니다.

@@ -4,6 +4,8 @@
 
 ## Unreleased — 2026-11-24
 
+- 공유 JS 삽입 흐름의 승인을 boolean에서 `ApprovalRecord`로 바꿨습니다. 승인은 `plan_id`, 대상 프로젝트·시퀀스, 입력 지문, 작업 내용 fingerprint에 결속되고 삽입 직전에 다시 대조합니다. 하나라도 바뀌면 재승인을 요구하고, 정규화 결속 값의 SHA-256 digest가 맞지 않는 기록은 거부합니다. Python `vea_contracts`와 JS가 같은 digest를 계산합니다.
+
 - 자막 수 불일치로 재분석이 보류되면 `--overwrite` 안내 전에 기존 계획과 manifest의 분석 상태를 보류로 갱신하며, UXP는 저장 대화상자가 닫힌 뒤 Save As 직전에 계획을 다시 확인합니다. 큰 JSON 정수 검증의 OverflowError도 수정했습니다.
 
 - Smart Silence 검수 누락 시 기존 계획·manifest·checkpoint를 보류하고 UXP 적용 직전에 계획을 재확인합니다. 검수 후 `silence-split --overwrite` 재실행이 필요합니다.

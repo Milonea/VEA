@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +114,10 @@ def _semantic_errors(kind: str, value: Any) -> list[str]:
                 errors.append(error)
         _unique(value.get("capabilities", []), "capability_id", "capabilities", errors)
         _unique(value.get("actions", []), "action_id", "actions", errors)
+    elif kind == "ApprovalRecord":
+        binding = value.get("binding")
+        if isinstance(binding, dict) and value.get("binding_digest") != approval_binding_digest(binding):
+            errors.append("binding_digest does not match the canonical binding")
     elif kind == "AgentResult":
         for index, path in enumerate(value.get("artifact_refs", [])):
             error = _relative_path_error(path, f"artifact_refs[{index}]")
@@ -136,3 +142,72 @@ def validate_contract(kind: str, value: Any) -> None:
     if errors:
         raise ContractValidationError(errors)
 
+
+
+APPROVAL_BINDING_FIELDS = ("plan_id", "project_id", "sequence_id", "input_fingerprint", "operation_fingerprint")
+
+
+def canonical_json(value: Any) -> str:
+    """Sorted keys, no whitespace, UTF-8 text; matches approval-binding.js canonicalJson."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def sha256_fingerprint(value: Any) -> str:
+    return "sha256:" + hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def approval_binding_digest(binding: dict[str, Any]) -> str:
+    """Digest of the four approval conditions; extra keys are part of the digest and fail validation."""
+    return sha256_fingerprint(binding)
+
+
+def create_approval_record(binding: dict[str, Any], approved_at: str | None = None) -> dict[str, Any]:
+    validate_contract("ApprovalBinding", binding)
+    record: dict[str, Any] = {
+        "schema_version": 1,
+        "binding": {key: binding[key] for key in APPROVAL_BINDING_FIELDS},
+        "binding_digest": approval_binding_digest(binding),
+    }
+    if approved_at is not None:
+        record["approved_at"] = approved_at
+    validate_contract("ApprovalRecord", record)
+    return record
+
+
+@dataclass(frozen=True)
+class ApprovalCheck:
+    ok: bool
+    code: str
+    message: str
+    changed_fields: list[str] = field(default_factory=list)
+
+    @property
+    def reapproval_required(self) -> bool:
+        return not self.ok
+
+
+def verify_approval_record(record: Any, current_binding: dict[str, Any]) -> ApprovalCheck:
+    """Compare an approval record with the binding recomputed right before apply.
+
+    Codes match approval-binding.js: APPROVAL_VERIFIED, APPROVAL_RECORD_INVALID,
+    APPROVAL_RECORD_TAMPERED and APPROVAL_STALE.
+    """
+    validate_contract("ApprovalBinding", current_binding)
+    try:
+        validate_contract("ApprovalRecord", record)
+    except ContractValidationError as error:
+        if error.errors == ["binding_digest does not match the canonical binding"]:
+            return ApprovalCheck(False, "APPROVAL_RECORD_TAMPERED", "approval record digest does not match its binding")
+        return ApprovalCheck(False, "APPROVAL_RECORD_INVALID", "approval record has an unsupported shape")
+    approved = record["binding"]
+    changed: list[str] = []
+    if approved["plan_id"] != current_binding["plan_id"]:
+        changed.append("plan_id")
+    if (approved["project_id"], approved["sequence_id"]) != (current_binding["project_id"], current_binding["sequence_id"]):
+        changed.append("target")
+    for name in ("input_fingerprint", "operation_fingerprint"):
+        if approved[name] != current_binding[name]:
+            changed.append(name)
+    if changed:
+        return ApprovalCheck(False, "APPROVAL_STALE", "approved conditions changed: " + ", ".join(changed), changed)
+    return ApprovalCheck(True, "APPROVAL_VERIFIED", "approval matches the current plan, target, inputs and operation")

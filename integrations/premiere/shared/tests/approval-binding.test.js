@@ -1,0 +1,204 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+const {
+  approvalBindingDigest,
+  canonicalJson,
+  createApprovalRecord,
+  sha256Hex,
+  verifyApprovalRecord
+} = require("../approval-binding");
+const { runInsertionFlow } = require("../host-operation-contract");
+
+const FIXTURES = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../../contracts/examples/contracts-v1.json"), "utf8"));
+
+function digestOf(text) {
+  return `sha256:${crypto.createHash("sha256").update(text, "utf8").digest("hex")}`;
+}
+
+// Synthetic host: file contents and the active target can change between calls.
+function syntheticHost() {
+  const state = {
+    files: { "/plugin/media/title.png": "synthetic-title-v1", "/fixture/audio/sting.wav": "synthetic-sting-v1" },
+    target: { project_id: "project-fixture", sequence_id: "sequence-main" },
+    insertions: 0
+  };
+  const paths = {
+    getExternalRoot: async () => ({ id: "fixture-workspace" }),
+    resolveExternalAssetPath: async (value) => `/fixture/${value}`,
+    resolvePluginAssetPath: async (value) => `/plugin/${value}`,
+    fingerprintInput: async (resolved) => {
+      if (!(resolved in state.files)) throw new Error("synthetic input missing");
+      return digestOf(state.files[resolved]);
+    }
+  };
+  const premiere = {
+    getActiveTarget: async () => ({ ...state.target }),
+    preflight: async () => ({ ok: true, checks: [{ name: "track-clear", ok: true }] }),
+    insertMedia: async () => {
+      state.insertions += 1;
+      return { operation: { status: "success", stages: [] }, playerPosition: 120 };
+    },
+    insertAudio: async () => {
+      state.insertions += 1;
+      return null;
+    }
+  };
+  return { state, paths, premiere };
+}
+
+function baseRequest(host) {
+  return {
+    paths: host.paths,
+    premiere: host.premiere,
+    planId: "plan-fixture",
+    feature: "title",
+    assetPath: "media/title.png",
+    assetKind: "media",
+    durationSeconds: 2,
+    videoTrackIndex: 1,
+    audio: { path: "audio/sting.wav", trackIndex: 0, durationSeconds: 1 }
+  };
+}
+
+async function approve(host, request) {
+  const pending = await runInsertionFlow(request);
+  assert.equal(pending.status, "awaiting_approval");
+  assert.equal(host.state.insertions, 0);
+  return createApprovalRecord(pending.approval_request.binding, { approvedAt: "2026-12-02T00:00:00Z" });
+}
+
+test("pure SHA-256 matches node:crypto, including multibyte text", () => {
+  for (const text of ["", "abc", "a".repeat(55), "a".repeat(56), "b".repeat(200), "편집 계획 🎬", "\u0000\n\"\\"]) {
+    assert.equal(`sha256:${sha256Hex(text)}`, digestOf(text));
+  }
+});
+
+test("canonical JSON sorts keys and omits whitespace", () => {
+  assert.equal(canonicalJson({ b: 1, a: [true, null, "x"], c: { z: "", y: 2.5 } }), '{"a":[true,null,"x"],"b":1,"c":{"y":2.5,"z":""}}');
+  assert.throws(() => canonicalJson({ value: Number.NaN }));
+});
+
+test("shared ApprovalRecord fixture digest matches the canonical binding", () => {
+  const record = FIXTURES.ApprovalRecord;
+  assert.equal(approvalBindingDigest(FIXTURES.ApprovalBinding), record.binding_digest);
+  assert.equal(digestOf(canonicalJson(record.binding)), record.binding_digest);
+  assert.equal(verifyApprovalRecord(record, FIXTURES.ApprovalBinding).ok, true);
+});
+
+test("unchanged plan, target, inputs and operation pass and mutate once", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const approvalRecord = await approve(host, request);
+  const result = await runInsertionFlow({ ...request, approvalRecord });
+  assert.equal(result.status, "success");
+  assert.equal(host.state.insertions, 2);
+  const stage = result.stages.find((item) => item.name === "approval");
+  assert.equal(stage.code, "APPROVAL_VERIFIED");
+  assert.equal(stage.binding_digest, approvalRecord.binding_digest);
+});
+
+const CHANGES = [
+  ["plan_id", "plan_id", (host, request) => ({ ...request, planId: "plan-fixture-revised" })],
+  ["project", "target", (host, request) => { host.state.target.project_id = "project-other"; return request; }],
+  ["sequence", "target", (host, request) => { host.state.target.sequence_id = "sequence-other"; return request; }],
+  ["video input content", "input_fingerprint", (host, request) => { host.state.files["/plugin/media/title.png"] = "synthetic-title-v2"; return request; }],
+  ["audio input content", "input_fingerprint", (host, request) => { host.state.files["/fixture/audio/sting.wav"] = "synthetic-sting-v2"; return request; }],
+  ["operation duration", "operation_fingerprint", (host, request) => ({ ...request, durationSeconds: 3 })],
+  ["operation track", "operation_fingerprint", (host, request) => ({ ...request, videoTrackIndex: 2 })],
+  ["operation preflight config", "operation_fingerprint", (host, request) => ({ ...request, preflightConfig: { collisionPolicy: "overlay" } })]
+];
+
+for (const [label, field, mutate] of CHANGES) {
+  test(`changed ${label} blocks the mutation and requires re-approval`, async () => {
+    const host = syntheticHost();
+    const request = baseRequest(host);
+    const approvalRecord = await approve(host, request);
+    const changedRequest = mutate(host, request);
+    const result = await runInsertionFlow({ ...changedRequest, approvalRecord });
+    assert.equal(result.status, "awaiting_approval");
+    assert.equal(result.stage, "approval");
+    assert.equal(result.reapproval_required, true);
+    assert.equal(host.state.insertions, 0);
+    const stage = result.stages.find((item) => item.name === "approval");
+    assert.equal(stage.ok, false);
+    assert.equal(stage.code, "APPROVAL_STALE");
+    assert.deepEqual(stage.changed_fields, [field]);
+    assert.notEqual(result.approval_request.binding_digest, approvalRecord.binding_digest);
+
+    const reapproved = createApprovalRecord(result.approval_request.binding);
+    const retried = await runInsertionFlow({ ...changedRequest, approvalRecord: reapproved });
+    assert.equal(retried.status, "success");
+  });
+}
+
+const FORGERIES = [
+  ["binding edited without its digest", "APPROVAL_RECORD_TAMPERED", (record) => { record.binding.sequence_id = "sequence-other"; }],
+  ["digest replaced", "APPROVAL_RECORD_TAMPERED", (record) => { record.binding_digest = `sha256:${"f".repeat(64)}`; }],
+  ["digest malformed", "APPROVAL_RECORD_INVALID", (record) => { record.binding_digest = "approved"; }],
+  ["extra field injected", "APPROVAL_RECORD_INVALID", (record) => { record.approved = true; }],
+  ["binding field removed", "APPROVAL_RECORD_INVALID", (record) => { delete record.binding.input_fingerprint; }],
+  ["unknown schema version", "APPROVAL_RECORD_INVALID", (record) => { record.schema_version = 2; }]
+];
+
+for (const [label, code, tamper] of FORGERIES) {
+  test(`tampered record (${label}) is rejected without mutation`, async () => {
+    const host = syntheticHost();
+    const request = baseRequest(host);
+    const approvalRecord = await approve(host, request);
+    tamper(approvalRecord);
+    const result = await runInsertionFlow({ ...request, approvalRecord });
+    assert.equal(result.status, "failed");
+    assert.equal(result.reapproval_required, true);
+    assert.equal(result.stages.find((item) => item.name === "approval").code, code);
+    assert.equal(host.state.insertions, 0);
+  });
+}
+
+test("a self-consistent record forged for other conditions is rejected as stale", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const genuine = await approve(host, request);
+  const forged = createApprovalRecord({ ...genuine.binding, operation_fingerprint: `sha256:${"a".repeat(64)}` });
+  const result = await runInsertionFlow({ ...request, approvalRecord: forged });
+  assert.equal(result.status, "awaiting_approval");
+  assert.equal(result.stages.find((item) => item.name === "approval").code, "APPROVAL_STALE");
+  assert.equal(host.state.insertions, 0);
+});
+
+test("non-object and boolean approvals never mutate", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const legacy = await runInsertionFlow({ ...request, approval: true });
+  assert.equal(legacy.status, "awaiting_approval");
+  assert.equal(legacy.stages.find((item) => item.name === "approval").code, "APPROVAL_BINDING_REQUIRED");
+  for (const approvalRecord of [true, "approved", [], 1]) {
+    const result = await runInsertionFlow({ ...request, approvalRecord });
+    assert.equal(result.status, "failed");
+    assert.equal(result.stages.find((item) => item.name === "approval").code, "APPROVAL_RECORD_INVALID");
+  }
+  assert.equal(host.state.insertions, 0);
+});
+
+test("missing binding adapters or plan id stop before mutation", async () => {
+  for (const strip of [
+    (request) => ({ ...request, planId: undefined }),
+    (request) => ({ ...request, premiere: { ...request.premiere, getActiveTarget: undefined } }),
+    (request) => ({ ...request, paths: { ...request.paths, fingerprintInput: undefined } }),
+    (request) => ({ ...request, premiere: { ...request.premiere, getActiveTarget: async () => ({ project_id: "", sequence_id: "s" }) } }),
+    (request) => ({ ...request, paths: { ...request.paths, fingerprintInput: async () => "not-a-hash" } })
+  ]) {
+    const host = syntheticHost();
+    const request = baseRequest(host);
+    const approvalRecord = await approve(host, request);
+    const result = await runInsertionFlow({ ...strip(request), approvalRecord });
+    assert.equal(result.status, "failed");
+    assert.equal(result.stage, "approval");
+    assert.equal(host.state.insertions, 0);
+  }
+});

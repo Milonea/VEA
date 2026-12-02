@@ -366,6 +366,32 @@
       "required": ["schema_version", "task_id", "status", "summary", "artifact_refs", "diagnostics", "completed_at"],
       "additionalProperties": false
     },
+    "ApprovalBinding": {
+      "description": "Conditions a user approval is bound to. Recomputed from live state right before mutation; any difference requires a new approval.",
+      "type": "object",
+      "properties": {
+        "plan_id": { "type": "string", "minLength": 1 },
+        "project_id": { "type": "string", "minLength": 1 },
+        "sequence_id": { "type": "string", "minLength": 1 },
+        "input_fingerprint": { "$ref": "#/$defs/Sha256Fingerprint" },
+        "operation_fingerprint": { "$ref": "#/$defs/Sha256Fingerprint" }
+      },
+      "required": ["plan_id", "project_id", "sequence_id", "input_fingerprint", "operation_fingerprint"],
+      "additionalProperties": false
+    },
+    "ApprovalRecord": {
+      "description": "binding_digest is sha256 over the canonical JSON of binding (sorted keys, no whitespace, UTF-8). It detects edits; it is not a signature.",
+      "type": "object",
+      "properties": {
+        "schema_version": { "$ref": "#/$defs/SchemaVersion" },
+        "binding": { "$ref": "#/$defs/ApprovalBinding" },
+        "binding_digest": { "$ref": "#/$defs/Sha256Fingerprint" },
+        "approved_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schema_version", "binding", "binding_digest"],
+      "additionalProperties": false
+    },
+    "Sha256Fingerprint": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
     "ExtensionManifest": {
       "type": "object",
       "properties": {

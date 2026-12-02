@@ -36,3 +36,10 @@ test("asset paths cannot be absolute or escape the workspace", () => {
   assert.ok(validateContract("MediaAsset", { ...fixtures.MediaAsset, relative_path: "C:/private/file.mov" }).length > 0);
   assert.ok(validateContract("MediaAsset", { ...fixtures.MediaAsset, relative_path: "../../private/file.mov" }).length > 0);
 });
+
+test("approval record digest is recomputed from the canonical binding", () => {
+  const record = structuredClone(fixtures.ApprovalRecord);
+  assert.deepEqual(validateContract("ApprovalRecord", record), []);
+  record.binding.plan_id = "plan-forged";
+  assert.ok(validateContract("ApprovalRecord", record).some((error) => error.includes("binding_digest")));
+});
