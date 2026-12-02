@@ -757,10 +757,9 @@ def test_relink_recovers_all_outputs(synthetic_media, tmp_path, monkeypatch, cap
         from vea import package
         def partial_copy(source, project_dir, enabled):
             target = Path(project_dir) / "01_SOURCE" / f".{Path(source).name}.copying"
-            from vea.write_tracking import prepare_write, track_write
+            from vea.write_tracking import prepare_write
             prepare_write(target)
             target.write_bytes(b"partial copy")
-            track_write(target)
             fail()
         monkeypatch.setattr(package, "maybe_copy_source", partial_copy)
     elif failure_stage == "handoff":

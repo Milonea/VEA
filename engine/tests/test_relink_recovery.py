@@ -91,6 +91,65 @@ def test_failed_replace_does_not_restore_unchanged_target(project, monkeypatch, 
     assert target.stat() == target_stat
 
 
+@pytest.mark.parametrize("operation", ["metadata", "new_file", "xml", "source_copy", "version", "checkpoint_rename", "temporary_create"])
+def test_interrupt_immediately_after_mutation_restores_state(project, monkeypatch, capsys, operation):
+    from types import SimpleNamespace
+    from vea import checkpoint, package, relink, versioning
+
+    xml = project / "04_ROUGHCUT" / "roughcut.xml"
+    xml.parent.mkdir()
+    xml.write_bytes(b"<xml/>")
+    (project / "checkpoint.json").write_bytes(b"invalid checkpoint")
+    original = project.parent / "source.bin"
+    before = inventory(project)
+    real_replace = checkpoint.os.replace
+    fired = False
+
+    def replace(source, destination):
+        nonlocal fired
+        # The OS mutation completes; no caller code gets to run afterwards.
+        result = real_replace(source, destination)
+        if not fired:
+            fired = True
+            raise KeyboardInterrupt()
+        return result
+
+    monkeypatch.setattr(checkpoint.os, "replace", replace)
+    if operation == "temporary_create":
+        real_open = checkpoint.os.open
+        def open_then_interrupt(*args, **kwargs):
+            nonlocal fired
+            fd = real_open(*args, **kwargs)
+            checkpoint.os.close(fd)
+            fired = True
+            raise KeyboardInterrupt()
+        monkeypatch.setattr(checkpoint.os, "open", open_then_interrupt)
+
+    def handler(args):
+        with recovery.relink_recovery(project, []):
+            if operation in {"metadata", "temporary_create"}:
+                atomic_write_text(project / "project.json", "changed metadata")
+            elif operation == "new_file":
+                atomic_write_text(project / "10_REPORTS" / "new.md", "new")
+            elif operation == "xml":
+                relink._atomic_write_bytes(xml, b"changed xml")
+            elif operation == "source_copy":
+                package.maybe_copy_source(original, project, True)
+            elif operation == "version":
+                versioning.create_version_snapshot(xml, project, stage="ROUGHCUT")
+            else:
+                checkpoint.Checkpoint(project)
+    class Parser:
+        def parse_args(self, argv):
+            return SimpleNamespace(handler=handler)
+    monkeypatch.setattr(cli, "build_parser", Parser)
+    assert cli.main([]) == 130
+    assert fired
+    assert "RELINK_ROLLED_BACK" in capsys.readouterr().err
+    assert inventory(project) == before
+    assert original.read_bytes() == b"original"
+
+
 @pytest.mark.parametrize("stage", ["mkdir", "mkdtemp", "copy"])
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_backup_failure_preserves_work(project, monkeypatch, capsys, stage, interrupt):

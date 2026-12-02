@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .write_tracking import prepare_write, track_write
+from .write_tracking import prepare_write
 
 import csv
 import hashlib
@@ -564,13 +564,11 @@ def maybe_copy_source(source: str | Path, project_dir: str | Path, enabled: bool
     prepare_write(temporary)
     try:
         with original.open("rb") as source_handle, temporary.open("wb") as target_handle:
-            track_write(temporary)
             shutil.copyfileobj(source_handle, target_handle, length=8 * 1024 * 1024)
             target_handle.flush()
             os.fsync(target_handle.fileno())
         shutil.copystat(original, temporary)
         os.replace(temporary, target)
-        track_write(target)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

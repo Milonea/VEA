@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .write_tracking import prepare_write, track_write
+from .write_tracking import prepare_write
 
 import hashlib
 import json
@@ -103,10 +103,8 @@ def _atomic_write_bytes(path: Path, payload: bytes) -> None:
     prepare_write(temporary)
     try:
         with temporary.open("wb") as handle:
-            track_write(temporary)
             handle.write(payload)
         os.replace(temporary, path)
-        track_write(path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

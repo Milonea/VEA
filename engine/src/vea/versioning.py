@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .write_tracking import prepare_write, track_write
+from .write_tracking import prepare_write
 
 import hashlib
 import json
@@ -463,10 +463,8 @@ def create_version_snapshot(
     prepare_write(temporary)
     try:
         with source.open("rb") as source_handle, temporary.open("wb") as target_handle:
-            track_write(temporary)
             shutil.copyfileobj(source_handle, target_handle)
         os.replace(temporary, target)
-        track_write(target)
     finally:
         if temporary.exists():
             temporary.unlink()

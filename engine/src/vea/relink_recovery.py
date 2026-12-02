@@ -1,6 +1,7 @@
 """File recovery boundary for relink and its subsequent handoff writes."""
 from __future__ import annotations
 
+import hashlib
 import shutil
 import json
 import tempfile
@@ -24,6 +25,11 @@ def _targets(root: Path) -> set[Path]:
     for folder in ("02_INSTRUCTIONS", "03_ANALYSIS", "04_ROUGHCUT", "10_REPORTS"):
         paths.update(path for path in (root / folder).rglob("*") if path.is_file() or path.is_symlink())
     return paths
+
+
+def _digest(path: Path) -> bytes:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").digest()
 
 
 @contextmanager
@@ -66,26 +72,21 @@ def relink_recovery(project: Path, protected: list[Path]):
             raise
         raise RuntimeError(message) from exc
 
-    prepared: dict[Path, bool] = {}
-    touched: dict[Path, bool] = {}
+    prepared: dict[Path, str] = {}
 
-    def record(path: Path, event: str) -> None:
+    def record(path: Path) -> None:
         path = path.absolute()
-        if event != "prepare":
-            # A freshly allocated temporary is already an actual mutation.
-            touched[path] = prepared.get(path, False)
-            return
         if path in prepared:
             return
         relative = path.relative_to(root)
         if path.is_symlink() or any(aliases(path, source) for source in protected):
             raise ValueError(f"relink 쓰기 대상이 원본 별칭 또는 심볼릭 링크입니다: {path}")
-        existed = path.is_file()
-        if existed and path not in existing:
+        state = "file" if path.is_file() else "directory" if path.is_dir() else "missing"
+        if state == "file" and path not in existing:
             destination = backup / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, destination)
-        prepared[path] = existed
+        prepared[path] = state
 
     token = _active.set(root)
     observer_token = write_observer.set(record)
@@ -96,13 +97,17 @@ def relink_recovery(project: Path, protected: list[Path]):
         write_observer.reset(observer_token)
         observer_token = None
         errors = []
-        for path, existed in reversed(list(touched.items())):
+        for path, state in reversed(list(prepared.items())):
             try:
-                if existed:
-                    atomic_write_bytes(path, (backup / path.relative_to(root)).read_bytes())
-                    shutil.copystat(backup / path.relative_to(root), path)
-                else:
-                    path.unlink(missing_ok=True)
+                if state == "file":
+                    saved = backup / path.relative_to(root)
+                    # Inspect current bytes even if interruption skipped post-write code.
+                    if not path.is_file() or path.is_symlink() or _digest(path) != _digest(saved):
+                        atomic_write_bytes(path, saved.read_bytes())
+                        shutil.copystat(saved, path)
+                elif state == "missing" and (path.is_file() or path.is_symlink()):
+                    path.unlink()
+                # Pre-existing directories were never files owned by this write.
             except BaseException as exc:
                 errors.append(f"{path.relative_to(root)}: {exc}")
         status = "RELINK_ROLLBACK_FAILED" if errors else "RELINK_ROLLED_BACK"
