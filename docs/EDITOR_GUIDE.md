@@ -2,6 +2,7 @@
 
 이 문서는 원본 영상과 의뢰문을 받은 뒤 Premiere에서 최종 export까지 가는 순서를 설명합니다. 대상 독자는 `vea` CLI와 Premiere를 함께 쓰는 편집자입니다.
 
+- 산출물 보호 기준: PR #6 `1a60a24` 반영 후 유효합니다. 그 밖의 기준은 `93fa011`이며 relink는 PR 2 확정 대기입니다.
 - 기준 코드: `engine/src/vea/cli.py`의 argparse 파서와 각 명령 handler
 - 표기: **자동**은 `vea`가 계산하고 파일을 씁니다. **사람**은 청취, 판단, Premiere 조작이 필요한 단계입니다.
 - 경로 표기: `<SOURCE>`는 원본 영상 파일, `<PROJECT>`는 VEA 프로젝트 폴더, `<WORKSPACE>`는 외장 영상 Workspace 루트입니다. 실제 경로로 바꿔 입력하세요.
@@ -297,38 +298,44 @@ vea project index <PROJECT>
 
 ## 5. 원본 보호 원칙
 
-착수 정책은 기존 산출물 기본 거부·명시적 `--overwrite` 교체, 입력·원본·기준 Premiere 파일과 경로 별칭 보호, 파이프라인 재생성 전 스냅샷입니다. 아래 표는 현재 기준 코드의 동작이며 이 정책의 구현 완료를 뜻하지 않습니다. `--apply`는 미리보기에서 실제 쓰기로 전환하는 옵션이고, `--confirm-structural-match`는 SHA 없는 relink의 사람이 확인한 동일성에만 사용합니다.
+착수 정책은 기존 산출물 기본 거부·명시적 `--overwrite` 교체, 입력·원본·기준 Premiere 파일과 경로 별칭 보호, 파이프라인 재생성 전 스냅샷입니다. 아래 표의 산출물 보호는 PR #6 반영 후 동작이며 전체 정책의 구현 완료를 뜻하지 않습니다. `--apply`는 미리보기에서 실제 쓰기로 전환하는 옵션이고, `--confirm-structural-match`는 SHA 없는 relink의 사람이 확인한 동일성에만 사용합니다.
 
-> **확정 대기(PR 1/PR 2 반영 후 갱신)**: PR 1 덮어쓰기 가드·입력 별칭 보호·스냅샷 위치, PR 2 relink 백업·롤백 범위와 실패 복구 절차. 현재 없는 옵션이나 자동 복구를 전제로 실행하지 마세요.
+> **확정 대기(PR 2 반영 후 갱신)**: relink 백업·롤백 범위와 실패 복구 절차. 현재 없는 옵션이나 자동 복구를 전제로 실행하지 마세요.
 
 ### 5.1 명령별 읽기·쓰기
 
 | 명령 | 읽는 것 | 쓰는 것 | 덮어쓰기 조건 |
 | --- | --- | --- | --- |
-| `prepare`/`receive`/`resume`/`roughcut` | 원본(읽기 전용), 의뢰문 | 프로젝트 폴더 안 `02_`~`05_`, `10_REPORTS`, 루트 JSON | 기존 프로젝트가 다른 원본에 연결되어 있으면 거부. `--include-source`는 복사만 하며, 다른 내용의 같은 이름 파일이 있으면 덮어쓰지 않음 |
+| `prepare`/`receive`/`resume`/`roughcut` | 원본(읽기 전용), 의뢰문 | 프로젝트 폴더 안 `02_`~`05_`, `10_REPORTS`, 루트 JSON | 기존 프로젝트가 다른 원본에 연결되어 있으면 거부. `--include-source`는 복사만 하며, 다른 내용의 같은 이름 파일이 있으면 덮어쓰지 않음. edit_map·cuts는 기존 파일을 한 스냅샷 폴더에 보존한 뒤 교체(5.2) |
 | `cfr-proxy` | 원본 | `01_SOURCE/*_cfr_*.mp4`, 매핑 JSON, `project.json`, `request.json` | 출력이 이미 있거나 원본과 같은 경로면 거부. 러프컷이 있으면 거부. `.part` 임시 파일 뒤 교체 |
 | `select-audio` | `tracks.json` | `03_ANALYSIS/voice_selection.json` | 확인 없이 교체 |
 | `audio` | 원본, `edit_map.json` | `05_AUDIO/*.wav`, `voice_tracks.json` | 확인 없이 교체 |
 | `transcribe` | 보이스 WAV 또는 원본 오디오 | `07_TRANSCRIPTS/*`, `project.json` | 입력 지문이 같으면 청크 재사용 |
-| `subtitles` | 전사 JSON | SRT, `*.validation.json` | **확인 없이 교체**(5.2 참고) |
+| `subtitles` | 전사 JSON | SRT, `*.validation.json` | SRT·검증 JSON 중 하나라도 있으면 기본 거부, `--overwrite`로 교체. 입력 JSON 별칭은 항상 거부 |
 | `silence-preview` | SRT, 보이스 WAV | 미리보기 SRT, 보고서 2개 | `--overwrite` 필요 |
 | `silence-split` | 기본 검수본 SRT, 명시적 SRT/JSON, `.prproj`(해시만), 검증 JSON | 보고서 4종, checkpoint·인덱스·manifest·인계 보고서. 검수본 누락 시 계획·manifest·checkpoint에 보류 기록 | 같은 입력·설정은 재사용. 검수 후 또는 입력·증빙 변경 후 `--overwrite`로 재생성 |
 | `workspace init` | 저장장치 루트 | `.vea-workspace.json` | 기본은 미리보기, `--apply`일 때만 작성 |
 | `relink` | 새 원본(probe, 해시) | 프로젝트 JSON, `roughcut.xml`, `cuts.csv`, manifest | SHA가 없으면 `--confirm-structural-match` 필요 |
 | `project register` | `.prproj`/`.xml`(해시) | 버전 인덱스, `project.json` | 프로젝트 밖 파일은 거부 |
-| `premiere-video-only-xml` | 입력 XML | `--output` 경로 | 입력과 같은 경로만 거부(5.2 참고) |
+| `premiere-video-only-xml` | 입력 XML | `--output` 경로 | 기존 출력은 기본 거부, `--overwrite`로 교체. 입력 XML·XML의 file URL 미디어 별칭은 항상 거부 |
 | UXP 패널 | 기준 `.prproj` | `08_PREMIERE`의 새 REVIEW 사본 | 기준본은 Save As로 보존 |
 
 공통으로, 엔진이 정하는 기본 출력 경로는 프로젝트 폴더 안이며, 엔진은 원본 미디어를 지우지 않습니다. ffmpeg 출력은 프로젝트 폴더 안의 임시 파일에 쓴 뒤 교체합니다. 엔진은 `.prproj`를 해시 계산용으로 읽기만 합니다.
 
-> **예외: 사용자가 출력 경로를 직접 지정하는 경우.** 이때는 엔진이 경로가 원본인지, 이미 있는 파일인지 확인하지 않을 수 있습니다. 예를 들어 `vea subtitles <전사 JSON> --output <경로>`에 원본이나 검수 중인 파일의 경로를 주면 그 파일이 경고 없이 교체됩니다. `vea premiere-video-only-xml <입력 XML> --output <경로>`도 입력 XML과 같은 경로만 막습니다. `silence-preview`의 `--output-srt`, `--report-json`, `--report-md`는 기존 파일이 있으면 `--overwrite` 없이 거부하지만, `--overwrite`를 주면 지정한 경로를 교체합니다. 출력 경로를 직접 줄 때는 원본 폴더 밖의 새 파일 이름을 쓰세요.
+> **직접 출력 경로 지정 시:** PR #6의 subtitles 가드는 입력 전사 JSON과 출력 SRT·검증 JSON을 검사합니다. 임의의 다른 원본 미디어까지 탐색하지 않으므로 검수본이나 원본 경로를 출력으로 지정하지 마세요. 영상 전용 XML은 입력 XML과 XML 내 `file:` pathurl 미디어를 보호합니다. 두 명령 모두 출력 간 별칭 및 출력 심볼릭 링크도 거부합니다. `silence-preview --overwrite`는 별도 동작으로 지정한 출력을 교체하므로 원본 폴더 밖 새 이름을 사용하세요.
 
 ### 5.2 보호가 약한 곳 (주의)
 
-**확정 대기(PR 1/PR 2 반영 후 갱신)** — 아래는 현재 코드 기준으로 보호가 부족한 곳입니다. 실행 전에 직접 백업하세요.
+PR #6 반영 후 아래 1·2번 보호가 적용됩니다. relink는 **확정 대기(PR 2 반영 후 갱신)**이며 실행 전 별도 백업이 필요합니다.
 
-1. **`vea subtitles` 덮어쓰기**: 출력 파일이 있는지 검사하지 않습니다. `--output`을 생략하면 전사 JSON 옆의 `transcript.srt`를 덮어씁니다. 검수 중인 SRT(`transcript_before_review.srt`, `transcript_reviewed.srt` 등)를 `--output`으로 지정하지 마세요. `vea premiere-video-only-xml`도 입력과 같은 경로만 막고 기존 출력은 덮어씁니다.
-2. **`edit_map.json`·`cuts.csv` 스냅샷 없음**: `prepare`, `roughcut`, `resume`을 다시 실행하면 두 파일을 스냅샷 없이 교체합니다. 타임스탬프 사본은 `roughcut.xml`에만 남습니다. 보이스 WAV도 확인 없이 교체됩니다.
+1. **출력 교체**: `subtitles`는 SRT와 검증 JSON 모두를 쓰기 전에 검사합니다. 한쪽만 존재해도 코드 1로 거부합니다. `premiere-video-only-xml`도 기존 출력을 코드 1로 거부합니다. 교체하려는 산출물이 맞는지 확인한 후에만 아래 `--overwrite`를 씁니다. 입력·보호 대상 미디어의 직접 경로, 심볼릭 링크·하드 링크 별칭은 플래그와 무관하게 거부합니다. 성공은 코드 0, 충돌·별칭·백업 실패는 코드 1, 자막 검증 오류는 기존대로 코드 2입니다.
+
+   ```bash
+   vea subtitles <TRANSCRIPT_JSON> --output <NEW_SRT> --overwrite
+   vea premiere-video-only-xml <INPUT_XML> --output <NEW_XML> --overwrite
+   ```
+
+2. **재생성 스냅샷**: `prepare`·`receive`·`resume`·`roughcut`은 기존 `edit_map.json`과 `cuts.csv`를 `04_ROUGHCUT/snapshots/before-regenerate-<임의 접미사>/`에 한 세트로 보존한 뒤 교체합니다. 하나만 있으면 존재하는 파일만 보존하며 둘 다 없으면 스냅샷을 만들지 않습니다. 백업 실패 시 두 파일 모두 쓰지 않습니다. 이는 두 파일의 사전 보존이며 전체 파이프라인 롤백은 아닙니다. 보이스 WAV 등은 별도로 보존하세요. [스냅샷 복구](RECOVERY_RUNBOOK.md#재생성-스냅샷에서-복구)를 따릅니다.
 3. **`relink` 롤백 없음**: 여러 JSON과 XML을 하나씩 원자적으로 쓰지만 전체가 하나의 트랜잭션은 아니고, relink 전 상태 백업도 없습니다. 중간에 실패하면 메타데이터끼리 어긋날 수 있습니다. 실행 전 `project.json`, `02_INSTRUCTIONS/`, `03_ANALYSIS/`, `04_ROUGHCUT/`, `manifest.json`을 복사해 두세요.
 4. **`silence-split` 명시적 입력 확인**: 기본 검수본이 없으면 코드 2로 보류합니다. `--input-srt`·`--input-json`은 기본 입력 검사를 의도적으로 바꾸므로 실제 입력을 확인하세요. UXP 적용은 검수본 기반의 준비 완료 계획만 허용합니다([4.10](#410-smart-silence-분할-계획-자동-계획만)).
 
