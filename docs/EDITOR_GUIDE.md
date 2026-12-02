@@ -2,7 +2,7 @@
 
 이 문서는 원본 영상과 의뢰문을 받은 뒤 Premiere에서 최종 export까지 가는 순서를 설명합니다. 대상 독자는 `vea` CLI와 Premiere를 함께 쓰는 편집자입니다.
 
-- 산출물 보호 기준: PR #6 `761cbd2` 반영 후 유효합니다. relink 복구는 PR #7 `1884f97` 반영 후 유효하며 그 밖의 기준은 `93fa011`입니다.
+- 산출물 보호 기준: PR #6 최종 수정 `a7b0f82`가 병합된 base `187b3ec` 기준입니다. relink 복구는 PR #7 `93b2a33` 반영 후 유효하며 그 밖의 기준은 `93fa011`입니다.
 - 기준 코드: `engine/src/vea/cli.py`의 argparse 파서와 각 명령 handler
 - 표기: **자동**은 `vea`가 계산하고 파일을 씁니다. **사람**은 청취, 판단, Premiere 조작이 필요한 단계입니다.
 - 경로 표기: `<SOURCE>`는 원본 영상 파일, `<PROJECT>`는 VEA 프로젝트 폴더, `<WORKSPACE>`는 외장 영상 Workspace 루트입니다. 실제 경로로 바꿔 입력하세요.
@@ -57,7 +57,7 @@
 | `0` | 정상 완료 | 다음 단계로 갑니다. |
 | `1` | 예외로 실패. stderr에 `vea: <예외 이름>: <메시지>`가 나옵니다 | 메시지대로 입력·경로·설정을 고친 뒤 같은 명령을 다시 실행합니다. 완료된 체크포인트 단계는 재사용됩니다. |
 | `2` | **needs_review**: 자동 처리를 멈추고 사람 확인을 요구합니다 | 아래 표에서 명령별 원인을 확인하고 해결한 뒤 다시 실행합니다. |
-| `130` | Ctrl-C로 중단. `작업이 중단되었습니다. 완료된 체크포인트는 보존했습니다.`가 출력됩니다 | 같은 명령 또는 `vea resume <PROJECT>`로 이어 갑니다. |
+| `130` | Ctrl-C로 중단. relink는 백업 중 `RELINK_BACKUP_FAILED`, 쓰기 후 복구 성공 시 `RELINK_ROLLED_BACK`을 함께 출력합니다. 복구 실패는 코드 1입니다. `작업이 중단되었습니다. 완료된 체크포인트는 보존했습니다.`가 출력됩니다 | 같은 명령 또는 `vea resume <PROJECT>`로 이어 갑니다. |
 
 > **주의**: argparse 입력 오류(필수 옵션 누락, 없는 옵션)도 반환 코드 `2`로 끝납니다. 이때는 stderr에 `usage:`와 `error:`가 나옵니다. needs_review와 구분해서 명령 철자를 먼저 고치세요.
 
@@ -322,11 +322,11 @@ vea project index <PROJECT>
 | `select-audio` | `tracks.json` | `03_ANALYSIS/voice_selection.json` | 확인 없이 교체 |
 | `audio` | 원본, `edit_map.json` | `05_AUDIO/*.wav`, `voice_tracks.json` | 확인 없이 교체 |
 | `transcribe` | 보이스 WAV 또는 원본 오디오 | `07_TRANSCRIPTS/*`, `project.json` | 입력 지문이 같으면 청크 재사용 |
-| `subtitles` | 전사 JSON | `.srt`, 자동 생성 `.validation.json` | SRT·검증 JSON 중 하나라도 있으면 기본 거부, `--overwrite`로 교체. 입력 JSON·전사 메타데이터의 원본 별칭은 항상 거부. 확장자·쓰기 가능 여부도 사전 검사 |
+| `subtitles` | 전사 JSON | `.srt`, 자동 생성 `.validation.json` | SRT·검증 JSON 중 하나라도 있으면 기본 거부, `--overwrite`로 교체. 입력 JSON·전사 메타데이터의 원본 별칭은 항상 거부. 확장자·쓰기 가능 여부·길이 변환·자막 검증 계산을 첫 쓰기 전에 완료. 잘못된 길이로 코드 1이면 기존 SRT·검증 JSON 보존 |
 | `silence-preview` | SRT, 보이스 WAV | 미리보기 SRT, 보고서 2개 | `--overwrite` 필요 |
 | `silence-split` | 기본 검수본 SRT, 명시적 SRT/JSON, `.prproj`(해시만), 검증 JSON | 보고서 4종, checkpoint·인덱스·manifest·인계 보고서. 검수본 누락 시 계획·manifest·checkpoint에 보류 기록 | 같은 입력·설정은 재사용. 검수 후 또는 입력·증빙 변경 후 `--overwrite`로 재생성 |
 | `workspace init` | 저장장치 루트 | `.vea-workspace.json` | 기본은 미리보기, `--apply`일 때만 작성 |
-| `relink` | 기존·새 원본(probe, 해시), 프로젝트 | 메타데이터·XML/CSV·manifest·checkpoint·보고서·버전·필요한 원본 사본 | SHA 없으면 `--confirm-structural-match` 필요. 첫 변경 전 `relink_backups/before-relink-<임의 접미사>/` 백업, 예외 시 복구. 정상 검토 보류 코드 2는 유지 |
+| `relink` | 기존·새 원본(probe, 해시), 프로젝트 | 메타데이터·XML/CSV·manifest·checkpoint·보고서·버전·필요한 원본 사본 | SHA 없으면 `--confirm-structural-match` 필요. 첫 변경 전 `relink_backups/before-relink-<임의 접미사>/` 백업, 예외 시 이번 실행의 쓰기 추적 경로·임시 파일만 복구. 첫 쓰기 전 거부는 기존 파일 재쓰기 없음. 정상 검토 보류 코드 2는 유지 |
 | `project register` | `.prproj`/`.xml`(해시) | 버전 인덱스, `project.json` | 프로젝트 밖 파일은 거부 |
 | `premiere-video-only-xml` | 입력 XML | `.xml` 출력 경로 | 기존 출력은 기본 거부, `--overwrite`로 교체. 입력 XML·XML의 file URL 미디어 별칭은 항상 거부 |
 | UXP 패널 | 기준 `.prproj` | `08_PREMIERE`의 새 REVIEW 사본 | 기준본은 Save As로 보존 |
@@ -339,7 +339,7 @@ vea project index <PROJECT>
 
 PR #6 반영 후 아래 1·2번 보호가 적용됩니다. relink는 PR #7 반영 후 아래 3번 복구 경계를 적용합니다.
 
-1. **출력 교체**: `subtitles`는 SRT와 검증 JSON 모두를 쓰기 전에 검사합니다. 한쪽만 존재해도 코드 1로 거부합니다. `premiere-video-only-xml`도 기존 출력을 코드 1로 거부합니다. 교체하려는 산출물이 맞는지 확인한 후에만 아래 `--overwrite`를 씁니다. 입력·보호 대상 미디어의 직접 경로, 심볼릭 링크·하드 링크·대소문자 별칭은 플래그와 무관하게 거부합니다. 성공은 코드 0, 충돌·별칭·백업 실패는 코드 1, 자막 검증 오류는 기존대로 코드 2입니다.
+1. **출력 교체**: `subtitles`는 SRT와 검증 JSON 모두를 쓰기 전에 검사합니다. 한쪽만 존재해도 코드 1로 거부합니다. 길이 변환과 자막 검증 계산도 첫 쓰기 전에 끝내므로 길이가 잘못되어 코드 1로 끝나면 기존 SRT·검증 JSON 모두 보존됩니다. `premiere-video-only-xml`도 기존 출력을 코드 1로 거부합니다. 교체하려는 산출물이 맞는지 확인한 후에만 아래 `--overwrite`를 씁니다. 입력·보호 대상 미디어의 직접 경로, 심볼릭 링크·하드 링크·대소문자 별칭은 플래그와 무관하게 거부합니다. 성공은 코드 0, 충돌·별칭·백업 실패는 코드 1, 자막 검증 오류는 기존대로 코드 2입니다.
 
    ```bash
    vea subtitles <TRANSCRIPT_JSON> --output <NEW_SRT> --overwrite
@@ -347,7 +347,7 @@ PR #6 반영 후 아래 1·2번 보호가 적용됩니다. relink는 PR #7 반�
    ```
 
 2. **재생성 스냅샷**: `prepare`·`receive`·`resume`·`roughcut`은 기존 `edit_map.json`과 `cuts.csv`를 `04_ROUGHCUT/snapshots/before-regenerate-<임의 접미사>/`에 한 세트로 보존한 뒤 교체합니다. 하나만 있으면 존재하는 파일만 보존하며 둘 다 없으면 스냅샷을 만들지 않습니다. 백업 실패 시 두 파일 모두 쓰지 않습니다. 이는 두 파일의 사전 보존이며 전체 파이프라인 롤백은 아닙니다. 보이스 WAV 등은 별도로 보존하세요. [스냅샷 복구](RECOVERY_RUNBOOK.md#재생성-스냅샷에서-복구)를 따릅니다.
-3. **`relink` 백업·복구**: PR #7은 첫 변경 전 복구 대상 파일을 `relink_backups/before-relink-<임의 접미사>/`에 상대 경로 그대로 백업합니다. 메타데이터·XML/CSV뿐 아니라 후속 manifest·checkpoint·보고서 쓰기까지 예외 시 복구합니다. 백업은 성공·실패 모두 유지합니다. `RELINK_BACKUP_FAILED`·`RELINK_ROLLED_BACK`·`RELINK_ROLLBACK_FAILED`는 코드 1이며 [진단별 복구 절차](RECOVERY_RUNBOOK.md#relink-실패-복구)를 따릅니다. 정상 인계 후 검토 보류 코드 2는 롤백하지 않습니다.
+3. **`relink` 백업·복구**: PR #7은 첫 변경 전 복구 대상 파일을 `relink_backups/before-relink-<임의 접미사>/`에 상대 경로 그대로 백업합니다. 메타데이터·XML/CSV뿐 아니라 후속 manifest·checkpoint·보고서에서 이번 실행이 쓰기 대상으로 추적한 경로와 임시 파일만 예외 시 복원·정리합니다. 다른 작업의 보고서는 보존하고 SHA 불일치처럼 첫 쓰기 전 거부된 경우 기존 파일을 다시 쓰지 않습니다. 백업은 성공·실패 모두 유지합니다. `RELINK_BACKUP_FAILED`·`RELINK_ROLLED_BACK`은 일반 오류 시 코드 1, 사용자 중단 시 코드 130입니다. `RELINK_ROLLBACK_FAILED`는 파일별 오류와 코드 1이며 [진단별 복구 절차](RECOVERY_RUNBOOK.md#relink-실패-복구)를 따릅니다. 정상 인계 후 검토 보류 코드 2는 롤백하지 않습니다.
 4. **`silence-split` 명시적 입력 확인**: 기본 검수본이 없으면 코드 2로 보류합니다. `--input-srt`·`--input-json`은 기본 입력 검사를 의도적으로 바꾸므로 실제 입력을 확인하세요. UXP 적용은 검수본 기반의 준비 완료 계획만 허용합니다([4.10](#410-smart-silence-분할-계획-자동-계획만)).
 
 ## 6. 장애와 재개
