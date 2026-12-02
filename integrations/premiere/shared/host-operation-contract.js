@@ -22,13 +22,17 @@ const { approvalBinding, approvalBindingDigest, sha256Fingerprint } = require(".
  * verified target and resolved path, and the audio write receives the audio
  * path resolved during binding. Before the audio write the flow re-reads the
  * target and re-fingerprints that audio file; a change stops the audio write.
- * Audio options are normalized and frozen once on entry; preflight, the
- * operation fingerprint and the audio write use that copy, and a change to
- * the caller's original object before the audio write stops that write.
- * Host adapters must write only to the `target` they are given.
+ * Every caller input is normalized once on entry into a deep-frozen execution
+ * plan (createExecutionPlan). Preflight, approval binding, the operation
+ * fingerprint and both writes read only that plan; the function never reads
+ * its original arguments again except to detect, right before the audio
+ * write, that the caller changed them (which stops that write). A
+ * preflightConfig key that collides with an insertion field is rejected
+ * instead of overriding it. Host adapters must write only to the `target`
+ * they are given.
  */
 
-const STAGES = ["external_root", "asset_resolution", "cache", "preflight", "approval", "insert", "audio", "complete"];
+const STAGES = ["execution_plan", "external_root", "asset_resolution", "cache", "preflight", "approval", "insert", "audio", "complete"];
 
 function clone(value) {
   if (value === undefined) return undefined;
@@ -101,45 +105,120 @@ function preflightIsSafe(preflight) {
   return isPreflightResponse(preflight) && preflight.ok === true;
 }
 
-/**
- * One normalized, frozen copy of the caller's audio options. Preflight, the
- * operation fingerprint and the audio write all read this copy, so a caller
- * mutating its own object during an await cannot redirect the write.
- */
+// preflightConfig may not carry these: they are insertion fields owned by the plan.
+const RESERVED_PREFLIGHT_KEYS = Object.freeze([
+  "feature", "assetKind", "asset_kind", "assetPath", "asset_path", "durationSeconds", "duration_seconds",
+  "videoTrackIndex", "video_track_index", "audio", "audioDurationSeconds", "audio_duration_seconds",
+  "planId", "plan_id", "target", "dryRun", "dry_run"
+]);
+
+function deepFreeze(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const key of Object.keys(value)) deepFreeze(value[key]);
+  }
+  return value;
+}
+
+function planError(message) {
+  return Object.assign(new Error(message), { code: "EXECUTION_PLAN_INVALID" });
+}
+
 function normalizeAudioOptions(audio) {
-  if (!audio) return null;
-  return Object.freeze({
+  if (audio === null || audio === undefined || audio === false) return null;
+  if (typeof audio !== "object" || Array.isArray(audio)) throw planError("audio must be an object");
+  return {
     path: audio.path === undefined ? null : audio.path,
     trackIndex: audio.trackIndex === undefined ? null : audio.trackIndex,
     startOffsetFrames: audio.startOffsetFrames || 0,
     durationSeconds: audio.durationSeconds === undefined ? null : audio.durationSeconds,
     required: audio.required === true
-  });
+  };
 }
 
-function audioOptionsChanged(original, frozen) {
+function normalizePreflightConfig(config) {
+  if (config === null || config === undefined) return {};
+  if (typeof config !== "object" || Array.isArray(config)) throw planError("preflightConfig must be an object");
+  const copy = JSON.parse(JSON.stringify(config));
+  const conflicts = Object.keys(copy).filter((key) => RESERVED_PREFLIGHT_KEYS.includes(key));
+  if (conflicts.length) {
+    throw Object.assign(new Error(`preflightConfig must not override insertion fields: ${conflicts.join(", ")}`), {
+      code: "PREFLIGHT_CONFIG_CONFLICT",
+      conflicts
+    });
+  }
+  return copy;
+}
+
+/**
+ * Normalizes every caller input once into a deep-frozen plan. Adapters
+ * (paths, premiere, approvalLedger) are kept by reference; everything else is
+ * a value copy.
+ */
+function createExecutionPlan(input = {}) {
+  const plan = {
+    feature: input.feature || null,
+    assetPath: input.assetPath,
+    assetKind: input.assetKind === undefined ? "mogrt" : input.assetKind,
+    durationSeconds: input.durationSeconds === undefined ? null : input.durationSeconds,
+    videoTrackIndex: input.videoTrackIndex === undefined ? null : input.videoTrackIndex,
+    audio: normalizeAudioOptions(input.audio),
+    dryRun: input.dryRun === true,
+    planId: input.planId === undefined ? null : input.planId,
+    approvalRecord: input.approvalRecord === null || input.approvalRecord === undefined ? null : clone(input.approvalRecord),
+    booleanApproval: input.approval === true,
+    preflightConfig: normalizePreflightConfig(input.preflightConfig)
+  };
+  return deepFreeze(plan);
+}
+
+/** Fields whose change after entry would alter the approved operation. */
+function operationInputs(plan) {
+  return {
+    feature: plan.feature,
+    assetPath: plan.assetPath,
+    assetKind: plan.assetKind,
+    durationSeconds: plan.durationSeconds,
+    videoTrackIndex: plan.videoTrackIndex,
+    audio: plan.audio,
+    preflightConfig: plan.preflightConfig
+  };
+}
+
+/** True when the caller's original arguments no longer normalize to the plan. */
+function callerInputsChanged(input, plan) {
   try {
-    return JSON.stringify(normalizeAudioOptions(original)) !== JSON.stringify(frozen);
+    return JSON.stringify(operationInputs(createExecutionPlan(input))) !== JSON.stringify(operationInputs(plan));
   } catch (_error) {
     return true;
   }
 }
 
-function operationDescriptor({ feature, assetPath, assetKind, durationSeconds, videoTrackIndex, audio, preflightConfig }) {
+function preflightRequest(plan) {
+  return clone({
+    ...plan.preflightConfig,
+    feature: plan.feature,
+    videoTrackIndex: plan.videoTrackIndex,
+    assetKind: plan.assetKind,
+    audio: plan.audio ? { trackIndex: plan.audio.trackIndex, startOffsetFrames: plan.audio.startOffsetFrames } : null
+  });
+}
+
+function operationDescriptor(plan) {
   return {
-    feature: feature || null,
-    asset_kind: assetKind,
-    asset_path: assetPath,
-    duration_seconds: durationSeconds === undefined ? null : durationSeconds,
-    video_track_index: videoTrackIndex === undefined ? null : videoTrackIndex,
-    audio: audio ? {
-      path: audio.path,
-      track_index: audio.trackIndex,
-      start_offset_frames: audio.startOffsetFrames,
-      duration_seconds: audio.durationSeconds,
-      required: audio.required
+    feature: plan.feature,
+    asset_kind: plan.assetKind,
+    asset_path: plan.assetPath,
+    duration_seconds: plan.durationSeconds,
+    video_track_index: plan.videoTrackIndex,
+    audio: plan.audio ? {
+      path: plan.audio.path,
+      track_index: plan.audio.trackIndex,
+      start_offset_frames: plan.audio.startOffsetFrames,
+      duration_seconds: plan.audio.durationSeconds,
+      required: plan.audio.required
     } : null,
-    preflight_config: clone(preflightConfig) || {}
+    preflight_config: clone(plan.preflightConfig)
   };
 }
 
@@ -217,29 +296,26 @@ async function audioDrift(paths, premiere, context) {
   return changed;
 }
 
-async function runInsertionFlow({
-  paths,
-  premiere,
-  feature,
-  assetPath,
-  assetKind = "mogrt",
-  durationSeconds,
-  videoTrackIndex,
-  audio: audioInput = null,
-  dryRun = false,
-  planId,
-  approvalRecord = null,
-  approvalLedger = null,
-  approval,
-  preflightConfig = {}
-} = {}) {
-  const audio = normalizeAudioOptions(audioInput);
+async function runInsertionFlow(input = {}) {
+  const callerInput = input || {};
+  const { paths, premiere, approvalLedger = null } = callerInput;
+  // The caller's object stays reachable only for change detection before the audio write.
+  const original = callerInput;
+  let plan;
+  try {
+    plan = createExecutionPlan(callerInput);
+  } catch (error) {
+    const rejected = stageResult("failed", "execution_plan", { feature: null, asset_kind: null, dry_run: false, cache: null });
+    return addStage(rejected, "execution_plan", false, error.code || "EXECUTION_PLAN_INVALID", errorMessage(error), error.conflicts ? { conflicts: error.conflicts } : {});
+  }
+  const { feature, assetPath, assetKind, durationSeconds, videoTrackIndex, audio, dryRun, planId, approvalRecord } = plan;
   const result = stageResult("failed", "external_root", {
-    feature: feature || null,
+    feature,
     asset_kind: assetKind,
     dry_run: dryRun,
     cache: null
   });
+  addStage(result, "execution_plan", true, "EXECUTION_PLAN_READY", "caller inputs normalized and frozen");
   if (!paths || typeof paths !== "object" || !premiere || typeof premiere !== "object") {
     return addStage(result, "external_root", false, "invalid_adapters", "paths and premiere adapters are required");
   }
@@ -281,13 +357,7 @@ async function runInsertionFlow({
   let preflight;
   try {
     if (typeof premiere.preflight !== "function") throw new Error("premiere.preflight is required");
-    preflight = await premiere.preflight({
-      feature,
-      videoTrackIndex,
-      assetKind,
-      audio: audio ? { trackIndex: audio.trackIndex, startOffsetFrames: audio.startOffsetFrames } : null,
-      ...clone(preflightConfig)
-    }, durationSeconds, audio && audio.durationSeconds ? audio.durationSeconds : 1);
+    preflight = await premiere.preflight(preflightRequest(plan), durationSeconds === null ? undefined : durationSeconds, audio && audio.durationSeconds ? audio.durationSeconds : 1);
   } catch (error) {
     result.stage = "preflight";
     return addStage(result, "preflight", false, error.code || "preflight_error", errorMessage(error));
@@ -306,7 +376,7 @@ async function runInsertionFlow({
       premiere,
       resolvedAsset,
       audio,
-      operation: operationDescriptor({ feature, assetPath, assetKind, durationSeconds, videoTrackIndex, audio, preflightConfig })
+      operation: operationDescriptor(plan)
     });
   } catch (error) {
     if (!dryRun) {
@@ -331,7 +401,7 @@ async function runInsertionFlow({
     result.status = "awaiting_approval";
     result.stage = "approval";
     result.reapproval_required = false;
-    if (approval === true) {
+    if (plan.booleanApproval) {
       addStage(result, "approval", true, "APPROVAL_BINDING_REQUIRED", "a boolean approval is not accepted; approve the bound approval_request instead");
     } else {
       addStage(result, "approval", true, "APPROVAL_REQUIRED", "explicit user approval is required before Premiere mutation");
@@ -353,7 +423,7 @@ async function runInsertionFlow({
     const methodName = assetKind === "media" ? "insertMedia" : "insertMogrt";
     const method = premiere[methodName];
     if (typeof method !== "function") throw new Error(`premiere.${methodName} is required`);
-    result.video = await method.call(premiere, resolvedAsset, videoTrackIndex, durationSeconds, `${feature || "asset"} video insertion`, { target: clone(context.target) });
+    result.video = await method.call(premiere, resolvedAsset, videoTrackIndex === null ? undefined : videoTrackIndex, durationSeconds === null ? undefined : durationSeconds, `${feature || "asset"} video insertion`, { target: clone(context.target) });
     const videoFailure = operationFailure(result.video);
     if (videoFailure) throw videoFailure;
     addStage(result, "insert", true, "VIDEO_INSERTED", "video/MOGRT insertion completed");
@@ -384,7 +454,7 @@ async function runInsertionFlow({
       return result;
     }
     const drift = await audioDrift(paths, premiere, context);
-    if (audioOptionsChanged(audioInput, audio)) drift.push("operation_fingerprint");
+    if (callerInputsChanged(original, plan)) drift.push("operation_fingerprint");
     if (drift.length) {
       const message = `approved conditions changed before the audio write: ${drift.join(", ")}`;
       result.status = "partial";
@@ -417,5 +487,5 @@ async function runInsertionFlow({
   return result;
 }
 
-module.exports = { STAGES, addStage, operationDescriptor, isPreflightCheck, isPreflightResponse, preflightIsSafe, runInsertionFlow, stageResult };
+module.exports = { STAGES, addStage, createExecutionPlan, operationDescriptor, RESERVED_PREFLIGHT_KEYS, isPreflightCheck, isPreflightResponse, preflightIsSafe, runInsertionFlow, stageResult };
 

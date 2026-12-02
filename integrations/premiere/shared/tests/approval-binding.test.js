@@ -15,7 +15,7 @@ const {
   sha256Hex,
   verifyApprovalRecord
 } = require("../approval-binding");
-const { runInsertionFlow } = require("../host-operation-contract");
+const { createExecutionPlan, runInsertionFlow, RESERVED_PREFLIGHT_KEYS } = require("../host-operation-contract");
 
 const FIXTURES = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../../contracts/examples/contracts-v1.json"), "utf8"));
 
@@ -49,13 +49,13 @@ function syntheticHost() {
     preflight: async () => ({ ok: true, checks: [{ name: "track-clear", ok: true }] }),
     insertMedia: async (resolved, track, duration, label, options) => {
       state.insertions += 1;
-      state.writes.push({ kind: "video", path: resolved, target: options && options.target });
+      state.writes.push({ kind: "video", path: resolved, track, duration, target: options && options.target });
       if (state.afterVideo) state.afterVideo();
       return { operation: { status: "success", stages: [] }, playerPosition: 120 };
     },
     insertAudio: async (resolved, track, position, label, offset, options) => {
       state.insertions += 1;
-      state.writes.push({ kind: "audio", path: resolved, target: options && options.target });
+      state.writes.push({ kind: "audio", path: resolved, track, offset, target: options && options.target });
       return null;
     }
   };
@@ -323,6 +323,88 @@ test("preflight and the audio write see the frozen, approved audio options", asy
   assert.equal(result.status, "success");
   assert.deepEqual(seen.preflight, { trackIndex: 0, startOffsetFrames: 0 });
   assert.deepEqual(seen.write, { track: 0, offset: 0 });
+});
+
+for (const key of ["videoTrackIndex", "audio", "assetKind", "feature", "durationSeconds", "assetPath", "target", "planId", "video_track_index"]) {
+  test(`preflightConfig.${key} is rejected instead of overriding the insertion field`, async () => {
+    const host = syntheticHost();
+    let adapterCalls = 0;
+    host.paths.getExternalRoot = async () => { adapterCalls += 1; return { id: "fixture-workspace" }; };
+    const preflight = host.premiere.preflight;
+    host.premiere.preflight = async (...args) => { adapterCalls += 1; return preflight(...args); };
+    const request = { ...baseRequest(host), preflightConfig: { collisionPolicy: "block", [key]: 7 } };
+    const result = await runInsertionFlow(request);
+    assert.equal(result.status, "failed");
+    assert.equal(result.stage, "execution_plan");
+    const stage = result.stages.find((item) => item.name === "execution_plan");
+    assert.equal(stage.code, "PREFLIGHT_CONFIG_CONFLICT");
+    assert.deepEqual(stage.conflicts, [key]);
+    assert.equal(adapterCalls, 0);
+    assert.equal(host.state.insertions, 0);
+  });
+}
+
+test("every reserved preflight key is rejected by createExecutionPlan", () => {
+  for (const key of RESERVED_PREFLIGHT_KEYS) {
+    assert.throws(() => createExecutionPlan({ assetPath: "a", preflightConfig: { [key]: 1 } }), (error) => error.code === "PREFLIGHT_CONFIG_CONFLICT");
+  }
+  assert.throws(() => createExecutionPlan({ preflightConfig: [] }), (error) => error.code === "EXECUTION_PLAN_INVALID");
+  assert.throws(() => createExecutionPlan({ audio: "track-1" }), (error) => error.code === "EXECUTION_PLAN_INVALID");
+});
+
+test("the execution plan is deep-frozen and detached from the caller's objects", () => {
+  const input = { assetPath: "media/title.png", audio: { path: "audio/sting.wav", trackIndex: 0 }, preflightConfig: { nested: { margin: 2 } } };
+  const plan = createExecutionPlan(input);
+  assert.ok(Object.isFrozen(plan) && Object.isFrozen(plan.audio) && Object.isFrozen(plan.preflightConfig.nested));
+  input.audio.trackIndex = 5;
+  input.preflightConfig.nested.margin = 9;
+  assert.equal(plan.audio.trackIndex, 0);
+  assert.equal(plan.preflightConfig.nested.margin, 2);
+});
+
+test("changes made during an async preflight do not leak into preflight, binding or the writes", async () => {
+  const host = syntheticHost();
+  const request = { ...baseRequest(host), preflightConfig: { collisionPolicy: "block", nested: { margin: 2 } } };
+  const approvalRecord = await approve(host, { ...request, audio: { ...request.audio }, preflightConfig: { collisionPolicy: "block", nested: { margin: 2 } } });
+  const seen = [];
+  const preflight = host.premiere.preflight;
+  host.premiere.preflight = async (config, ...rest) => {
+    await Promise.resolve();
+    request.videoTrackIndex = 9;
+    request.durationSeconds = 30;
+    request.audio.trackIndex = 5;
+    request.preflightConfig.collisionPolicy = "overlay";
+    request.preflightConfig.nested.margin = 0;
+    request.preflightConfig.videoTrackIndex = 9;
+    seen.push(JSON.parse(JSON.stringify(config)));
+    return preflight(config, ...rest);
+  };
+  const result = await runInsertionFlow({ ...request, approvalRecord, preflightConfig: request.preflightConfig, audio: request.audio, get videoTrackIndex() { return request.videoTrackIndex; } });
+  assert.deepEqual(seen[0], { collisionPolicy: "block", nested: { margin: 2 }, feature: "title", videoTrackIndex: 1, assetKind: "media", audio: { trackIndex: 0, startOffsetFrames: 0 } });
+  assert.equal(result.stages.find((item) => item.name === "approval").code, "APPROVAL_VERIFIED");
+  assert.equal(host.state.writes[0].kind, "video");
+  assert.equal(host.state.writes[0].track, 1);
+  assert.equal(host.state.writes[0].duration, 2);
+  // The caller changed its inputs, so the audio write stops for re-approval (previous round's behaviour).
+  assert.equal(result.status, "partial");
+  assert.equal(result.reapproval_required, true);
+  assert.deepEqual(result.stages.find((item) => item.name === "audio").changed_fields, ["operation_fingerprint"]);
+  assert.deepEqual(host.state.writes.map((write) => write.kind), ["video"]);
+});
+
+test("a preflight adapter mutating its own argument cannot change the plan", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const approvalRecord = await approve(host, request);
+  const preflight = host.premiere.preflight;
+  host.premiere.preflight = async (config, ...rest) => {
+    config.videoTrackIndex = 6;
+    config.audio.trackIndex = 6;
+    return preflight(config, ...rest);
+  };
+  const result = await runInsertionFlow({ ...request, approvalRecord });
+  assert.equal(result.status, "success");
+  assert.deepEqual(host.state.writes.map((write) => write.track), [1, 0]);
 });
 
 test("approved_at accepts only RFC 3339 date-times", () => {

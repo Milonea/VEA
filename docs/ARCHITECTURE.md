@@ -67,6 +67,8 @@ flowchart TD
 | 결속 값 중 `plan_id`, `target`(프로젝트·시퀀스), `input_fingerprint`, `operation_fingerprint`가 다름 | `APPROVAL_STALE`(바뀐 요소를 `changed_fields`로 보고) | `awaiting_approval` |
 | 모두 통과 | `APPROVAL_VERIFIED` | 삽입 진행 |
 
+**실행 계획.** `runInsertionFlow`는 진입하자마자 모든 호출 입력(자산 경로·종류, 길이, 영상 트랙, 오디오 옵션, `preflightConfig`, `planId`, 승인 기록, dry-run 여부)을 한 번 정규화하고 deep freeze한 실행 계획 객체(`createExecutionPlan`)를 만듭니다. Preflight 인자, 승인 결속, 작업 fingerprint, 영상·오디오 쓰기는 이 객체만 읽습니다. Preflight 어댑터에는 계획의 복사본을 넘기므로 어댑터가 인자를 바꿔도 계획은 그대로입니다. `preflightConfig`에 삽입 필드(`feature`, `assetKind`, `assetPath`, `durationSeconds`, `videoTrackIndex`, `audio`, `planId`, `target`, `dryRun`과 그 snake_case 표기 등)가 있으면 덮어쓰지 않고, 어떤 어댑터도 호출하기 전에 `execution_plan` 단계 `PREFLIGHT_CONFIG_CONFLICT`(`failed`)로 거부합니다. 형식이 맞지 않는 입력(배열 `preflightConfig`, 객체가 아닌 `audio` 등)은 `EXECUTION_PLAN_INVALID`입니다.
+
 기록 판정 전에 흐름 자체가 멈추는 경우는 다음과 같습니다.
 
 - 기록은 있는데 `approvalLedger`가 없으면 기록 내용과 상관없이 `APPROVAL_PROVENANCE_UNAVAILABLE`, `failed`, `reapproval_required: true`입니다.
@@ -74,7 +76,7 @@ flowchart TD
 - 지문 계산 중 대상이 바뀌면 `APPROVAL_STALE`(`changed_fields: ["target"]`), `awaiting_approval`, `reapproval_required: true`입니다.
 - `planId`, `getActiveTarget`, `fingerprintInput`이 없거나 지문이 `sha256:` 형식이 아니면 `APPROVAL_BINDING_UNAVAILABLE`, 대상 ID가 빈 문자열이면 `APPROVAL_BINDING_INVALID`이며 둘 다 `failed`입니다. Dry-run은 이때도 계속하고 `approval_request`를 `null`로 둡니다.
 
-**쓰기에 쓰는 값.** 영상 삽입 함수는 검증한 자산 경로와 마지막 인자 `{ target }`(검증한 프로젝트·시퀀스)을 받습니다. 오디오는 결속 계산 때 해석하고 지문을 구한 경로를 그대로 쓰며, 영상 삽입 뒤에 다시 해석하지 않습니다. 오디오 옵션(경로, 트랙, 시작 오프셋, 길이, 필수 여부)은 진입 시 한 번 정규화해 동결한 사본을 만들고, Preflight·작업 fingerprint·오디오 쓰기 모두 그 사본을 씁니다. 오디오 쓰기 직전에는 대상을 다시 읽고, 그 오디오 파일의 지문을 다시 계산하고, 호출자의 원본 오디오 객체가 사본과 달라졌는지 확인합니다. 하나라도 다르면 오디오를 쓰지 않고 `partial`, `reapproval_required: true`, 오디오 단계 `APPROVAL_STALE`(`target`, `input_fingerprint`, 오디오 옵션 변경은 `operation_fingerprint`)을 보고합니다. 이미 들어간 영상은 되돌리지 않습니다. 결속 때 오디오 경로를 찾지 못했으면 기존처럼 `AUDIO_MISSING`, `partial`입니다. Host adapter는 넘겨받은 `target`에만 써야 합니다.
+**쓰기에 쓰는 값.** 영상 삽입 함수는 검증한 자산 경로와 마지막 인자 `{ target }`(검증한 프로젝트·시퀀스)을 받습니다. 오디오는 결속 계산 때 해석하고 지문을 구한 경로를 그대로 쓰며, 영상 삽입 뒤에 다시 해석하지 않습니다. 영상 트랙·길이와 오디오 트랙·시작 오프셋은 실행 계획의 값입니다. 오디오 쓰기 직전에는 대상을 다시 읽고, 그 오디오 파일의 지문을 다시 계산하고, 호출자의 원본 인자(최상위 필드, `audio`, `preflightConfig`)를 다시 정규화한 결과가 실행 계획과 달라졌는지 확인합니다. 하나라도 다르면 오디오를 쓰지 않고 `partial`, `reapproval_required: true`, 오디오 단계 `APPROVAL_STALE`(`target`, `input_fingerprint`, 호출 인자 변경은 `operation_fingerprint`)을 보고합니다. 이미 들어간 영상은 되돌리지 않습니다. 결속 때 오디오 경로를 찾지 못했으면 기존처럼 `AUDIO_MISSING`, `partial`입니다. Host adapter는 넘겨받은 `target`에만 써야 합니다.
 
 **출처 방식의 한계.** digest만으로는 기록의 일관성만 알 수 있으므로, 출처는 검증기 쪽 `approval_id` 목록으로 확인합니다. 원장은 프로세스 메모리에만 있어 패널을 다시 열면 비워지고, 그 전에 받은 승인은 다시 받아야 합니다. 원장 객체에 접근할 수 있는 같은 프로세스의 코드는 기록을 발급할 수 있으므로, 원장은 승인 버튼 처리기와 삽입 흐름 사이에서만 공유합니다. Python `verify_approval_record`는 같은 판정을 위해 `issued_approvals`(`approval_id → binding_digest`)를 인자로 받지만, 한 번만 쓰도록 소진하는 처리는 호출자 몫입니다. 실제 UXP adapter 연결과 호스트 검증은 남아 있습니다. 충돌 정책 기본 `block`, 원본 수정·자동 삭제 금지는 계약의 경계입니다. 부분 성공·중단·실패와 완전 성공은 구분해 보고합니다.
 
