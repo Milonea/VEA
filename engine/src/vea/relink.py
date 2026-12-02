@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .write_tracking import track_write
+
 import hashlib
 import json
 import os
@@ -97,6 +99,8 @@ def _render_xml_path(path: Path, source: Path) -> bytes:
 
 def _atomic_write_bytes(path: Path, payload: bytes) -> None:
     temporary = path.with_name(f".{path.name}.relink.tmp")
+    track_write(path)
+    track_write(temporary)
     try:
         temporary.write_bytes(payload)
         os.replace(temporary, path)

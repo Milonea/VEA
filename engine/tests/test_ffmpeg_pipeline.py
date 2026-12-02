@@ -303,6 +303,15 @@ def test_relink_updates_cfr_map_proxy_reference(synthetic_media, tmp_path):
     replacement = replacement_dir / proxy.name
     shutil.copy2(proxy, replacement)
 
+    # Same layout, different bytes: rejecting the SHA must not rewrite anything.
+    bad = tmp_path / "different-bytes.mkv"
+    bad.write_bytes(synthetic_media.read_bytes() + b"different content")
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_mode)
+              for p in project.rglob("*") if p.is_file()}
+    assert main(["relink", str(project), "--source", str(bad)]) == 1
+    for path, state in before.items():
+        assert (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode) == state
+
     assert main(["relink", str(project), "--source", str(replacement)]) == 0
     mapping = json.loads((project / "03_ANALYSIS" / "cfr_time_map.json").read_text(encoding="utf-8"))
     manifest = json.loads((project / "manifest.json").read_text(encoding="utf-8"))
@@ -748,6 +757,8 @@ def test_relink_recovers_all_outputs(synthetic_media, tmp_path, monkeypatch, cap
         from vea import package
         def partial_copy(source, project_dir, enabled):
             target = Path(project_dir) / "01_SOURCE" / f".{Path(source).name}.copying"
+            from vea.write_tracking import track_write
+            track_write(target)
             target.write_bytes(b"partial copy")
             fail()
         monkeypatch.setattr(package, "maybe_copy_source", partial_copy)

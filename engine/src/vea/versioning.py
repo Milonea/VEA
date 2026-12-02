@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .write_tracking import track_write
+
 import hashlib
 import json
 import os
@@ -457,6 +459,8 @@ def create_version_snapshot(
 
     target = version_path(source.parent, str(project_name), normalized_stage, source.suffix)
     temporary = target.with_name(f".{target.name}.tmp")
+    track_write(target)
+    track_write(temporary)
     try:
         shutil.copyfile(source, temporary)
         os.replace(temporary, target)

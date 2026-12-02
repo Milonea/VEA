@@ -4,12 +4,14 @@ from __future__ import annotations
 import shutil
 import json
 import tempfile
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
 from .checkpoint import atomic_write_bytes
 from .output_guard import aliases
+from .write_tracking import write_observer
 
 _active: ContextVar[Path | None] = ContextVar("relink_recovery", default=None)
 
@@ -32,9 +34,6 @@ def relink_recovery(project: Path, protected: list[Path]):
         return
     metadata = json.loads((root / "project.json").read_text(encoding="utf-8"))
     protected = [*protected, Path(metadata["source_file"])]
-    # Inventory source copies without reading or backing up original media.
-    original_files = {p for p in root.rglob("*") if p.is_file() or p.is_symlink()}
-    original_dirs = {p for p in root.rglob("*") if p.is_dir()}
     targets = _targets(root)
     for path in targets:
         if path.is_symlink() or any((root / parent).is_symlink() for parent in path.relative_to(root).parents):
@@ -51,44 +50,63 @@ def relink_recovery(project: Path, protected: list[Path]):
     backup_root = root / "relink_backups"
     if backup_root.is_symlink():
         raise ValueError("relink_backups 심볼릭 링크를 거부했습니다.")
-    backup_root.mkdir(exist_ok=True)
-    backup = Path(tempfile.mkdtemp(prefix="before-relink-", dir=backup_root))
+    backup = None
     existing = {p for p in targets if p.is_file()}
-    # All copies finish before the first mutation. A failed backup is retained.
     try:
+        backup_root.mkdir(exist_ok=True)
+        backup = Path(tempfile.mkdtemp(prefix="before-relink-", dir=backup_root))
         for path in existing:
             destination = backup / path.relative_to(root)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, destination)
     except BaseException as exc:
-        raise RuntimeError(f"RELINK_BACKUP_FAILED: 프로젝트 변경 전 중단; 불완전 백업: {backup}; {exc}") from exc
+        message = f"RELINK_BACKUP_FAILED: 프로젝트 변경 전 중단; 불완전 백업: {backup or backup_root}; {exc}"
+        if isinstance(exc, KeyboardInterrupt):
+            print(message, file=sys.stderr)
+            raise
+        raise RuntimeError(message) from exc
+
+    touched: dict[Path, bool] = {}
+
+    def record(path: Path, created: bool = False) -> None:
+        path = path.absolute()
+        if path in touched:
+            return
+        relative = path.relative_to(root)
+        if path.is_symlink() or any(aliases(path, source) for source in protected):
+            raise ValueError(f"relink 쓰기 대상이 원본 별칭 또는 심볼릭 링크입니다: {path}")
+        existed = not created and path.is_file()
+        if existed and path not in existing:
+            destination = backup / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, destination)
+        touched[path] = existed
+
     token = _active.set(root)
+    observer_token = write_observer.set(record)
     try:
         yield backup
     except BaseException as failure:
+        # Disable recording during rollback itself.
+        write_observer.reset(observer_token)
+        observer_token = None
         errors = []
-        for path in existing:
+        for path, existed in reversed(list(touched.items())):
             try:
-                atomic_write_bytes(path, (backup / path.relative_to(root)).read_bytes())
+                if existed:
+                    atomic_write_bytes(path, (backup / path.relative_to(root)).read_bytes())
+                    shutil.copystat(backup / path.relative_to(root), path)
+                else:
+                    path.unlink(missing_ok=True)
             except BaseException as exc:
                 errors.append(f"{path.relative_to(root)}: {exc}")
-        # Only files absent at entry in relink-owned output areas are removed.
-        candidates = _targets(root) | {
-            p for p in (root / "01_SOURCE").glob("*") if p.is_file() or p.is_symlink()
-        }
-        for path in candidates - original_files:
-            try:
-                path.unlink(missing_ok=True)
-            except BaseException as exc:
-                errors.append(f"{path.relative_to(root)}: {exc}")
-        for path in sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-            if path.is_relative_to(backup_root) or path in original_dirs or not path.is_dir():
-                continue
-            try:
-                path.rmdir()
-            except OSError:
-                pass
         status = "RELINK_ROLLBACK_FAILED" if errors else "RELINK_ROLLED_BACK"
-        raise RuntimeError(f"{status}: {failure}; 백업: {backup}; 복구 오류: {errors}") from failure
+        message = f"{status}: {failure}; 백업: {backup}; 복구 오류: {errors}"
+        if isinstance(failure, KeyboardInterrupt) and not errors:
+            print(message, file=sys.stderr)
+            raise
+        raise RuntimeError(message) from failure
     finally:
+        if observer_token is not None:
+            write_observer.reset(observer_token)
         _active.reset(token)

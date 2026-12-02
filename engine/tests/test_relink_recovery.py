@@ -1,0 +1,104 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from vea import cli, relink_recovery as recovery
+from vea.checkpoint import atomic_write_text
+
+
+@pytest.fixture
+def project(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"original")
+    (root / "project.json").write_text(json.dumps({"source_file": str(source)}))
+    (root / "10_REPORTS").mkdir()
+    (root / "10_REPORTS" / "existing.md").write_bytes(b"before")
+    return root
+
+
+def inventory(root):
+    return {p.relative_to(root): (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_mode)
+            for p in root.rglob("*") if p.is_file() and "relink_backups" not in p.parts}
+
+
+def test_rollback_only_touched_files(project):
+    before = inventory(project)
+    foreign = project / "10_REPORTS" / "other-worker.md"
+    with pytest.raises(RuntimeError, match="RELINK_ROLLED_BACK"):
+        with recovery.relink_recovery(project, []):
+            atomic_write_text(project / "10_REPORTS" / "existing.md", "changed")
+            atomic_write_text(project / "10_REPORTS" / "own-new.md", "new")
+            foreign.write_bytes(b"other work")
+            raise OSError("injected")
+    assert foreign.read_bytes() == b"other work"
+    foreign.unlink()
+    assert inventory(project) == before
+
+
+def test_rejection_before_write_does_not_restore(project, monkeypatch):
+    before = inventory(project)
+    def forbidden(*args, **kwargs):
+        pytest.fail("rollback wrote an untouched file")
+    monkeypatch.setattr(recovery, "atomic_write_bytes", forbidden)
+    with pytest.raises(RuntimeError, match="SHA mismatch"):
+        with recovery.relink_recovery(project, []):
+            raise ValueError("SHA mismatch")
+    assert inventory(project) == before
+
+
+@pytest.mark.parametrize("stage", ["mkdir", "mkdtemp", "copy"])
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_backup_failure_preserves_work(project, monkeypatch, capsys, stage, interrupt):
+    before = inventory(project)
+    def fail(*args, **kwargs):
+        raise KeyboardInterrupt() if interrupt else OSError("backup injection")
+    if stage == "mkdir":
+        original = Path.mkdir
+        def mkdir(path, *args, **kwargs):
+            if path.name == "relink_backups":
+                fail()
+            return original(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "mkdir", mkdir)
+    elif stage == "mkdtemp":
+        monkeypatch.setattr(recovery.tempfile, "mkdtemp", fail)
+    else:
+        monkeypatch.setattr(recovery.shutil, "copy2", fail)
+    with pytest.raises(KeyboardInterrupt if interrupt else RuntimeError) as caught:
+        with recovery.relink_recovery(project, []):
+            pytest.fail("backup failure must prevent writes")
+    assert "RELINK_BACKUP_FAILED" in (capsys.readouterr().err if interrupt else str(caught.value))
+    assert inventory(project) == before
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+@pytest.mark.parametrize("stage", ["write", "backup"])
+def test_interrupt_exit_code(project, monkeypatch, capsys, rollback_fails, stage):
+    if stage == "backup" and rollback_fails:
+        return  # No rollback is required before the first project write.
+    before = inventory(project)
+    if stage == "backup":
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt()
+        monkeypatch.setattr(recovery.shutil, "copy2", interrupt)
+    def handler(args):
+        with recovery.relink_recovery(project, []):
+            atomic_write_text(project / "10_REPORTS" / "existing.md", "changed")
+            raise KeyboardInterrupt()
+    class Parser:
+        def parse_args(self, argv):
+            from types import SimpleNamespace
+            return SimpleNamespace(handler=handler)
+    monkeypatch.setattr(cli, "build_parser", Parser)
+    if rollback_fails:
+        def fail(*args, **kwargs):
+            raise OSError("rollback injection")
+        monkeypatch.setattr(recovery, "atomic_write_bytes", fail)
+    assert cli.main([]) == (1 if rollback_fails else 130)
+    expected = "RELINK_BACKUP_FAILED" if stage == "backup" else (
+        "RELINK_ROLLBACK_FAILED" if rollback_fails else "RELINK_ROLLED_BACK")
+    assert expected in capsys.readouterr().err
+    if not rollback_fails:
+        assert inventory(project) == before
