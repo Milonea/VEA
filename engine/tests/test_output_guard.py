@@ -74,7 +74,7 @@ def test_xml_generation_collision_and_replace(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["input", "media"])
-@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink", "case"])
 def test_xml_protected_alias(tmp_path, kind, alias):
     source, media = xml_source(tmp_path)
     protected = source if kind == "input" else media
@@ -82,6 +82,8 @@ def test_xml_protected_alias(tmp_path, kind, alias):
     target = tmp_path / "out.xml"
     if alias == "direct":
         target = protected
+    elif alias == "case":
+        target = protected.with_name(protected.name.upper())
     elif alias == "symlink":
         target.symlink_to(protected)
     else:
@@ -105,3 +107,45 @@ def test_snapshot_pair(tmp_path, names):
     for name in names:
         assert (roughcut / name).read_bytes() == name.encode()
     assert len(list((roughcut / "snapshots").iterdir())) == 1
+
+
+def test_subtitle_directory_preflight(tmp_path):
+    source = transcript(tmp_path)
+    target = tmp_path / "out.srt"
+    target.write_bytes(b"old srt")
+    target.with_suffix(".validation.json").mkdir()
+    assert main(["subtitles", str(source), "--output", str(target), "--overwrite"]) == 1
+    assert target.read_bytes() == b"old srt"
+
+
+@pytest.mark.parametrize("suffix", [".prproj", ".mov", ".mp4", ".wav"])
+@pytest.mark.parametrize("command", ["subtitles", "premiere-video-only-xml"])
+def test_output_type_restriction(tmp_path, suffix, command):
+    source = transcript(tmp_path) if command == "subtitles" else xml_source(tmp_path)[0]
+    target = tmp_path / ("original" + suffix)
+    target.write_bytes(b"keep original")
+    assert main([command, str(source), "--output", str(target), "--overwrite"]) == 1
+    assert target.read_bytes() == b"keep original"
+
+
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink", "case", "validation"])
+def test_subtitle_metadata_source_alias(tmp_path, alias):
+    source = transcript(tmp_path)
+    media = tmp_path / "original.srt"
+    media.write_bytes(b"original")
+    data = json.loads(source.read_text())
+    data["metadata"] = {"requested": {"source": {"path": str(media)}}}
+    source.write_text(json.dumps(data))
+    target = tmp_path / "out.srt"
+    if alias == "direct":
+        target = media
+    elif alias == "case":
+        target = tmp_path / "ORIGINAL.srt"
+    elif alias == "symlink":
+        target.symlink_to(media)
+    elif alias == "validation":
+        os.link(media, target.with_suffix(".validation.json"))
+    else:
+        os.link(media, target)
+    assert main(["subtitles", str(source), "--output", str(target), "--overwrite"]) == 1
+    assert media.read_bytes() == b"original"

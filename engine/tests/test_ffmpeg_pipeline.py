@@ -822,6 +822,9 @@ def test_regeneration_snapshots_pair_before_writes(synthetic_media, tmp_path, mo
             raise OSError("injected snapshot failure")
         return real_copy(source, target)
 
+    for path in paths:
+        path.write_bytes(b"previous distinct artifact")
+    before = [path.read_bytes() for path in paths]
     monkeypatch.setattr("vea.output_guard.shutil.copy2", fail_second)
     assert main(argv) == 1
     assert [path.read_bytes() for path in paths] == before

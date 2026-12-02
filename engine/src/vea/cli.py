@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .output_guard import guard_outputs, snapshot_roughcut
+from .output_guard import guard_output_suffix, guard_outputs, snapshot_roughcut, transcript_sources
 from .config import load_config as load_layered_config
 from .audio import build_voice_roughcut
 from .benchmark import benchmark_media, write_benchmark_report
@@ -1127,7 +1127,8 @@ def _command_subtitles(args: argparse.Namespace) -> int:
         for item in data.get("segments", [])
     ]
     out = Path(args.output or source.with_name("transcript.srt"))
-    guard_outputs([out, out.with_suffix(".validation.json")], [source], overwrite=args.overwrite)
+    guard_output_suffix(out, ".srt")
+    guard_outputs([out, out.with_suffix(".validation.json")], [source, *transcript_sources(data, source.parent)], overwrite=args.overwrite)
     write_srt(segments, out)
     duration = float(data.get("duration_seconds", max((item.end for item in segments), default=0.0)))
     issues = validate_subtitles(segments, duration, max_chars=args.max_chars)

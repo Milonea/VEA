@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .media import MediaInfo
-from .output_guard import guard_outputs
+from .output_guard import guard_output_suffix, guard_outputs
 from .models import FrameRate, TimelineClip
 from .timecode import seconds_to_frames
 
@@ -298,6 +298,7 @@ def export_video_only_source_xml(
             if os.name == "nt" and len(path) > 2 and path[0] == "/" and path[2] == ":":
                 path = path[1:]
             protected.append(Path(path))
+    guard_output_suffix(target, ".xml")
     guard_outputs([target], protected, overwrite=overwrite)
     source_media.remove(source_audio)
     ET.indent(root, space="  ")
