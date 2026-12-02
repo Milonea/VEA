@@ -34,7 +34,7 @@
 | 5 | UXP 계획 로드·대상/트랙 확인·REVIEW Save As | 변경 계획 차단, 기준본 보존, capability별 분할 또는 마커 결과 JSON |
 | 6 | REVIEW 재열기·버전 등록·verify 후 FINAL 저장·export | 원본/기준본 해시 불변, 최종 영상·음성·자막과 인덱스 |
 
-3단계에서는 PR #6 반영 후 SRT·검증 JSON 중 한쪽 충돌과 XML 출력 충돌의 코드 1·바이트 보존, 명시적 교체, 별칭 거부, `04_ROUGHCUT/snapshots/before-regenerate-<임의 접미사>/`의 기존 파일 세트 및 백업 실패 시 두 파일 보존을 확인합니다. **확정 대기(PR 2 반영 후 갱신)**: relink 백업·롤백 범위 및 실패 복구는 확정 후 절차와 기대 결과를 갱신합니다. 현재 코드는 자동 전체 복구를 보장하지 않습니다.
+3단계에서는 PR #6 반영 후 SRT·검증 JSON 중 한쪽 충돌과 XML 출력 충돌의 코드 1·바이트 보존, 명시적 교체, 별칭 거부, `04_ROUGHCUT/snapshots/before-regenerate-<임의 접미사>/`의 기존 파일 세트 및 백업 실패 시 두 파일 보존을 확인합니다. PR #7 반영 후 relink 첫 쓰기 전 백업 경로와 복구 대상 바이트를 기록하고, 중간 메타데이터·XML/CSV 쓰기 및 후속 manifest·checkpoint·보고서·복사 단계 실패를 각각 확인합니다. `RELINK_BACKUP_FAILED`·`RELINK_ROLLED_BACK`·`RELINK_ROLLBACK_FAILED`(코드 1), 정상 완료 검토 보류(코드 2)를 구분하고 신규 파일 정리·기존 원본 보존·수동 복원을 검증합니다. 강제 종료 시에는 자동 복구를 전제하지 않고 런북의 수동 복원으로 확인합니다.
 
 ## 실행 기록 양식
 
