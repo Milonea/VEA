@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .write_tracking import track_write
+from .write_tracking import prepare_write, track_write
 
 import hashlib
 import json
@@ -39,7 +39,7 @@ def file_fingerprint(path: str | Path, full_hash: bool = False) -> dict[str, Any
 
 def atomic_write_bytes(path: str | Path, payload: bytes) -> None:
     target = Path(path)
-    track_write(target)
+    prepare_write(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
     try:
@@ -49,6 +49,7 @@ def atomic_write_bytes(path: str | Path, payload: bytes) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, target)
+        track_write(target)
     except BaseException:
         try:
             os.unlink(temporary)
@@ -79,9 +80,11 @@ class Checkpoint:
                 backup = self.path.with_suffix(".corrupt.json")
                 if backup.exists():
                     backup = self.path.with_name(f"checkpoint.corrupt.{datetime.now().strftime('%Y%m%d%H%M%S%f')}.json")
+                prepare_write(self.path)
+                prepare_write(backup)
+                self.path.replace(backup)
                 track_write(self.path)
                 track_write(backup)
-                self.path.replace(backup)
                 self.data = self._new(project_id)
                 self.data.setdefault("errors", []).append(f"손상된 체크포인트를 보존하고 새로 시작했습니다: {exc}")
         else:

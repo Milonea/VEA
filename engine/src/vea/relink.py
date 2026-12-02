@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .write_tracking import track_write
+from .write_tracking import prepare_write, track_write
 
 import hashlib
 import json
@@ -99,11 +99,14 @@ def _render_xml_path(path: Path, source: Path) -> bytes:
 
 def _atomic_write_bytes(path: Path, payload: bytes) -> None:
     temporary = path.with_name(f".{path.name}.relink.tmp")
-    track_write(path)
-    track_write(temporary)
+    prepare_write(path)
+    prepare_write(temporary)
     try:
-        temporary.write_bytes(payload)
+        with temporary.open("wb") as handle:
+            track_write(temporary)
+            handle.write(payload)
         os.replace(temporary, path)
+        track_write(path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

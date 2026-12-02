@@ -49,6 +49,48 @@ def test_rejection_before_write_does_not_restore(project, monkeypatch):
     assert inventory(project) == before
 
 
+@pytest.mark.parametrize("collision", ["directory", "replace_failure"])
+@pytest.mark.parametrize("writer", ["checkpoint", "relink_xml"])
+def test_failed_replace_does_not_restore_unchanged_target(project, monkeypatch, collision, writer):
+    from vea import checkpoint, relink
+
+    target = project / "04_ROUGHCUT" / "cuts.csv"
+    target.parent.mkdir()
+    if collision == "directory":
+        target.mkdir()
+        (target / "keep.txt").write_bytes(b"directory content")
+    else:
+        target.write_bytes(b"unchanged file")
+    before = inventory(project)
+    target_stat = target.stat()
+    real_replace = checkpoint.os.replace
+
+    def replace(source, destination):
+        if Path(destination) == target and collision == "replace_failure":
+            raise PermissionError("injected replacement failure")
+        return real_replace(source, destination)
+
+    monkeypatch.setattr(checkpoint.os, "replace", replace)
+    restored = []
+    real_restore = recovery.atomic_write_bytes
+
+    def restore(path, payload):
+        restored.append(path)
+        assert path != target, "failed replacement must not rewrite the target"
+        return real_restore(path, payload)
+
+    monkeypatch.setattr(recovery, "atomic_write_bytes", restore)
+    with pytest.raises(RuntimeError, match="RELINK_ROLLED_BACK") as caught:
+        with recovery.relink_recovery(project, []):
+            atomic_write_text(project / "10_REPORTS" / "existing.md", "earlier change")
+            write = checkpoint.atomic_write_bytes if writer == "checkpoint" else relink._atomic_write_bytes
+            write(target, b"attempted replacement")
+    assert "RELINK_ROLLBACK_FAILED" not in str(caught.value)
+    assert project / "10_REPORTS" / "existing.md" in restored
+    assert inventory(project) == before
+    assert target.stat() == target_stat
+
+
 @pytest.mark.parametrize("stage", ["mkdir", "mkdtemp", "copy"])
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_backup_failure_preserves_work(project, monkeypatch, capsys, stage, interrupt):
