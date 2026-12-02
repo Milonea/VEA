@@ -725,7 +725,7 @@ def test_relink_requires_confirmation_without_saved_content_hash(synthetic_media
     assert main(["verify", str(project)]) == 2
 
 
-@pytest.mark.parametrize("failure_stage", ["metadata", "xml", "csv", "copy", "handoff", "checkpoint", "report", "rollback", "backup"])
+@pytest.mark.parametrize("failure_stage", ["metadata", "xml", "csv", "copy", "handoff", "checkpoint", "report", "rollback", "backup", "post_replace_interrupt"])
 def test_relink_recovers_all_outputs(synthetic_media, tmp_path, monkeypatch, capsys, failure_stage):
     from vea import relink, relink_recovery
     project = tmp_path / "recovery"
@@ -740,7 +740,18 @@ def test_relink_recovers_all_outputs(synthetic_media, tmp_path, monkeypatch, cap
     def fail(*args, **kwargs):
         raise OSError("injected failure")
 
-    if failure_stage == "backup":
+    if failure_stage == "post_replace_interrupt":
+        original_replace = os.replace
+        interrupted = False
+        def replace_then_interrupt(source, target):
+            nonlocal interrupted
+            result = original_replace(source, target)
+            if Path(target) == project / "project.json" and not interrupted:
+                interrupted = True
+                raise KeyboardInterrupt()
+            return result
+        monkeypatch.setattr(os, "replace", replace_then_interrupt)
+    elif failure_stage == "backup":
         monkeypatch.setattr(relink_recovery.shutil, "copy2", fail)
     elif failure_stage == "metadata":
         original = relink.atomic_write_json
@@ -774,7 +785,8 @@ def test_relink_recovers_all_outputs(synthetic_media, tmp_path, monkeypatch, cap
         monkeypatch.setattr(cli, "refresh_codex_handoff_report", fail)
         if failure_stage == "rollback":
             monkeypatch.setattr(relink_recovery, "atomic_write_bytes", fail)
-    assert main(["relink", str(project), "--source", str(replacement)]) == 1
+    expected_code = 130 if failure_stage == "post_replace_interrupt" else 1
+    assert main(["relink", str(project), "--source", str(replacement)]) == expected_code
     output = capsys.readouterr()
     if failure_stage == "rollback":
         assert "RELINK_ROLLBACK_FAILED" in output.err
