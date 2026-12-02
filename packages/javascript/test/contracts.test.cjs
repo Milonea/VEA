@@ -50,3 +50,14 @@ test("approval record approved_at must be an RFC 3339 date-time", () => {
     assert.ok(validateContract("ApprovalRecord", record).some((error) => error.includes("approved_at")), approvedAt);
   }
 });
+
+test("approval record approved_at follows the shared date-time vectors", () => {
+  const { vectors } = JSON.parse(fs.readFileSync(path.join(root, "contracts/examples/approved-at-date-time-vectors.json"), "utf8"));
+  const pattern = new RegExp(loadSchema().$defs.ApprovalRecord.properties.approved_at.pattern);
+  for (const vector of vectors) {
+    const record = { ...structuredClone(fixtures.ApprovalRecord), approved_at: vector.value };
+    const rejected = validateContract("ApprovalRecord", record).some((error) => error.includes("approved_at"));
+    assert.equal(rejected, !vector.valid, `${vector.value} (${vector.note})`);
+    assert.equal(pattern.test(vector.value), vector.valid || vector.calendar_only === true, `schema pattern: ${vector.value}`);
+  }
+});

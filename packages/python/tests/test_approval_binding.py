@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -17,6 +18,7 @@ from vea_contracts import (  # noqa: E402
     canonical_json,
     create_approval_record,
     is_date_time,
+    load_schema,
     sha256_fingerprint,
     validate_contract,
     verify_approval_record,
@@ -134,6 +136,22 @@ class ApprovalBindingTests(unittest.TestCase):
         record = dict(self.fixture_record, approved_at="2026-02-30T00:00:00Z")
         with self.assertRaises(ContractValidationError):
             validate_contract("ApprovalRecord", record)
+
+    def test_approved_at_follows_the_shared_date_time_vectors(self) -> None:
+        vector_path = REPOSITORY_ROOT / "contracts" / "examples" / "approved-at-date-time-vectors.json"
+        vectors = json.loads(vector_path.read_text(encoding="utf-8"))["vectors"]
+        self.assertGreaterEqual(len(vectors), 20)
+        pattern = re.compile(load_schema()["$defs"]["ApprovalRecord"]["properties"]["approved_at"]["pattern"])
+        for vector in vectors:
+            with self.subTest(value=vector["value"], note=vector["note"]):
+                self.assertEqual(is_date_time(vector["value"]), vector["valid"])
+                self.assertEqual(bool(pattern.search(vector["value"])), vector["valid"] or vector.get("calendar_only", False))
+                record = dict(self.fixture_record, approved_at=vector["value"])
+                if vector["valid"]:
+                    validate_contract("ApprovalRecord", record)
+                else:
+                    with self.assertRaises(ContractValidationError):
+                        validate_contract("ApprovalRecord", record)
 
     def test_invalid_current_binding_is_not_accepted(self) -> None:
         store: dict[str, str] = {}

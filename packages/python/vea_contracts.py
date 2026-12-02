@@ -169,13 +169,19 @@ _DATE_TIME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+
 
 
 def is_date_time(value: Any) -> bool:
-    """RFC 3339 date-time with a real calendar date; matches approval-binding.js isDateTime."""
+    """RFC 3339 date-time from 0001-01-01 to 9999-12-31 with a real calendar date.
+
+    Matches approval-binding.js isDateTime; shared vectors live in
+    contracts/examples/approved-at-date-time-vectors.json.
+    """
     if not isinstance(value, str):
         return False
     match = _DATE_TIME.match(value)
     if not match:
         return False
     year, month, day, hour, minute, second = (int(part) for part in match.groups()[:6])
+    if not 1 <= year <= 9999:
+        return False
     try:
         offset = timedelta(0)
         if match.group(9):

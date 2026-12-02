@@ -22,6 +22,9 @@ const { approvalBinding, approvalBindingDigest, sha256Fingerprint } = require(".
  * verified target and resolved path, and the audio write receives the audio
  * path resolved during binding. Before the audio write the flow re-reads the
  * target and re-fingerprints that audio file; a change stops the audio write.
+ * Audio options are normalized and frozen once on entry; preflight, the
+ * operation fingerprint and the audio write use that copy, and a change to
+ * the caller's original object before the audio write stops that write.
  * Host adapters must write only to the `target` they are given.
  */
 
@@ -98,6 +101,30 @@ function preflightIsSafe(preflight) {
   return isPreflightResponse(preflight) && preflight.ok === true;
 }
 
+/**
+ * One normalized, frozen copy of the caller's audio options. Preflight, the
+ * operation fingerprint and the audio write all read this copy, so a caller
+ * mutating its own object during an await cannot redirect the write.
+ */
+function normalizeAudioOptions(audio) {
+  if (!audio) return null;
+  return Object.freeze({
+    path: audio.path === undefined ? null : audio.path,
+    trackIndex: audio.trackIndex === undefined ? null : audio.trackIndex,
+    startOffsetFrames: audio.startOffsetFrames || 0,
+    durationSeconds: audio.durationSeconds === undefined ? null : audio.durationSeconds,
+    required: audio.required === true
+  });
+}
+
+function audioOptionsChanged(original, frozen) {
+  try {
+    return JSON.stringify(normalizeAudioOptions(original)) !== JSON.stringify(frozen);
+  } catch (_error) {
+    return true;
+  }
+}
+
 function operationDescriptor({ feature, assetPath, assetKind, durationSeconds, videoTrackIndex, audio, preflightConfig }) {
   return {
     feature: feature || null,
@@ -106,11 +133,11 @@ function operationDescriptor({ feature, assetPath, assetKind, durationSeconds, v
     duration_seconds: durationSeconds === undefined ? null : durationSeconds,
     video_track_index: videoTrackIndex === undefined ? null : videoTrackIndex,
     audio: audio ? {
-      path: audio.path === undefined ? null : audio.path,
-      track_index: audio.trackIndex === undefined ? null : audio.trackIndex,
-      start_offset_frames: audio.startOffsetFrames || 0,
-      duration_seconds: audio.durationSeconds === undefined ? null : audio.durationSeconds,
-      required: audio.required === true
+      path: audio.path,
+      track_index: audio.trackIndex,
+      start_offset_frames: audio.startOffsetFrames,
+      duration_seconds: audio.durationSeconds,
+      required: audio.required
     } : null,
     preflight_config: clone(preflightConfig) || {}
   };
@@ -198,7 +225,7 @@ async function runInsertionFlow({
   assetKind = "mogrt",
   durationSeconds,
   videoTrackIndex,
-  audio = null,
+  audio: audioInput = null,
   dryRun = false,
   planId,
   approvalRecord = null,
@@ -206,6 +233,7 @@ async function runInsertionFlow({
   approval,
   preflightConfig = {}
 } = {}) {
+  const audio = normalizeAudioOptions(audioInput);
   const result = stageResult("failed", "external_root", {
     feature: feature || null,
     asset_kind: assetKind,
@@ -257,7 +285,7 @@ async function runInsertionFlow({
       feature,
       videoTrackIndex,
       assetKind,
-      audio: audio ? { trackIndex: audio.trackIndex, startOffsetFrames: audio.startOffsetFrames || 0 } : null,
+      audio: audio ? { trackIndex: audio.trackIndex, startOffsetFrames: audio.startOffsetFrames } : null,
       ...clone(preflightConfig)
     }, durationSeconds, audio && audio.durationSeconds ? audio.durationSeconds : 1);
   } catch (error) {
@@ -356,6 +384,7 @@ async function runInsertionFlow({
       return result;
     }
     const drift = await audioDrift(paths, premiere, context);
+    if (audioOptionsChanged(audioInput, audio)) drift.push("operation_fingerprint");
     if (drift.length) {
       const message = `approved conditions changed before the audio write: ${drift.join(", ")}`;
       result.status = "partial";
@@ -368,7 +397,7 @@ async function runInsertionFlow({
     }
     try {
       if (typeof premiere.insertAudio !== "function") throw new Error("premiere.insertAudio is required");
-      const warning = await premiere.insertAudio(audioPath, audio.trackIndex, result.video && result.video.playerPosition, `${feature || "asset"} audio insertion`, audio.startOffsetFrames || 0, { target: clone(context.target) });
+      const warning = await premiere.insertAudio(audioPath, audio.trackIndex, result.video && result.video.playerPosition, `${feature || "asset"} audio insertion`, audio.startOffsetFrames, { target: clone(context.target) });
       if (warning) throw new Error(String(warning));
       result.audio = { ok: true };
       addStage(result, "audio", true, "AUDIO_INSERTED", "audio insertion completed");

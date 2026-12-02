@@ -271,6 +271,60 @@ test("the audio write uses the path verified during binding, not a re-resolved o
   assert.equal(host.state.writes[1].path, "/fixture/audio/sting.wav");
 });
 
+const AUDIO_MUTATIONS = [
+  ["track during the async video write", (host, audio) => { host.state.afterVideo = () => { audio.trackIndex = 3; }; }],
+  ["offset during the async video write", (host, audio) => { host.state.afterVideo = () => { audio.startOffsetFrames = 48; }; }],
+  ["track and offset during the audio re-check", (host, audio) => {
+    host.state.afterVideo = () => {
+      host.state.onFingerprint = (resolved) => {
+        if (resolved === "/fixture/audio/sting.wav") { audio.trackIndex = 2; audio.startOffsetFrames = 12; }
+      };
+    };
+  }],
+  ["track during preflight", (host, audio) => {
+    const preflight = host.premiere.preflight;
+    host.premiere.preflight = async (...args) => { audio.trackIndex = 4; return preflight(...args); };
+  }]
+];
+
+for (const [label, mutate] of AUDIO_MUTATIONS) {
+  test(`audio options changed (${label}) never reach the audio write`, async () => {
+    const host = syntheticHost();
+    const request = baseRequest(host);
+    const approvalRecord = await approve(host, { ...request, audio: { ...request.audio } });
+    const audio = { ...request.audio };
+    mutate(host, audio);
+    const result = await runInsertionFlow({ ...request, audio, approvalRecord });
+    assert.equal(result.status, "partial");
+    assert.equal(result.reapproval_required, true);
+    const stage = result.stages.find((item) => item.name === "audio");
+    assert.equal(stage.code, "APPROVAL_STALE");
+    assert.ok(stage.changed_fields.includes("operation_fingerprint"));
+    assert.deepEqual(host.state.writes.map((write) => write.kind), ["video"]);
+  });
+}
+
+test("preflight and the audio write see the frozen, approved audio options", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const seen = {};
+  const preflight = host.premiere.preflight;
+  host.premiere.preflight = async (config, ...rest) => {
+    seen.preflight = config.audio;
+    return preflight(config, ...rest);
+  };
+  host.premiere.insertAudio = async (resolved, track, position, label, offset) => {
+    seen.write = { track, offset };
+    host.state.writes.push({ kind: "audio" });
+    return null;
+  };
+  const approvalRecord = await approve(host, request);
+  const result = await runInsertionFlow({ ...request, audio: { ...request.audio, startOffsetFrames: undefined }, approvalRecord });
+  assert.equal(result.status, "success");
+  assert.deepEqual(seen.preflight, { trackIndex: 0, startOffsetFrames: 0 });
+  assert.deepEqual(seen.write, { track: 0, offset: 0 });
+});
+
 test("approved_at accepts only RFC 3339 date-times", () => {
   assert.equal(isDateTime("2026-12-02T09:00:00Z"), true);
   assert.equal(isDateTime("2026-12-02T09:00:00.250+09:00"), true);
@@ -309,5 +363,16 @@ test("missing binding adapters or plan id stop before mutation", async () => {
     assert.equal(result.status, "failed");
     assert.equal(result.stage, "approval");
     assert.equal(host.state.insertions, 0);
+  }
+});
+
+test("approved_at follows the shared date-time vectors", () => {
+  const { vectors } = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../../contracts/examples/approved-at-date-time-vectors.json"), "utf8"));
+  assert.ok(vectors.length >= 20);
+  for (const vector of vectors) {
+    assert.equal(isDateTime(vector.value), vector.valid, `${vector.value} (${vector.note})`);
+    const make = () => createApprovalRecord(FIXTURES.ApprovalBinding, { approvalId: "apr-vector", approvedAt: vector.value });
+    if (vector.valid) assert.equal(make().approved_at, vector.value);
+    else assert.throws(make, `${vector.value} (${vector.note})`);
   }
 });

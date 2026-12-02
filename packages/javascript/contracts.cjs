@@ -36,14 +36,18 @@ function sha256Fingerprint(value) {
   return `sha256:${crypto.createHash("sha256").update(canonicalJson(value), "utf8").digest("hex")}`;
 }
 
-// RFC 3339 date-time with a real calendar date; matches approval-binding.js isDateTime.
+// RFC 3339 date-time, 0001-01-01..9999-12-31, real calendar date; matches approval-binding.js isDateTime.
 function isDateTime(value) {
   const match = typeof value === "string" && /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/.exec(value);
   if (!match) return false;
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
   if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false;
   if (match[9] !== undefined && (Number(match[9]) > 23 || Number(match[10]) > 59)) return false;
-  return day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
+  // Supported range 0001-01-01 .. 9999-12-31; leap years follow the proleptic Gregorian calendar.
+  if (year < 1 || year > 9999) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return day >= 1 && day <= daysInMonth;
 }
 
 function validateContract(kind, value) {
