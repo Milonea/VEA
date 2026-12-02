@@ -149,3 +149,29 @@ def test_subtitle_metadata_source_alias(tmp_path, alias):
         os.link(media, target)
     assert main(["subtitles", str(source), "--output", str(target), "--overwrite"]) == 1
     assert media.read_bytes() == b"original"
+
+
+def test_subtitle_invalid_duration_preserves_existing_pair(tmp_path):
+    source = transcript(tmp_path)
+    data = json.loads(source.read_text())
+    data["duration_seconds"] = "invalid duration"
+    source.write_text(json.dumps(data))
+    target = tmp_path / "out.srt"
+    report = target.with_suffix(".validation.json")
+    target.write_bytes(b"previous srt")
+    report.write_bytes(b"previous validation")
+    assert main(["subtitles", str(source), "--output", str(target), "--overwrite"]) == 1
+    assert target.read_bytes() == b"previous srt"
+    assert report.read_bytes() == b"previous validation"
+
+
+def test_subtitle_valid_duration_keeps_review_hold_code(tmp_path):
+    source = transcript(tmp_path)
+    data = json.loads(source.read_text())
+    data["duration_seconds"] = 0.5
+    source.write_text(json.dumps(data))
+    target = tmp_path / "out.srt"
+    assert main(["subtitles", str(source), "--output", str(target)]) == 2
+    assert target.is_file()
+    report = json.loads(target.with_suffix(".validation.json").read_text())
+    assert any(issue["code"] == "out_of_range" for issue in report["issues"])
