@@ -32,6 +32,7 @@ from .premiere import export_fcp7_xml, export_video_only_source_xml
 from .paths import normalize_path, same_path
 from .project import find_existing_projects, initialize_project, safe_project_name
 from .relink import relink_project
+from .relink_recovery import relink_recovery
 from .subtitles import (
     SubtitleSegment,
     detect_silence_intervals,
@@ -997,34 +998,34 @@ def _command_relink(args: argparse.Namespace) -> int:
             include_source = bool(copied_to_project)
         except (AttributeError, TypeError, ValueError):
             include_source = False
-    result = relink_project(root, replacement, confirm_structural_match=args.confirm_structural_match)
-    versioned_xml_path = create_version_snapshot(
-        root / "04_ROUGHCUT" / "roughcut.xml",
-        root,
-        stage="ROUGHCUT",
-    )
-    media, clips, fps = _load_project_media(root)
-    manifest = finalize_handoff(
-        root,
-        replacement.path,
-        media,
-        clips,
-        fps,
-        include_source=include_source,
-        full_media_hash=bool(result["source_fingerprint"].get("sha256")),
-    )
-    checkpoint = Checkpoint(root)
-    checkpoint.complete("relink", {"match": result["match"], "asset_count": len(manifest["assets"])})
-    refresh_codex_handoff_report(root)
-    print(f"원본 경로를 갱신했습니다: {replacement.path}")
-    print(f"파일 동일성 검사: {result['match']}")
-    print(f"시간 스탬프 XML 버전: {versioned_xml_path}")
-    print(
-        f"Premiere XML 경로와 전달 manifest 갱신 완료. "
-        f"Premiere 확인 상태: {premiere_verification_status(root)}"
-    )
-    return 2 if any(issue["severity"] in {"error", "warning", "needs_review"} for issue in manifest["validation"]) else 0
-
+    with relink_recovery(root, [Path(replacement.path)]):
+        result = relink_project(root, replacement, confirm_structural_match=args.confirm_structural_match)
+        versioned_xml_path = create_version_snapshot(
+            root / "04_ROUGHCUT" / "roughcut.xml",
+            root,
+            stage="ROUGHCUT",
+        )
+        media, clips, fps = _load_project_media(root)
+        manifest = finalize_handoff(
+            root,
+            replacement.path,
+            media,
+            clips,
+            fps,
+            include_source=include_source,
+            full_media_hash=bool(result["source_fingerprint"].get("sha256")),
+        )
+        checkpoint = Checkpoint(root)
+        checkpoint.complete("relink", {"match": result["match"], "asset_count": len(manifest["assets"])})
+        refresh_codex_handoff_report(root)
+        print(f"원본 경로를 갱신했습니다: {replacement.path}")
+        print(f"파일 동일성 검사: {result['match']}")
+        print(f"시간 스탬프 XML 버전: {versioned_xml_path}")
+        print(
+            f"Premiere XML 경로와 전달 manifest 갱신 완료. "
+            f"Premiere 확인 상태: {premiere_verification_status(root)}"
+        )
+        return 2 if any(issue["severity"] in {"error", "warning", "needs_review"} for issue in manifest["validation"]) else 0
 
 def _command_transcribe(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()

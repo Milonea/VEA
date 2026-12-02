@@ -105,7 +105,7 @@ def _atomic_write_bytes(path: Path, payload: bytes) -> None:
         raise
 
 
-def relink_project(
+def _relink_project(
     project_dir: str | Path,
     replacement: MediaInfo,
     confirm_structural_match: bool = False,
@@ -241,3 +241,11 @@ def relink_project(
     _atomic_write_bytes(xml_path, xml_payload)
     write_cuts_csv(root / "04_ROUGHCUT" / "cuts.csv", clips, fps)
     return {"match": match, "source": str(source), "source_fingerprint": replacement_fingerprint}
+
+
+def relink_project(project_dir, replacement, confirm_structural_match=False):
+    from .relink_recovery import relink_recovery
+
+    root = Path(project_dir).expanduser().resolve()
+    with relink_recovery(root, [Path(replacement.path)]):
+        return _relink_project(root, replacement, confirm_structural_match)

@@ -716,6 +716,60 @@ def test_relink_requires_confirmation_without_saved_content_hash(synthetic_media
     assert main(["verify", str(project)]) == 2
 
 
+@pytest.mark.parametrize("failure_stage", ["metadata", "handoff", "checkpoint", "report", "rollback", "backup"])
+def test_relink_recovers_all_outputs(synthetic_media, tmp_path, monkeypatch, capsys, failure_stage):
+    from vea import relink, relink_recovery
+    project = tmp_path / "recovery"
+    assert main(["prepare", "--source", str(synthetic_media), "--instructions",
+                 "00:00:00~00:00:01 유지", "--project-dir", str(project),
+                 "--audio-streams", "1", "--hash-media", "--include-source"]) == 0
+    replacement = tmp_path / "new-name.mkv"
+    shutil.copy2(synthetic_media, replacement)
+    before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    source_bytes = synthetic_media.read_bytes()
+
+    def fail(*args, **kwargs):
+        raise OSError("injected failure")
+
+    if failure_stage == "backup":
+        monkeypatch.setattr(relink_recovery.shutil, "copy2", fail)
+    elif failure_stage == "metadata":
+        original = relink.atomic_write_json
+        def fail_midway(path, value):
+            if Path(path).name == "tracks.json":
+                fail()
+            original(path, value)
+        monkeypatch.setattr(relink, "atomic_write_json", fail_midway)
+    elif failure_stage == "handoff":
+        original = cli.finalize_handoff
+        def fail_after_handoff(*args, **kwargs):
+            original(*args, **kwargs)
+            fail()
+        monkeypatch.setattr(cli, "finalize_handoff", fail_after_handoff)
+    elif failure_stage == "checkpoint":
+        monkeypatch.setattr(cli.Checkpoint, "complete", fail)
+    else:
+        monkeypatch.setattr(cli, "refresh_codex_handoff_report", fail)
+        if failure_stage == "rollback":
+            monkeypatch.setattr(relink_recovery, "atomic_write_bytes", fail)
+    assert main(["relink", str(project), "--source", str(replacement)]) == 1
+    output = capsys.readouterr()
+    if failure_stage == "rollback":
+        assert "RELINK_ROLLBACK_FAILED" in output.err
+    else:
+        after = {p.relative_to(project): p.read_bytes() for p in project.rglob("*")
+                 if p.is_file() and "relink_backups" not in p.parts}
+        assert after == before
+        if failure_stage != "backup":
+            assert "RELINK_ROLLED_BACK" in output.err
+    assert synthetic_media.read_bytes() == source_bytes
+    assert replacement.read_bytes() == source_bytes
+    backups = list((project / "relink_backups").glob("before-relink-*"))
+    assert len(backups) == 1
+    if failure_stage != "backup":
+        assert (backups[0] / "project.json").read_bytes() == before[Path("project.json")]
+
+
 def test_prepare_rejects_sequence_fps_that_differs_from_source(synthetic_media, tmp_path):
     config = tmp_path / "mismatched-fps.toml"
     config.write_text('[project]\nsequence_fps = "25"\n', encoding="utf-8")
