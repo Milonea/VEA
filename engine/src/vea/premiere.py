@@ -6,8 +6,10 @@ import xml.etree.ElementTree as ET
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from .media import MediaInfo
+from .output_guard import guard_output_suffix, guard_outputs
 from .models import FrameRate, TimelineClip
 from .timecode import seconds_to_frames
 
@@ -207,6 +209,8 @@ def export_video_only_source_xml(
     input_path: str | Path,
     output_path: str | Path,
     source_file_id: str = "source-1",
+    *,
+    overwrite: bool = False,
 ) -> Path:
     """Write a derived XMEML where a sidecar-split source is video-only.
 
@@ -284,6 +288,18 @@ def export_video_only_source_xml(
         ):
             raise ValueError(f"{file_id!r}은 오디오 전용 sidecar가 아닙니다.")
 
+    protected = [source]
+    for node in root.iter("pathurl"):
+        parsed = urlparse(node.text or "")
+        if parsed.scheme == "file":
+            path = unquote(parsed.path)
+            if parsed.netloc and parsed.netloc != "localhost":
+                path = "//" + parsed.netloc + path
+            if os.name == "nt" and len(path) > 2 and path[0] == "/" and path[2] == ":":
+                path = path[1:]
+            protected.append(Path(path))
+    guard_output_suffix(target, ".xml")
+    guard_outputs([target], protected, overwrite=overwrite)
     source_media.remove(source_audio)
     ET.indent(root, space="  ")
     target.parent.mkdir(parents=True, exist_ok=True)
