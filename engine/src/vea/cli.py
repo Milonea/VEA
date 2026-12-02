@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .output_guard import guard_outputs, snapshot_roughcut
 from .config import load_config as load_layered_config
 from .audio import build_voice_roughcut
 from .benchmark import benchmark_media, write_benchmark_report
@@ -745,6 +746,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
         }
     edit_map_path = project_dir / "04_ROUGHCUT" / "edit_map.json"
     cuts_path = project_dir / "04_ROUGHCUT" / "cuts.csv"
+    snapshot_roughcut(project_dir, [Path(source), Path(media.path)])
     atomic_write_json(edit_map_path, edit_map)
     write_cuts_csv(cuts_path, clips, fps)
     xml_path = project_dir / "04_ROUGHCUT" / "roughcut.xml"
@@ -1124,6 +1126,7 @@ def _command_subtitles(args: argparse.Namespace) -> int:
         for item in data.get("segments", [])
     ]
     out = Path(args.output or source.with_name("transcript.srt"))
+    guard_outputs([out, out.with_suffix(".validation.json")], [source], overwrite=args.overwrite)
     write_srt(segments, out)
     duration = float(data.get("duration_seconds", max((item.end for item in segments), default=0.0)))
     issues = validate_subtitles(segments, duration, max_chars=args.max_chars)
@@ -2021,6 +2024,7 @@ def _command_premiere_video_only_xml(args: argparse.Namespace) -> int:
         args.input_xml,
         args.output,
         source_file_id=args.source_file_id,
+        overwrite=args.overwrite,
     )
     print(f"영상 전용 원본 XML: {output}")
     print("시퀀스 오디오는 검증된 오디오 전용 sidecar 참조를 유지했습니다.")
@@ -2333,6 +2337,7 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("transcript_json")
     command.add_argument("--output")
     command.add_argument("--max-chars", type=int, default=80)
+    command.add_argument("--overwrite", action="store_true", help="기존 SRT·검증 JSON 교체 허용 (입력 별칭 금지)")
     command.set_defaults(handler=_command_subtitles)
 
     command = sub.add_parser("silence-preview", help="무음 시작 0.5초 뒤에 끝나는 자막 미리보기 생성")
@@ -2400,6 +2405,7 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("input_xml", help="sidecar 오디오 트랙이 이미 구성된 xmeml XML")
     command.add_argument("--output", required=True, help="새로 만들 영상 전용 XML 경로")
     command.add_argument("--source-file-id", default="source-1", help="원본 영상 XML 파일 ID")
+    command.add_argument("--overwrite", action="store_true", help="기존 XML 교체 허용 (입력·미디어 별칭 금지)")
     command.set_defaults(handler=_command_premiere_video_only_xml)
 
     command = sub.add_parser("resume", help="저장된 요청과 체크포인트에서 작업 재개")
