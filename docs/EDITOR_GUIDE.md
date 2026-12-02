@@ -112,7 +112,7 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 
 1. 아래 **둘 중 하나만** 골라 실행합니다.
 
-   기본 FPS(FFprobe 평균 FPS)로 변환할 때:
+   기본 FPS(FFprobe의 `avg_frame_rate`, 없으면 `r_frame_rate`)로 변환할 때:
 
    ```bash
    vea cfr-proxy <SOURCE> --project-dir <PROJECT>
@@ -134,6 +134,7 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 - `03_ANALYSIS/cfr_time_map.json`은 `cfr-proxy`가 아니라 그다음 `resume`(또는 `prepare`)이 sidecar를 읽어 만듭니다.
 - 프로젝트가 이미 있으면 `cfr-proxy`가 `project.json`과 `02_INSTRUCTIONS/request.json`의 원본을 proxy로 바꿉니다.
 - `resume`은 `02_INSTRUCTIONS/request.json`에 저장된 요청(원본 경로, 의뢰문 파일, 제목, `fps`, `include_source`, `hash_media`, 설정 파일)으로 `prepare`를 다시 실행합니다. 명령줄에서 의뢰문이나 FPS를 새로 받지 않습니다.
+- 단, `resume --config`는 저장된 설정 파일보다 우선하고, `--hash-media`는 저장된 값과 OR로 적용됩니다. `--sample-rate`, `--crossfade-ms`, `--profile`도 재개 명령에서 지정할 수 있습니다.
 - 그래서 처음 `prepare`에 `--fps`를 줬다면 `request.json`에 그 값이 남아 있습니다. `cfr-proxy`의 `--fps`도 같은 값으로 고르세요. proxy FPS와 시퀀스 FPS가 다르면 `resume`이 실패합니다.
 - `04_ROUGHCUT/roughcut.xml` 또는 `edit_map.json`이 이미 있으면 proxy로 바꾸지 않고 실패합니다.
 - 같은 이름의 proxy가 이미 있으면 덮어쓰지 않고 실패합니다.
