@@ -716,7 +716,7 @@ def test_relink_requires_confirmation_without_saved_content_hash(synthetic_media
     assert main(["verify", str(project)]) == 2
 
 
-@pytest.mark.parametrize("failure_stage", ["metadata", "handoff", "checkpoint", "report", "rollback", "backup"])
+@pytest.mark.parametrize("failure_stage", ["metadata", "xml", "csv", "copy", "handoff", "checkpoint", "report", "rollback", "backup"])
 def test_relink_recovers_all_outputs(synthetic_media, tmp_path, monkeypatch, capsys, failure_stage):
     from vea import relink, relink_recovery
     project = tmp_path / "recovery"
@@ -740,6 +740,17 @@ def test_relink_recovers_all_outputs(synthetic_media, tmp_path, monkeypatch, cap
                 fail()
             original(path, value)
         monkeypatch.setattr(relink, "atomic_write_json", fail_midway)
+    elif failure_stage == "xml":
+        monkeypatch.setattr(relink, "_atomic_write_bytes", fail)
+    elif failure_stage == "csv":
+        monkeypatch.setattr(relink, "write_cuts_csv", fail)
+    elif failure_stage == "copy":
+        from vea import package
+        def partial_copy(source, project_dir, enabled):
+            target = Path(project_dir) / "01_SOURCE" / f".{Path(source).name}.copying"
+            target.write_bytes(b"partial copy")
+            fail()
+        monkeypatch.setattr(package, "maybe_copy_source", partial_copy)
     elif failure_stage == "handoff":
         original = cli.finalize_handoff
         def fail_after_handoff(*args, **kwargs):
