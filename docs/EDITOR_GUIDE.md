@@ -104,6 +104,12 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 - `vea receive`는 `prepare`와 같은 옵션과 handler를 씁니다.
 - `--project-dir`을 주지 않으면 Workspace의 프로젝트 루트에 `<원본 이름>_VEA` 폴더를 만듭니다. 같은 원본을 쓰는 기존 프로젝트가 하나 있으면 그 폴더를 재사용하고, 여러 개면 멈춥니다.
 - 이 명령은 probe → VFR 판정 → 의뢰문 파싱 → 타임라인 → (보이스가 선택되어 있으면) 보이스 오디오 → `roughcut.xml` → 전달 패키지와 검증까지 진행합니다.
+- `hash_media` 기본값은 `false`입니다. 경로·크기·수정시각 지문은 바이트 동일성 증명이 아닙니다. 바이트 동일성 증명이 필요한 인계에서는 최초 접수 때 아래처럼 전체 해시를 기록합니다.
+
+  ```bash
+  vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-root <WORKSPACE> --hash-media
+  ```
+
 - 원본 FPS와 시퀀스 FPS(`--fps`)가 다르면 실패합니다.
 
 ### 4.2 VFR 원본일 때
@@ -197,10 +203,10 @@ vea resume <PROJECT> --transcribe
 | --- | --- | --- |
 | `transcript.srt` | `vea transcribe` | 전사 원본 |
 | `transcript_before_review.srt` | 사람이 `transcript.srt`를 **바이트 그대로 복사** | 검수 전 비교본 |
-| `transcript_after_ai_review.srt` | AI 검토를 반영해 사람이 별도로 작성 | AI 후보본 |
+| `transcript_after_ai_review.srt` | 선택적으로 AI 검토를 반영해 별도로 작성 | 미확정 AI 후보본 |
 | `transcript_reviewed.srt` | 원음과 대조해 확인한 수정만 반영 | 확정본 |
 
-1. `transcript_before_review.srt`와 `transcript_after_ai_review.srt`를 함께 보고 기준본을 고릅니다.
+1. 원본 비교본 `transcript_before_review.srt`를 보존합니다. AI 후보는 선택 사항이며, 후보가 있으면 함께 비교하고 없으면 비교본으로 바로 검수합니다.
 2. 고른 파일을 Premiere에서 원음과 대조합니다.
 3. 실제로 확인한 수정만 `transcript_reviewed.srt`에 반영합니다.
 4. 청취·수정 내용을 `10_REPORTS/transcript_human_review.md`에 기록합니다.
@@ -218,7 +224,7 @@ vea resume <PROJECT> --transcribe
 ### 4.9 (선택) 무음 기준 자막 끝 미리보기 (자동)
 
 ```bash
-vea silence-preview <PROJECT>
+vea silence-preview <PROJECT> --input-srt 07_TRANSCRIPTS/transcript_reviewed.srt
 ```
 
 - 기본 입력은 `07_TRANSCRIPTS/transcript_after_ai_review.srt`와 `05_AUDIO/roughcut_voice.wav`입니다. 다른 SRT는 `--input-srt`로 지정합니다.
@@ -291,6 +297,10 @@ vea project index <PROJECT>
 
 ## 5. 원본 보호 원칙
 
+착수 정책은 기존 산출물 기본 거부·명시적 `--overwrite` 교체, 입력·원본·기준 Premiere 파일과 경로 별칭 보호, 파이프라인 재생성 전 스냅샷입니다. 아래 표는 현재 기준 코드의 동작이며 이 정책의 구현 완료를 뜻하지 않습니다. `--apply`는 미리보기에서 실제 쓰기로 전환하는 옵션이고, `--confirm-structural-match`는 SHA 없는 relink의 사람이 확인한 동일성에만 사용합니다.
+
+> **확정 대기(PR 1/PR 2 반영 후 갱신)**: PR 1 덮어쓰기 가드·입력 별칭 보호·스냅샷 위치, PR 2 relink 백업·롤백 범위와 실패 복구 절차. 현재 없는 옵션이나 자동 복구를 전제로 실행하지 마세요.
+
 ### 5.1 명령별 읽기·쓰기
 
 | 명령 | 읽는 것 | 쓰는 것 | 덮어쓰기 조건 |
@@ -315,7 +325,7 @@ vea project index <PROJECT>
 
 ### 5.2 보호가 약한 곳 (주의)
 
-아래는 현재 코드 기준으로 보호가 부족한 곳입니다. 실행 전에 직접 백업하세요.
+**확정 대기(PR 1/PR 2 반영 후 갱신)** — 아래는 현재 코드 기준으로 보호가 부족한 곳입니다. 실행 전에 직접 백업하세요.
 
 1. **`vea subtitles` 덮어쓰기**: 출력 파일이 있는지 검사하지 않습니다. `--output`을 생략하면 전사 JSON 옆의 `transcript.srt`를 덮어씁니다. 검수 중인 SRT(`transcript_before_review.srt`, `transcript_reviewed.srt` 등)를 `--output`으로 지정하지 마세요. `vea premiere-video-only-xml`도 입력과 같은 경로만 막고 기존 출력은 덮어씁니다.
 2. **`edit_map.json`·`cuts.csv` 스냅샷 없음**: `prepare`, `roughcut`, `resume`을 다시 실행하면 두 파일을 스냅샷 없이 교체합니다. 타임스탬프 사본은 `roughcut.xml`에만 남습니다. 보이스 WAV도 확인 없이 교체됩니다.
@@ -323,6 +333,8 @@ vea project index <PROJECT>
 4. **`silence-split` 명시적 입력 확인**: 기본 검수본이 없으면 코드 2로 보류합니다. `--input-srt`·`--input-json`은 기본 입력 검사를 의도적으로 바꾸므로 실제 입력을 확인하세요. UXP 적용은 검수본 기반의 준비 완료 계획만 허용합니다([4.10](#410-smart-silence-분할-계획-자동-계획만)).
 
 ## 6. 장애와 재개
+
+상세 복구 순서와 임시 파일 처리는 [RECOVERY_RUNBOOK.md](RECOVERY_RUNBOOK.md)를 따릅니다.
 
 ### 6.1 중단 후 재개
 

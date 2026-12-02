@@ -20,3 +20,40 @@
 - [ ] 실패·부분 성공·완전 성공 상태와 보고서가 구분되는지 확인
 
 실제 호스트 버전, 장치, 입력 합성/실제 여부, 로그·산출물의 위치, 각 항목의 PASS/FAIL 및 재현 단계를 기록합니다. 미실행 항목은 체크하지 않습니다.
+
+## P2 합성 미디어 리허설 순서
+
+실기 상태: **`PENDING_HOST_VALIDATION`**. 아래는 실행 계획이며 통과 기록이 아닙니다. 원본 사용자 미디어 대신 생성한 합성 영상·오디오·자막만 사용합니다. 명령과 수동 절차는 [편집자 가이드](EDITOR_GUIDE.md), 장애 대응은 [복구 런북](RECOVERY_RUNBOOK.md)을 따릅니다.
+
+| 순서 | 실행·조작 | 확인할 증거 |
+| --- | --- | --- |
+| 1 | Workspace 연결 후 분리·재연결, 변경 마운트에서 resolve | 같은 ID·상대 경로·Unicode 이름, 잘못된 장치 거부 |
+| 2 | 합성 CFR/VFR 각각 prepare, VFR은 cfr-proxy 후 resume | 코드 2 구분, map·FPS·컷/자막 싱크, 최초 hash-media 기록 |
+| 3 | Ctrl-C·강제 종료 후 resume, 경로 변경 relink와 실패 복구 | checkpoint·임시 파일·재사용, 원본 해시 보존, 복구 사본 무결성 |
+| 4 | Premiere 새 프로젝트에 XML·검수 SRT import 후 08_PREMIERE 저장 | 오디오 스트림·컷·FPS·캡션 싱크와 자막 검증 JSON |
+| 5 | UXP 계획 로드·대상/트랙 확인·REVIEW Save As | 변경 계획 차단, 기준본 보존, capability별 분할 또는 마커 결과 JSON |
+| 6 | REVIEW 재열기·버전 등록·verify 후 FINAL 저장·export | 원본/기준본 해시 불변, 최종 영상·음성·자막과 인덱스 |
+
+**확정 대기(PR 1/PR 2 반영 후 갱신)**: 3단계의 덮어쓰기 가드·스냅샷 위치(PR 1), relink 백업·롤백 범위 및 실패 복구(PR 2)는 확정 후 절차와 기대 결과를 갱신합니다. 현재 코드는 자동 전체 복구를 보장하지 않습니다.
+
+## 실행 기록 양식
+
+공개 저장소에는 사용자 경로나 토큰·미디어를 올리지 않습니다. 증거는 로컬 Workspace에 두고 공유 기록에는 익명 ID·상대 경로만 씁니다.
+
+| 항목 | 기록 |
+| --- | --- |
+| 실행 ID / 일시 / 담당자 | 미기록 |
+| Windows 빌드 / 장치 / 파일시스템 / 여유 공간 | 미기록 |
+| Git SHA / Python / Node / FFmpeg / FFprobe | 미기록 |
+| Premiere 빌드 / UXP Developer Tool / 패널 버전·Capability | 미기록 |
+| GPU / driver / CUDA / CTranslate2 / Whisper·모델 | 미기록 |
+| 합성 입력 ID / 생성 조건 / FPS·길이·트랙 | 미기록 |
+| Workspace ID / 재연결 전후 상대 경로 | 미기록 |
+| 원본·기준 prproj 실행 전후 크기·SHA-256 | 미기록 |
+| 결과 XML·SRT·REVIEW·export 크기·SHA-256 | 미기록 |
+
+각 단계마다 다음 행을 복제합니다. 미실행은 PASS로 표시하지 않습니다.
+
+| 단계 | 명령·조작 / 기대 결과 | 실제 반환 코드·상태 | PASS / FAIL / PENDING_HOST_VALIDATION | 로그·산출물 상대 경로 / 재현·복구 내용 |
+| --- | --- | --- | --- | --- |
+| 1~6 각각 | 미기록 | 미실행 | PENDING_HOST_VALIDATION | 미기록 |
