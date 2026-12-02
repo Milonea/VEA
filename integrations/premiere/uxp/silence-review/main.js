@@ -597,6 +597,11 @@ async function applyReview() {
     const outputChoice = await chooseOutput(plan, context.project.path);
     if (!outputChoice) return;
 
+    const savePlan = JSON.parse(await planFile.read());
+    verifyPlanShape(savePlan);
+    if (JSON.stringify(savePlan) !== JSON.stringify(plan)) {
+      throw new Error("저장 위치 선택 중 계획이 변경되었습니다. 계획을 다시 선택하세요.");
+    }
     const copied = await context.project.saveAs(outputChoice.path);
     if (!copied || normalizePath(context.project.path) !== normalizePath(outputChoice.path)) {
       throw new Error("Premiere가 Save As로 만든 새 REVIEW 사본을 확인하지 못했습니다.");

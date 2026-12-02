@@ -23,3 +23,28 @@ test("apply reads disk plan and checks it before active context", () => {
   assert.ok(apply.indexOf("verifyPlanShape(currentPlan)") < apply.indexOf("await getActiveContext(plan)"));
   assert.ok(apply.includes("JSON.stringify(currentPlan) !== JSON.stringify(plan)"));
 });
+
+test("plan changed during output selection prevents Save As", async () => {
+  for (const change of [
+    (plan) => { plan.validation_status = "needs_review"; },
+    (plan) => { plan.analysis.candidates.push({ changed: true }); },
+    () => {},
+  ]) {
+    const plan = valid();
+    let diskPlan = structuredClone(plan);
+    let saves = 0;
+    const project = { path: "fixture.prproj", saveAs: async () => { saves += 1; return false; } };
+    const context = {
+      pending: { plan, planFile: { read: async () => JSON.stringify(diskPlan) }, splitMode: false },
+      prepareButton: {}, applyButton: {}, selectedTargets: [],
+      setStatus: () => {},
+      getActiveContext: async () => ({ project }),
+      chooseSplitMode: () => false,
+      chooseOutput: async () => { change(diskPlan); return { path: "review.prproj" }; },
+    };
+    const applySource = source.slice(source.indexOf("async function applyReview()"), source.indexOf('prepareButton.addEventListener("click"'));
+    const apply = vm.runInNewContext(`${gate}\n${applySource}\napplyReview`, context);
+    await apply();
+    assert.equal(saves, diskPlan.validation_status === "analysis_ready" && diskPlan.analysis.candidates.length === 1 ? 1 : 0);
+  }
+});

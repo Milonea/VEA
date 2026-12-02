@@ -33,8 +33,11 @@ _TIMECODE = re.compile(r"\d+:\d{2}:\d{2}[:;]\d{2}")
 
 
 def _is_int(value: Any) -> bool:
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value == int(value))
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value) and value.is_integer()
 
 
 def _non_empty_str(value: Any) -> bool:

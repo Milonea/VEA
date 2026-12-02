@@ -1390,6 +1390,21 @@ def _update_silence_split_manifest(
     refresh_codex_handoff_report(root)
 
 
+def _hold_silence_split(root: Path, project_id: str | None, reason: str) -> None:
+    plan_path = root / "10_REPORTS" / "silence_split_plan.json"
+    plan = _json_read(plan_path) if plan_path.is_file() else {"schema_version": 1}
+    plan.update(validation_status="needs_review", reviewed_input=False)
+    plan.setdefault("analysis", {}).update(blocked=True, status="needs_review")
+    atomic_write_json(plan_path, plan)
+    manifest_path = root / "manifest.json"
+    manifest = _json_read(manifest_path) if manifest_path.is_file() else {}
+    manifest.setdefault("smart_silence_split", {}).update(
+        status="needs_review", analysis_status="needs_review", validation_status="needs_review")
+    atomic_write_json(manifest_path, manifest)
+    Checkpoint(root, project_id=project_id).fail(
+        "silence_split_analysis", ValueError(reason), status="needs_review")
+
+
 def _command_silence_split(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
     metadata_path = root / "project.json"
@@ -1441,18 +1456,7 @@ def _command_silence_split(args: argparse.Namespace) -> int:
 
     reviewed_srt = root / "07_TRANSCRIPTS" / "transcript_reviewed.srt"
     if not args.input_srt and not args.input_json and not reviewed_srt.is_file():
-        plan_path = root / "10_REPORTS" / "silence_split_plan.json"
-        plan = _json_read(plan_path) if plan_path.is_file() else {"schema_version": 1}
-        plan["validation_status"] = "needs_review"
-        plan["reviewed_input"] = False
-        plan.setdefault("analysis", {})["blocked"] = True
-        atomic_write_json(plan_path, plan)
-        manifest_path = root / "manifest.json"
-        manifest = _json_read(manifest_path) if manifest_path.is_file() else {}
-        manifest.setdefault("smart_silence_split", {})["validation_status"] = "needs_review"
-        atomic_write_json(manifest_path, manifest)
-        Checkpoint(root, project_id=project_meta.get("project_id")).fail(
-            "silence_split_analysis", ValueError("reviewed transcript missing"), status="needs_review")
+        _hold_silence_split(root, project_meta.get("project_id"), "reviewed transcript missing")
         # Never fall back to an unreviewed transcript silently: the split plan
         # must follow captions a person has checked against the original audio.
         print(
@@ -1589,6 +1593,9 @@ def _command_silence_split(args: argparse.Namespace) -> int:
     validation_path = report_dir / "silence_split_validation.md"
     outputs = [candidates_json, candidates_csv, plan_path, validation_path]
     checkpoint = Checkpoint(root, project_id=project_meta.get("project_id"))
+    if analysis.get("blocked") and plan_path.is_file():
+        _hold_silence_split(root, project_meta.get("project_id"), "silence analysis requires review")
+        checkpoint = Checkpoint(root, project_id=project_meta.get("project_id"))
     if checkpoint.cached("silence_split_analysis", signature, outputs):
         index = refresh_project_versions(root)
         _update_silence_split_manifest(

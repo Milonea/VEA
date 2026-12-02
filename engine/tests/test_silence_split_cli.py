@@ -79,6 +79,7 @@ def test_existing_plan_is_held_and_requires_regeneration(tmp_path):
     plan_path = project / "10_REPORTS" / "silence_split_plan.json"
     assert json.loads(plan_path.read_text())["analysis"]["blocked"] is True
     assert json.loads((project / "manifest.json").read_text())["smart_silence_split"]["validation_status"] == "needs_review"
+    assert json.loads((project / "manifest.json").read_text())["smart_silence_split"]["analysis_status"] == "needs_review"
     assert json.loads((project / "checkpoint.json").read_text())["stages"]["silence_split_analysis"]["status"] == "needs_review"
     transcript.write_text((project / "07_TRANSCRIPTS" / "transcript.srt").read_text())
     with pytest.raises(FileExistsError):
@@ -94,6 +95,15 @@ def test_verification_cue_change_invalidates_cache(tmp_path):
     evidence = json.loads(path.read_text())
     evidence["cue_count"] = 3
     path.write_text(json.dumps(evidence))
+    with pytest.raises(FileExistsError):
+        _run(project)
+    plan = json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text())
+    assert plan["validation_status"] == "needs_review"
+    assert plan["analysis"]["blocked"] is True
+    manifest = json.loads((project / "manifest.json").read_text())
+    assert manifest["smart_silence_split"]["analysis_status"] == "needs_review"
+    assert manifest["smart_silence_split"]["validation_status"] == "needs_review"
+    assert json.loads((project / "checkpoint.json").read_text())["stages"]["silence_split_analysis"]["status"] == "needs_review"
     assert _run(project, "--overwrite") == 2
 
 

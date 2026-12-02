@@ -114,6 +114,17 @@ def test_integer_valued_json_numbers_agree_with_schema():
     jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text())).validate(evidence)
 
 
+def test_large_json_integers_do_not_overflow():
+    import jsonschema
+    evidence = _example()
+    evidence["cue_count"] = 10 ** 400
+    evidence["save_evidence"]["size_bytes"] = 10 ** 400
+    assert validate_premiere_subtitle_verification(evidence) == []
+    jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text())).validate(evidence)
+    evidence["cue_count"] = -(10 ** 400)
+    assert validate_premiere_subtitle_verification(evidence)
+
+
 def _project_with_evidence(tmp_path: Path) -> tuple[Path, dict]:
     project = tmp_path / "VEA"
     premiere_dir = project / "08_PREMIERE"

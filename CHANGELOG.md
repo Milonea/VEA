@@ -4,6 +4,8 @@
 
 ## Unreleased — 2026-11-24
 
+- 자막 수 불일치로 재분석이 보류되면 `--overwrite` 안내 전에 기존 계획과 manifest의 분석 상태를 보류로 갱신하며, UXP는 저장 대화상자가 닫힌 뒤 Save As 직전에 계획을 다시 확인합니다. 큰 JSON 정수 검증의 OverflowError도 수정했습니다.
+
 - Smart Silence 검수 누락 시 기존 계획·manifest·checkpoint를 보류하고 UXP 적용 직전에 계획을 재확인합니다. 검수 후 `silence-split --overwrite` 재실행이 필요합니다.
 - Premiere 증빙 소비 경로의 검증을 통일하고 정수값 JSON 숫자·해시 길이 검증을 스키마와 일치시켰습니다. 기존 숫자 문자열과 숫자형 길이의 이행 절차는 `docs/PREMIERE_EVIDENCE_MIGRATION.md`를 따릅니다.
 
