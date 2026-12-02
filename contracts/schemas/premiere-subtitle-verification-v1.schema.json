@@ -27,7 +27,7 @@
     "sequence_duration": {
       "description": "Sequence duration as HH:MM:SS:FF or HH:MM:SS;FF.",
       "type": "string",
-      "pattern": "^\\d+:\\d{2}:\\d{2}[:;]\\d{2}$"
+      "pattern": "^\\d+:\\d{2}:\\d{2}[:;]\\d{2}(?![\\s\\S])"
     },
     "caption_track": {
       "type": "object",
@@ -89,7 +89,7 @@
     }
   },
   "$defs": {
-    "Sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "Sha256": { "type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])" },
     "SizeBytes": { "type": "integer", "minimum": 0 },
     "VisibleSample": {
       "type": "object",

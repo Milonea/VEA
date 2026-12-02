@@ -42,12 +42,22 @@ def _project(tmp_path: Path, *, reviewed: bool = True) -> tuple[Path, Path, Path
     report_dir.mkdir()
     report = {
         "status": "verified",
+        "project_id": "test-1",
+        "source_immutability": {
+            "unchanged": True, "path": "08_PREMIERE/verified.prproj",
+            "sha256": hashlib.sha256(premiere.read_bytes()).hexdigest(),
+            "size_bytes": premiere.stat().st_size,
+        },
+        "observed_samples": [{"point": point, "caption_visible": True, "video_visible": True}
+                             for point in ("start", "middle", "end", "cut_boundary")],
+        "mac_original_project": {"opened_or_saved_during_validation": False},
         "project_path": "08_PREMIERE/verified.prproj",
         "sequence": "Verified Sequence",
         "sequence_duration": "00:00:03:00",
         "cue_count": 2,
-        "caption_track": {"name": "C1"},
+        "caption_track": {"name": "C1", "type": "Subtitle"},
         "save_evidence": {
+            "saved": True, "title_has_unsaved_marker": False,
             "sha256": hashlib.sha256(premiere.read_bytes()).hexdigest(),
             "size_bytes": premiere.stat().st_size,
         },
@@ -59,6 +69,43 @@ def _project(tmp_path: Path, *, reviewed: bool = True) -> tuple[Path, Path, Path
 def _run(project: Path, *extra: str) -> int:
     args = build_parser().parse_args(["silence-split", str(project), *extra])
     return args.handler(args)
+
+
+def test_existing_plan_is_held_and_requires_regeneration(tmp_path):
+    project, _, transcript = _project(tmp_path)
+    assert _run(project) == 0
+    transcript.unlink()
+    assert _run(project) == 2
+    plan_path = project / "10_REPORTS" / "silence_split_plan.json"
+    assert json.loads(plan_path.read_text())["analysis"]["blocked"] is True
+    assert json.loads((project / "manifest.json").read_text())["smart_silence_split"]["validation_status"] == "needs_review"
+    assert json.loads((project / "checkpoint.json").read_text())["stages"]["silence_split_analysis"]["status"] == "needs_review"
+    transcript.write_text((project / "07_TRANSCRIPTS" / "transcript.srt").read_text())
+    with pytest.raises(FileExistsError):
+        _run(project)
+    assert _run(project, "--overwrite") == 0
+    assert json.loads(plan_path.read_text())["reviewed_input"] is True
+
+
+def test_verification_cue_change_invalidates_cache(tmp_path):
+    project, _, _ = _project(tmp_path)
+    assert _run(project) == 0
+    path = project / "10_REPORTS" / "premiere_subtitle_verification.json"
+    evidence = json.loads(path.read_text())
+    evidence["cue_count"] = 3
+    path.write_text(json.dumps(evidence))
+    assert _run(project, "--overwrite") == 2
+
+
+@pytest.mark.parametrize("field,value", [("cue_count", "2"), ("sequence_duration", 3)])
+def test_legacy_numbers_require_migration(tmp_path, field, value):
+    project, _, _ = _project(tmp_path)
+    path = project / "10_REPORTS" / "premiere_subtitle_verification.json"
+    evidence = json.loads(path.read_text())
+    evidence[field] = value
+    path.write_text(json.dumps(evidence))
+    with pytest.raises(ValueError):
+        _run(project)
 
 
 def test_silence_split_uses_hash_matched_verification_and_reviewed_srt(tmp_path, capsys):
@@ -95,7 +142,7 @@ def test_silence_split_stops_with_needs_review_without_reviewed_srt(tmp_path, ca
     assert result == 2
     assert not transcript.exists()
     assert "needs_review" in capsys.readouterr().out
-    assert not (project / "10_REPORTS" / "silence_split_plan.json").exists()
+    assert json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text())["validation_status"] == "needs_review"
     assert not (project / "10_REPORTS" / "silence_candidates.json").exists()
 
 

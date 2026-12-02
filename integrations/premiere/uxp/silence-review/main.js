@@ -56,6 +56,9 @@ function equalRate(actual, expected) {
 }
 
 function verifyPlanShape(plan) {
+  if (plan?.reviewed_input !== true || plan?.validation_status !== "analysis_ready") {
+    throw new Error("검수본 기반의 유효한 계획이 아닙니다. 검수 후 silence-split --overwrite를 재실행하세요.");
+  }
   if (!plan || plan.schema_version !== 1) throw new Error("지원하지 않는 VEA 작업 계획입니다.");
   if (!plan.actions || plan.actions.auto_delete !== false) throw new Error("작업 계획에서 자동 삭제가 금지되어 있지 않습니다.");
   if (!new Set(["split_with_review_marker_fallback", "review_markers_only"]).has(plan.actions.implemented_mode)) {
@@ -576,6 +579,11 @@ async function applyReview() {
   let savedCopyPath = null;
   try {
     const { planFile, plan, splitMode: preparedSplitMode } = pending;
+    const currentPlan = JSON.parse(await planFile.read());
+    verifyPlanShape(currentPlan);
+    if (JSON.stringify(currentPlan) !== JSON.stringify(plan)) {
+      throw new Error("준비 후 계획이 변경되었습니다. 계획을 다시 선택하세요.");
+    }
     setStatus("기준본과 시퀀스를 다시 확인합니다.");
     const context = await getActiveContext(plan);
     const splitMode = chooseSplitMode(plan, context);

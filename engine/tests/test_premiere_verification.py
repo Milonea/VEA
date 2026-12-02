@@ -58,6 +58,12 @@ INVALID_MUTATIONS = {
     "caption_hidden_at_end": _set(("observed_samples", 2, "caption_visible"), False),
     "original_opened": _set(("mac_original_project", "opened_or_saved_during_validation"), True),
     "bad_timecode": _set(("sequence_duration",), "10 minutes"),
+    "numeric_duration": _set(("sequence_duration",), 3),
+    "fractional_cues": _set(("cue_count",), 2.5),
+    "fractional_size": _set(("save_evidence", "size_bytes"), 2.5),
+    "hash_newline": _set(("save_evidence", "sha256"), "a" * 64 + "\n"),
+    "duration_newline": _set(("sequence_duration",), "00:00:03:00\n"),
+    "array_point": _set(("observed_samples", 0, "point"), []),
 }
 
 
@@ -96,6 +102,16 @@ def test_stdlib_validator_agrees_with_json_schema():
     for case in _invalid_cases():
         evidence = case.values[0]
         assert list(validator.iter_errors(evidence)), case.id
+
+
+def test_integer_valued_json_numbers_agree_with_schema():
+    import jsonschema
+    evidence = _example()
+    evidence["cue_count"] = 2.0
+    evidence["save_evidence"]["size_bytes"] = 12.0
+    evidence["source_immutability"]["size_bytes"] = 0.0
+    assert validate_premiere_subtitle_verification(evidence) == []
+    jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text())).validate(evidence)
 
 
 def _project_with_evidence(tmp_path: Path) -> tuple[Path, dict]:

@@ -26,7 +26,7 @@ from .environment import collect_environment, select_transcription_device
 from .instruction_parser import parse_instructions
 from .media import AudioStream, MediaInfo, audio_preview_paths, make_audio_previews, probe_media, require_binary
 from .models import EditDecision, FrameRate, InstructionSet, TimelineClip
-from .package import finalize_handoff, premiere_verification_status, refresh_codex_handoff_report, write_cuts_csv
+from .package import finalize_handoff, premiere_verification_status, refresh_codex_handoff_report, write_cuts_csv, _has_verified_premiere_subtitles
 from .premiere import export_fcp7_xml, export_video_only_source_xml
 from .paths import normalize_path, same_path
 from .project import find_existing_projects, initialize_project, safe_project_name
@@ -1441,11 +1441,23 @@ def _command_silence_split(args: argparse.Namespace) -> int:
 
     reviewed_srt = root / "07_TRANSCRIPTS" / "transcript_reviewed.srt"
     if not args.input_srt and not args.input_json and not reviewed_srt.is_file():
+        plan_path = root / "10_REPORTS" / "silence_split_plan.json"
+        plan = _json_read(plan_path) if plan_path.is_file() else {"schema_version": 1}
+        plan["validation_status"] = "needs_review"
+        plan["reviewed_input"] = False
+        plan.setdefault("analysis", {})["blocked"] = True
+        atomic_write_json(plan_path, plan)
+        manifest_path = root / "manifest.json"
+        manifest = _json_read(manifest_path) if manifest_path.is_file() else {}
+        manifest.setdefault("smart_silence_split", {})["validation_status"] = "needs_review"
+        atomic_write_json(manifest_path, manifest)
+        Checkpoint(root, project_id=project_meta.get("project_id")).fail(
+            "silence_split_analysis", ValueError("reviewed transcript missing"), status="needs_review")
         # Never fall back to an unreviewed transcript silently: the split plan
         # must follow captions a person has checked against the original audio.
         print(
             "needs_review: 사람 검수를 마친 자막(07_TRANSCRIPTS/transcript_reviewed.srt)이 없어 "
-            "Smart Silence 분할 계획을 만들지 않았습니다. 원음과 대조해 검수본을 저장한 뒤 다시 실행하세요. "
+            "Smart Silence 분할 계획을 보류했습니다. 검수본 저장 후 silence-split을 --overwrite로 재실행하세요. resume은 silence-split을 재개하지 않습니다. "
             "검수 전 자막을 의도적으로 쓰려면 --input-srt로 파일을 직접 지정하세요."
         )
         return 2
@@ -1457,6 +1469,7 @@ def _command_silence_split(args: argparse.Namespace) -> int:
     fps = _fps_from_project(root, manifest, edit_map, args.fps)
     verification_path = root / "10_REPORTS" / "premiere_subtitle_verification.json"
     verification = _json_read(verification_path) if verification_path.is_file() else {}
+    evidence_valid = _has_verified_premiere_subtitles(root, project_meta.get("project_id"))
 
     if args.premiere_project:
         premiere_project = _resolve_project_input(root, args.premiere_project)
@@ -1468,14 +1481,14 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         saved = verification.get("save_evidence") or {}
         current = file_fingerprint(premiere_project, full_hash=True) if premiere_project.is_file() else {}
         verification_matches = (
-            verification.get("status") == "verified"
+            evidence_valid
             and same_verified_path
             and current.get("size_bytes") == saved.get("size_bytes")
             and current.get("sha256") == saved.get("sha256")
         )
     else:
         relative = verification.get("project_path")
-        if verification.get("status") != "verified" or not relative:
+        if not evidence_valid or not relative:
             raise ValueError("Premiere 기준본 검증 리포트가 없습니다. --premiere-project와 --sequence-name을 지정하세요.")
         premiere_project = _resolve_project_input(root, relative)
         saved = verification.get("save_evidence") or {}
@@ -1528,6 +1541,7 @@ def _command_silence_split(args: argparse.Namespace) -> int:
                 cut_frames.add(int(clip[key]))
     settings_signature = {
         "project_id": project_meta.get("project_id"),
+        "verification": verification,
         "premiere_project": str(premiere_project),
         "premiere_project_sha256": file_fingerprint(premiere_project, full_hash=True)["sha256"],
         "sequence_name": sequence_name,
@@ -1603,6 +1617,8 @@ def _command_silence_split(args: argparse.Namespace) -> int:
     input_fp = file_fingerprint(input_path, full_hash=True)
     plan = {
         "schema_version": 1,
+        "reviewed_input": input_path.resolve() == reviewed_srt.resolve() and reviewed_srt.is_file(),
+        "validation_status": "needs_review" if analysis.get("blocked") else "analysis_ready",
         "project_id": project_meta.get("project_id"),
         "project_name": project_name,
         "project_dir": str(root),

@@ -11,6 +11,7 @@ the project, hashes of the files on disk) stay in ``package.py``.
 from __future__ import annotations
 
 import re
+import math
 from typing import Any
 
 VERIFICATION_FILE = "10_REPORTS/premiere_subtitle_verification.json"
@@ -32,7 +33,8 @@ _TIMECODE = re.compile(r"\d+:\d{2}:\d{2}[:;]\d{2}")
 
 
 def _is_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value == int(value))
 
 
 def _non_empty_str(value: Any) -> bool:
@@ -121,7 +123,8 @@ def validate_premiere_subtitle_verification(evidence: Any) -> list[str]:
                 for key in ("caption_visible", "video_visible"):
                     if not isinstance(sample.get(key), bool):
                         errors.append(f"observed_samples[{index}].{key} must be a boolean")
-                if sample.get("caption_visible") is True and sample.get("video_visible") is True:
+                if (_non_empty_str(sample.get("point"))
+                        and sample.get("caption_visible") is True and sample.get("video_visible") is True):
                     visible_points.add(sample.get("point"))
             missing = [point for point in REQUIRED_SAMPLE_POINTS if point not in visible_points]
             if missing:
