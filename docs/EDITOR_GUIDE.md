@@ -72,7 +72,7 @@
 | `handoff` | 검증 항목 중 `error`가 있음 | 같은 방법으로 처리합니다. |
 | `subtitles` | 자막 검증 항목 중 `error`가 있음 | 출력 SRT 옆의 `*.validation.json`을 확인합니다. |
 | `project verify` | 인덱스의 파일 중 하나라도 무결성 검사(`integrity_ok`)에 실패함 | 출력에서 `integrity_ok`가 아닌 파일을 확인합니다. 의도한 수정이면 `vea project register`로 다시 등록하고, 아니면 파일을 되돌립니다. |
-| `silence-split` | 분석이 `blocked`. 예: 검증 JSON의 `cue_count`와 입력 SRT 자막 수가 다름 | `10_REPORTS/silence_split_validation.md`의 "확인 필요"를 보고 입력 SRT나 검증 JSON을 바로잡습니다. |
+| `silence-split` | 기본 검수본 누락 또는 분석이 `blocked`(예: 증빙의 `cue_count`와 입력 자막 수 불일치) | 검수본 누락 시 계획의 `analysis.blocked=true`, `reviewed_input=false`, `validation_status=needs_review`와 manifest·checkpoint의 보류 상태를 확인합니다. 검수본을 저장한 뒤 `vea silence-split <PROJECT> --overwrite`로 재실행합니다. 그 밖의 분석 보류는 `silence_split_validation.md`의 "확인 필요"를 처리합니다. `resume`은 이 단계를 재개하지 않습니다. |
 
 현재 상태는 `project.json`의 `progress_status`와 `next_step`에서도 볼 수 있습니다. 코드에 있는 값은 `initialized`, `preparing`, `prepared`, `prepared_needs_review`, `transcription_complete_review_pending`, `premiere_review_pending`, `in_progress`입니다.
 
@@ -240,7 +240,11 @@ vea silence-split <PROJECT> --premiere-project 08_PREMIERE/<기준본>.prproj --
 - 결과가 이미 있고 입력이나 설정이 바뀌었으면 실패합니다. 갱신할 때만 `--overwrite`를 붙입니다.
 - `auto_delete=true`나 보존 설정을 끄는 설정은 항상 거부됩니다.
 
-> **주의**: `--input-srt`를 주지 않으면 `transcript_reviewed.srt` → `transcript.srt` → `transcript_after_ai_review.srt` 순서로 처음 있는 파일을 씁니다. `transcript_reviewed.srt`가 없으면 **사람 검수 전의 `transcript.srt`로 경고 없이 진행**합니다. 실행 전에 `transcript_reviewed.srt`가 있는지 확인하거나 `--input-srt 07_TRANSCRIPTS/transcript_reviewed.srt`를 명시하세요. 생성된 `silence_split_validation.md`의 "입력 자막" 줄로 실제 입력을 다시 확인합니다. PR #3(병합 전)은 이 폴백을 없애고, 검수본이 없으면 needs_review(코드 2)로 멈추게 바꿉니다.
+기본 입력은 `07_TRANSCRIPTS/transcript_reviewed.srt`입니다. 없으면 다른 자막으로 대체하지 않고 코드 2(needs_review)로 멈춥니다. 기존 계획도 `analysis.blocked=true`, `reviewed_input=false`, `validation_status=needs_review`로 바꾸고 manifest와 checkpoint에 보류 상태를 기록합니다.
+
+검수를 마치고 위 경로에 저장한 뒤 `vea silence-split <PROJECT> --overwrite`로 계획을 다시 만듭니다. `resume`은 silence-split을 재개하지 않습니다. `--input-srt`와 `--input-json`은 입력을 의도적으로 바꾸는 상호 배타 옵션입니다. 다른 입력의 분석 결과는 UXP 적용용 검수본 계획으로 간주하지 않습니다.
+
+UXP는 `reviewed_input=true`와 `validation_status=analysis_ready`인 계획만 적용하며, 적용 직전 계획 파일을 다시 읽어 보류되었거나 준비 이후 바뀐 계획을 거부합니다. 증빙 JSON 전체가 캐시 서명에 포함되므로 증빙을 바꿨을 때도 `--overwrite`로 재생성합니다.
 
 ### 4.11 REVIEW 사본 처리 (사람, UXP 패널)
 
@@ -296,7 +300,7 @@ vea project index <PROJECT>
 | `transcribe` | 보이스 WAV 또는 원본 오디오 | `07_TRANSCRIPTS/*`, `project.json` | 입력 지문이 같으면 청크 재사용 |
 | `subtitles` | 전사 JSON | SRT, `*.validation.json` | **확인 없이 교체**(5.2 참고) |
 | `silence-preview` | SRT, 보이스 WAV | 미리보기 SRT, 보고서 2개 | `--overwrite` 필요 |
-| `silence-split` | SRT 또는 JSON, `.prproj`(해시만), 검증 JSON | `10_REPORTS` 4개 파일 | `--overwrite` 필요 |
+| `silence-split` | 기본 검수본 SRT, 명시적 SRT/JSON, `.prproj`(해시만), 검증 JSON | 보고서 4종, checkpoint·인덱스·manifest·인계 보고서. 검수본 누락 시 계획·manifest·checkpoint에 보류 기록 | 같은 입력·설정은 재사용. 검수 후 또는 입력·증빙 변경 후 `--overwrite`로 재생성 |
 | `workspace init` | 저장장치 루트 | `.vea-workspace.json` | 기본은 미리보기, `--apply`일 때만 작성 |
 | `relink` | 새 원본(probe, 해시) | 프로젝트 JSON, `roughcut.xml`, `cuts.csv`, manifest | SHA가 없으면 `--confirm-structural-match` 필요 |
 | `project register` | `.prproj`/`.xml`(해시) | 버전 인덱스, `project.json` | 프로젝트 밖 파일은 거부 |
@@ -314,13 +318,15 @@ vea project index <PROJECT>
 1. **`vea subtitles` 덮어쓰기**: 출력 파일이 있는지 검사하지 않습니다. `--output`을 생략하면 전사 JSON 옆의 `transcript.srt`를 덮어씁니다. 검수 중인 SRT(`transcript_before_review.srt`, `transcript_reviewed.srt` 등)를 `--output`으로 지정하지 마세요. `vea premiere-video-only-xml`도 입력과 같은 경로만 막고 기존 출력은 덮어씁니다.
 2. **`edit_map.json`·`cuts.csv` 스냅샷 없음**: `prepare`, `roughcut`, `resume`을 다시 실행하면 두 파일을 스냅샷 없이 교체합니다. 타임스탬프 사본은 `roughcut.xml`에만 남습니다. 보이스 WAV도 확인 없이 교체됩니다.
 3. **`relink` 롤백 없음**: 여러 JSON과 XML을 하나씩 원자적으로 쓰지만 전체가 하나의 트랜잭션은 아니고, relink 전 상태 백업도 없습니다. 중간에 실패하면 메타데이터끼리 어긋날 수 있습니다. 실행 전 `project.json`, `02_INSTRUCTIONS/`, `03_ANALYSIS/`, `04_ROUGHCUT/`, `manifest.json`을 복사해 두세요.
-4. **`silence-split`의 미검수 SRT 폴백**: [4.10](#410-smart-silence-분할-계획-자동-계획만)의 주의대로 검수본이 없으면 `transcript.srt`로 조용히 진행합니다(PR #3에서 수정 예정, 병합 전).
+4. **`silence-split` 명시적 입력 확인**: 기본 검수본이 없으면 코드 2로 보류합니다. `--input-srt`·`--input-json`은 기본 입력 검사를 의도적으로 바꾸므로 실제 입력을 확인하세요. UXP 적용은 검수본 기반의 준비 완료 계획만 허용합니다([4.10](#410-smart-silence-분할-계획-자동-계획만)).
 
 ## 6. 장애와 재개
 
 ### 6.1 중단 후 재개
 
 Ctrl-C(코드 130)나 오류(코드 1) 뒤에는 원인을 해결하고 아래 명령으로 이어 갑니다. 입력 지문이 같은 단계는 건너뜁니다.
+
+`silence-split`은 별도입니다. 검수본 누락으로 코드 2가 나면 `07_TRANSCRIPTS/transcript_reviewed.srt`를 확정한 뒤 `vea silence-split <PROJECT> --overwrite`로 다시 실행합니다. `vea resume`은 이 분할 단계를 재개하지 않습니다.
 
 ```bash
 vea resume <PROJECT>
