@@ -424,7 +424,8 @@ def _record_pending_voice_selection(root: Path, source: Path, media: MediaInfo, 
             "schema_version": 1,
             "reason": "vfr_source_waiting_for_cfr_proxy",
             "source_path": str(source),
-            "source_fingerprint": file_fingerprint(source),
+            # Full content hash: size and mtime alone can match a different file.
+            "source_fingerprint": file_fingerprint(source, full_hash=True),
             "audio_stream_count": len(media.audio_streams),
             "selected_global_stream_indexes": selected,
             "selected_audio_ordinals": [by_index[index].audio_ordinal for index in selected],
@@ -443,6 +444,31 @@ def _same_stat_fingerprint(left: Any, right: Any) -> bool:
     )
 
 
+def _pending_selection_mismatch(pending: dict[str, Any], cfr_conversion: dict[str, Any]) -> str | None:
+    """Explain why a recorded voice choice does not belong to this proxy's original.
+
+    The choice carries over only when the proxy was converted from the very
+    file the voice was chosen on: same path, unchanged size and mtime since
+    both records, and the same full SHA-256 content hash.
+    """
+    recorded_path = pending.get("source_path")
+    converted_path = cfr_conversion.get("source_path")
+    if not recorded_path or not converted_path or not same_path(recorded_path, converted_path):
+        return "CFR proxy의 원본 경로가 보이스를 고른 원본 경로와 다릅니다"
+    recorded = pending.get("source_fingerprint")
+    if not isinstance(recorded, dict) or not recorded.get("sha256"):
+        return "보류된 보이스 선택에 원본 콘텐츠 해시가 없습니다"
+    original = Path(converted_path)
+    if not original.is_file():
+        return "보이스를 고른 원본 파일을 찾을 수 없어 내용을 확인하지 못했습니다"
+    current = file_fingerprint(original, full_hash=True)
+    if not _same_stat_fingerprint(current, cfr_conversion.get("source_fingerprint")):
+        return "CFR proxy를 만든 뒤 원본이 바뀌었습니다"
+    if not _same_stat_fingerprint(current, recorded) or current.get("sha256") != recorded.get("sha256"):
+        return "CFR proxy의 원본 내용이 보이스를 고른 원본과 다릅니다"
+    return None
+
+
 def _carry_pending_voice_selection(root: Path, media: MediaInfo, cfr_conversion: dict[str, Any]) -> str | None:
     """Map a voice choice recorded on the VFR original onto the CFR proxy."""
     path = root / PENDING_VOICE_SELECTION
@@ -452,8 +478,9 @@ def _carry_pending_voice_selection(root: Path, media: MediaInfo, cfr_conversion:
     if not isinstance(pending, dict) or pending.get("schema_version") != 1:
         print("보류된 보이스 선택 기록 형식이 맞지 않아 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
         return None
-    if not _same_stat_fingerprint(pending.get("source_fingerprint"), cfr_conversion.get("source_fingerprint")):
-        print("CFR proxy의 원본이 보이스를 고른 원본과 달라 이전 선택을 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
+    mismatch = _pending_selection_mismatch(pending, cfr_conversion)
+    if mismatch:
+        print(f"{mismatch}. 이전 보이스 선택을 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
         return None
     if pending.get("audio_stream_count") != len(media.audio_streams):
         print("CFR proxy의 오디오 스트림 수가 원본과 달라 이전 보이스 선택을 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from fractions import Fraction
 
 import pytest
 
-from vea.cfr import choose_default_cfr_rate
+from vea.cfr import choose_default_cfr_rate, create_cfr_proxy
 from vea.cli import PENDING_VOICE_SELECTION, main
 from vea.media import probe_media
 
@@ -117,7 +118,7 @@ def test_pending_voice_choice_is_not_applied_to_a_different_original(vfr_media, 
     proxy = project / "01_SOURCE" / f"{vfr_media.stem}_cfr_source-fps.mp4"
     capsys.readouterr()
     assert _prepare(proxy, project) == 2  # Voice must be chosen again.
-    assert "이전 선택을 이어서 쓰지 않았습니다" in capsys.readouterr().out
+    assert "이전 보이스 선택을 이어서 쓰지 않았습니다" in capsys.readouterr().out
     assert not (project / "05_AUDIO" / "voice_tracks.json").exists()
 
 
@@ -144,3 +145,66 @@ def test_cfr_proxy_reuses_the_sequence_fps_from_the_project_request(vfr_media, t
     assert edit_map["fps"] == {"numerator": 25, "denominator": 1}
     voice = json.loads((project / "05_AUDIO" / "voice_tracks.json").read_text(encoding="utf-8"))
     assert voice["selected_global_stream_indexes"] == [1]
+
+
+def _same_size_and_mtime_variant(original, target):
+    """Copy ``original`` to ``target`` with one byte changed, keeping size and mtime."""
+    data = bytearray(original.read_bytes())
+    data[-64] ^= 0xFF
+    target.write_bytes(bytes(data))
+    stat = original.stat()
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert target.stat().st_size == stat.st_size
+    assert target.stat().st_mtime_ns == stat.st_mtime_ns
+
+
+def test_pending_voice_choice_needs_the_same_original_path(vfr_media, tmp_path, capsys):
+    # A pending record whose size and mtime match a different original at
+    # another path (here copied into a second project) must not carry over.
+    first = tmp_path / "first project"
+    assert _prepare(vfr_media, first, "--audio-streams", "2") == 2
+    other = tmp_path / "other original.mp4"
+    _same_size_and_mtime_variant(vfr_media, other)
+    second = tmp_path / "second project"
+    (second / PENDING_VOICE_SELECTION).parent.mkdir(parents=True)
+    shutil.copy2(first / PENDING_VOICE_SELECTION, second / PENDING_VOICE_SELECTION)
+
+    assert main(["cfr-proxy", str(other), "--project-dir", str(second)]) == 0
+    proxy = second / "01_SOURCE" / f"{other.stem}_cfr_source-fps.mp4"
+    capsys.readouterr()
+    assert _prepare(proxy, second) == 2
+    output = capsys.readouterr().out
+    assert "원본 경로가 보이스를 고른 원본 경로와 다릅니다" in output
+    assert "이어서 사용합니다" not in output
+    assert not (second / "05_AUDIO" / "voice_tracks.json").exists()
+
+
+def test_pending_voice_choice_needs_the_same_original_content(vfr_media, tmp_path, capsys):
+    project = tmp_path / "same path other content"
+    assert _prepare(vfr_media, project, "--audio-streams", "2") == 2
+    # Replace the original in place with different bytes but identical size
+    # and mtime, then convert it: only the content hash can tell them apart.
+    original_bytes = vfr_media.read_bytes()
+    variant = tmp_path / "variant.bin"
+    _same_size_and_mtime_variant(vfr_media, variant)
+    stat = vfr_media.stat()
+    vfr_media.write_bytes(variant.read_bytes())
+    os.utime(vfr_media, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert vfr_media.read_bytes() != original_bytes
+
+    assert main(["cfr-proxy", str(vfr_media), "--project-dir", str(project)]) == 0
+    proxy = project / "01_SOURCE" / f"{vfr_media.stem}_cfr_source-fps.mp4"
+    capsys.readouterr()
+    assert _prepare(proxy, project) == 2
+    assert "원본 내용이 보이스를 고른 원본과 다릅니다" in capsys.readouterr().out
+    assert not (project / "05_AUDIO" / "voice_tracks.json").exists()
+
+
+def test_pending_record_keeps_a_full_content_hash(vfr_media, tmp_path):
+    import hashlib
+
+    project = tmp_path / "hash recorded"
+    assert _prepare(vfr_media, project, "--audio-streams", "1") == 2
+    pending = json.loads((project / PENDING_VOICE_SELECTION).read_text(encoding="utf-8"))
+    assert pending["source_fingerprint"]["sha256"] == hashlib.sha256(vfr_media.read_bytes()).hexdigest()
+    assert pending["source_path"] == str(vfr_media.resolve())
