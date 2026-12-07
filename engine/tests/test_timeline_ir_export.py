@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -75,7 +76,94 @@ def test_export_refuses_to_overwrite_without_flag(tmp_path):
     target.write_text("keep", encoding="utf-8")
     assert main(["export-timeline-ir", str(root)]) == 1
     assert target.read_text(encoding="utf-8") == "keep"
+    # --overwrite replaces only an earlier TimelineIR export, never other files.
+    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
+    assert target.read_text(encoding="utf-8") == "keep"
+    target.unlink()
+    assert main(["export-timeline-ir", str(root)]) == 0
+    assert main(["export-timeline-ir", str(root)]) == 1
     assert main(["export-timeline-ir", str(root), "--overwrite"]) == 0
+    vea_contracts.validate_contract("TimelineIR", json.loads(target.read_text(encoding="utf-8")))
+
+
+def _resume_files(root: Path) -> dict[str, Path]:
+    """Add the originals and resume state a prepared CFR project keeps."""
+    instructions = root / "02_INSTRUCTIONS"
+    instructions.mkdir()
+    (instructions / "request.json").write_text(json.dumps({"instructions": "00:00:00~00:00:01 유지"}), encoding="utf-8")
+    source_dir = root / "01_SOURCE"
+    source_dir.mkdir()
+    proxy = source_dir / "synthetic_cfr_30-1.mp4"
+    proxy.write_bytes(b"synthetic proxy bytes")
+    original = root.parent / "synthetic original.json"
+    original.write_text("{}", encoding="utf-8")
+    sidecar = source_dir / "synthetic_cfr_30-1.mp4.vea-cfr-map.json"
+    sidecar.write_text(json.dumps({"schema_version": 1, "source_path": str(original)}), encoding="utf-8")
+    (root / "03_ANALYSIS" / "cfr_time_map.json").write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
+    metadata = json.loads((root / "project.json").read_text(encoding="utf-8"))
+    metadata["source_file"] = str(proxy)
+    (root / "project.json").write_text(json.dumps(metadata), encoding="utf-8")
+    return {
+        "request": instructions / "request.json",
+        "project": root / "project.json",
+        "media_info": root / "03_ANALYSIS" / "media_info.json",
+        "cfr_time_map": root / "03_ANALYSIS" / "cfr_time_map.json",
+        "edit_map": root / "04_ROUGHCUT" / "edit_map.json",
+        "sidecar": sidecar,
+        "original": original,
+    }
+
+
+@pytest.mark.parametrize("protected", ["request", "project", "media_info", "cfr_time_map", "edit_map", "sidecar", "original"])
+@pytest.mark.parametrize("alias", ["direct", "dotdot", "symlink_dir", "symlink_file", "hardlink", "case"])
+def test_export_never_replaces_originals_or_resume_files(tmp_path, protected, alias):
+    from test_output_guard import symlink_or_skip
+
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    files = _resume_files(root)
+    target_file = files[protected]
+    snapshot = {name: path.read_bytes() for name, path in files.items()}
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if alias == "direct":
+        target = target_file
+    elif alias == "dotdot":
+        roughcut = root / "04_ROUGHCUT"
+        target = roughcut / os.path.relpath(target_file, roughcut)  # e.g. 04_ROUGHCUT/../02_INSTRUCTIONS/request.json
+    elif alias == "symlink_dir":
+        link = outside / "linked dir"
+        symlink_or_skip(link, target_file.parent)
+        target = link / target_file.name
+    elif alias == "symlink_file":
+        target = outside / "linked.json"
+        symlink_or_skip(target, target_file)
+    elif alias == "hardlink":
+        target = outside / "hardlinked.json"
+        os.link(target_file, target)
+    else:
+        target = target_file.with_name(target_file.name.upper())
+    assert main(["export-timeline-ir", str(root), "--output", str(target), "--overwrite"]) == 1
+    assert {name: path.read_bytes() for name, path in files.items()} == snapshot
+
+
+@pytest.mark.parametrize(
+    "relative",
+    ["03_ANALYSIS/voice_selection.json", "02_INSTRUCTIONS/new.json", "timeline_ir.json", "04_ROUGHCUT/snapshots/x.json"],
+)
+def test_export_writes_no_new_file_outside_roughcut_in_the_project(tmp_path, relative):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    (root / "04_ROUGHCUT" / "snapshots").mkdir()
+    (root / "02_INSTRUCTIONS").mkdir()
+    target = root / relative
+    assert main(["export-timeline-ir", str(root), "--output", str(target)]) == 1
+    assert not target.exists()
+
+
+def test_export_may_write_a_new_json_outside_the_project(tmp_path):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = tmp_path / "exports" / "timeline.json"
+    target.parent.mkdir()
+    assert main(["export-timeline-ir", str(root), "--output", str(target)]) == 0
     vea_contracts.validate_contract("TimelineIR", json.loads(target.read_text(encoding="utf-8")))
 
 

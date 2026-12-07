@@ -10,17 +10,19 @@ It only reads project files and writes one new JSON file; media is untouched.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
+from .cfr import cfr_sidecar_path
 from .checkpoint import atomic_write_json
+from .output_guard import aliases, guard_outputs
 
 
 def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 SOURCE_ASSET_ID = "source-main"
+GENERATED_BY = "vea export-timeline-ir"
 VIDEO_TRACK_ID = "video-1"
 FINGERPRINT_FIELDS = ("size_bytes", "mtime_ns", "hash_mode", "sha256")
 
@@ -121,7 +123,7 @@ def build_timeline_ir(root: str | Path) -> dict[str, Any]:
             )
 
     timeline_metadata: dict[str, Any] = {
-        "generated_by": "vea export-timeline-ir",
+        "generated_by": GENERATED_BY,
         "edit_map": "04_ROUGHCUT/edit_map.json",
         "duration_frames": edit_map.get("duration_frames"),
         "source_fingerprint": _portable_fingerprint(edit_map.get("source_fingerprint")),
@@ -144,22 +146,90 @@ def build_timeline_ir(root: str | Path) -> dict[str, Any]:
     }
 
 
-def export_timeline_ir(root: str | Path, output: str | Path | None = None, overwrite: bool = False) -> Path:
-    project = Path(root).expanduser().resolve()
-    target = Path(output).expanduser().resolve() if output else project / "04_ROUGHCUT" / "timeline_ir.json"
+# Files in 04_ROUGHCUT that resume and the Premiere hand-off read back.
+RESERVED_ROUGHCUT_NAMES = frozenset({"edit_map.json", "cuts.csv", "roughcut.xml"})
+
+
+def _is_within(path: Path, directory: Path) -> bool:
+    """True when ``path`` or any existing parent is ``directory`` under any alias."""
+    if not directory.exists():
+        return False
+    for candidate in (path, *path.parents):
+        if aliases(candidate, directory):
+            return True
+    return False
+
+
+def _is_previous_export(path: Path) -> bool:
+    try:
+        document = read_json(path)
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(document, dict)
+        and isinstance(document.get("metadata"), dict)
+        and document["metadata"].get("generated_by") == GENERATED_BY
+    )
+
+
+def _protected_paths(project: Path) -> list[Path]:
+    """Originals and the files ``resume`` needs; the export must never replace them."""
+    protected = [
+        project / "project.json",
+        project / "02_INSTRUCTIONS" / "request.json",
+        project / "03_ANALYSIS" / "media_info.json",
+        project / "03_ANALYSIS" / "cfr_time_map.json",
+        *(project / "04_ROUGHCUT" / name for name in sorted(RESERVED_ROUGHCUT_NAMES)),
+    ]
+    metadata_path = project / "project.json"
+    metadata = read_json(metadata_path) if metadata_path.is_file() else {}
+    value = metadata.get("source_file") if isinstance(metadata, dict) else None
+    if isinstance(value, str) and value:
+        source = Path(value).expanduser()
+        sidecar = cfr_sidecar_path(source)
+        protected.extend([source, sidecar])
+        # A CFR proxy project also keeps the VFR original behind the proxy.
+        try:
+            original = read_json(sidecar).get("source_path") if sidecar.is_file() else None
+        except (OSError, ValueError, AttributeError):
+            original = None
+        if isinstance(original, str) and original:
+            protected.append(Path(original).expanduser())
+    return protected
+
+
+def _guard_timeline_output(project: Path, target: Path, overwrite: bool) -> None:
     if target.suffix.casefold() != ".json":
         raise TimelineExportError("TimelineIR 출력 확장자는 .json이어야 합니다.")
-    if target.exists() and not overwrite:
-        raise FileExistsError(f"기존 파일을 덮어쓰지 않았습니다: {target}. 교체하려면 --overwrite를 지정하세요.")
-    if target.exists() and not target.is_file():
-        raise TimelineExportError(f"출력 경로가 파일이 아닙니다: {target}")
-    inputs = [
-        project / "04_ROUGHCUT" / "edit_map.json",
-        project / "project.json",
-        project / "03_ANALYSIS" / "media_info.json",
-    ]
-    if target.exists() and any(path.exists() and os.path.samefile(path, target) for path in inputs):
-        raise TimelineExportError(f"입력 파일을 출력으로 덮어쓸 수 없습니다: {target}")
+    if _is_within(target, project):
+        # Inside the project only a new file directly in 04_ROUGHCUT is allowed:
+        # every other folder holds originals or state that resume reads back.
+        roughcut = project / "04_ROUGHCUT"
+        if not (
+            target.parent.exists()
+            and aliases(target.parent, roughcut)
+            and target.name.casefold() not in RESERVED_ROUGHCUT_NAMES
+        ):
+            raise TimelineExportError(
+                f"프로젝트 원본·재개 파일 자리에는 TimelineIR를 쓰지 않습니다: {target}. "
+                "프로젝트 안에서는 04_ROUGHCUT/timeline_ir.json 같은 새 JSON만 출력할 수 있습니다."
+            )
+    try:
+        guard_outputs([target], _protected_paths(project), overwrite=overwrite)
+    except FileExistsError as exc:
+        raise FileExistsError(f"기존 파일을 덮어쓰지 않았습니다: {target}. 교체하려면 --overwrite를 지정하세요.") from exc
+    except ValueError as exc:
+        raise TimelineExportError(f"입력·원본 파일을 출력으로 덮어쓸 수 없습니다: {exc}") from exc
+    if target.exists() and not _is_previous_export(target):
+        # --overwrite replaces only an earlier TimelineIR export. This also
+        # catches hard links to project files that no path comparison can see.
+        raise TimelineExportError(f"이전 TimelineIR 내보내기가 아닌 파일은 --overwrite로도 교체하지 않습니다: {target}")
+
+
+def export_timeline_ir(root: str | Path, output: str | Path | None = None, overwrite: bool = False) -> Path:
+    project = Path(root).expanduser().resolve()
+    target = Path(output).expanduser().absolute() if output else project / "04_ROUGHCUT" / "timeline_ir.json"
+    _guard_timeline_output(project, target, overwrite)
     document = build_timeline_ir(project)
     atomic_write_json(target, document)
     return target
