@@ -4,6 +4,19 @@
 
 ## Unreleased — 2026-11-24
 
+- 공유 JS 삽입 흐름의 승인을 boolean에서 `ApprovalRecord`로 바꿨습니다. 승인은 `plan_id`, 대상 프로젝트·시퀀스, 입력 지문, 작업 내용 fingerprint에 결속되고 삽입 직전에 다시 대조합니다. 하나라도 바뀌면 재승인을 요구하고, 정규화 결속 값의 SHA-256 digest가 맞지 않는 기록은 거부합니다. Python `vea_contracts`와 JS가 같은 digest를 계산합니다.
+- 승인 출처를 검증기 쪽 `ApprovalLedger`(발급한 `approval_id` 목록, 1회 사용)로 확인하고, 지문 계산 중 대상 전환과 영상 삽입 뒤 오디오 변경을 감지해 쓰기를 멈춥니다. 삽입 함수에는 검증한 대상을 넘기고 `approved_at`은 RFC 3339 date-time으로 검증합니다.
+- 오디오 옵션을 진입 시 정규화·동결해 Preflight·작업 지문·쓰기에 같은 사본을 쓰고, 원본이 바뀌면 오디오 쓰기를 멈춥니다. `approved_at` 범위를 0001-01-01~9999-12-31로 통일하고 스키마·JS·Python이 공용 벡터(`contracts/examples/approved-at-date-time-vectors.json`)를 함께 검사합니다.
+- `runInsertionFlow`가 진입 시 모든 호출 입력을 deep freeze한 실행 계획으로 만들고 Preflight·승인 결속·작업 지문·쓰기가 그 계획만 읽게 했습니다. 삽입 필드와 겹치는 `preflightConfig` 키는 `PREFLIGHT_CONFIG_CONFLICT`로 거부합니다.
+
+- 자막 수 불일치로 재분석이 보류되면 `--overwrite` 안내 전에 기존 계획과 manifest의 분석 상태를 보류로 갱신하며, UXP는 저장 대화상자가 닫힌 뒤 Save As 직전에 계획을 다시 확인합니다. 큰 JSON 정수 검증의 OverflowError도 수정했습니다.
+
+- Smart Silence 검수 누락 시 기존 계획·manifest·checkpoint를 보류하고 UXP 적용 직전에 계획을 재확인합니다. 검수 후 `silence-split --overwrite` 재실행이 필요합니다.
+- Premiere 증빙 소비 경로의 검증을 통일하고 정수값 JSON 숫자·해시 길이 검증을 스키마와 일치시켰습니다. 기존 숫자 문자열과 숫자형 길이의 이행 절차는 `docs/PREMIERE_EVIDENCE_MIGRATION.md`를 따릅니다.
+
+- `prepare`의 VFR 안내 문구를 실제 `cfr-proxy`/`prepare` 옵션과 proxy 파일명에 맞추고, 문구 속 명령을 실제 파서로 검사하는 테스트를 추가했습니다.
+- `silence-split`은 사람 검수본(`07_TRANSCRIPTS/transcript_reviewed.srt`)이 없으면 검수 전 자막으로 진행하지 않고 needs_review와 종료 코드 2로 멈춥니다. 검수 전 자막은 `--input-srt`로 직접 지정할 때만 씁니다.
+- `premiere_subtitle_verification.json` 스키마(`contracts/schemas/premiere-subtitle-verification-v1.schema.json`)와 예시, 표준 라이브러리 검증 함수를 추가하고 패키지 검사가 이 검증을 쓰게 했습니다.
 - 기존 VEA Python 엔진, `vea` CLI, Workspace Resolver, config와 회귀 테스트를 clean-history 브랜치에 이전했습니다.
 - Smart Silence 검토용 Premiere UXP 패널과 Node.js 순수 로직 테스트를 이전했습니다.
 - automation_VESupport의 Timeline Plan, Recipe, 이미지·자막·무음 planner, 안전 편집 primitive와 legacy fixture를 범용화해 이전했습니다.
