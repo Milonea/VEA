@@ -88,8 +88,31 @@ def _inside(root: Path, relative: str) -> Path | None:
     return candidate
 
 
+def _json_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, dict):
+        return "object"
+    return type(value).__name__
+
+
 def normalize_host_capabilities(report: Iterable[Any]) -> dict[str, dict[str, Any]]:
-    """Index a host report made of ``CapabilityDeclaration`` documents."""
+    """Index a host report made of ``CapabilityDeclaration`` documents.
+
+    The report must be a JSON array (list or tuple). A mapping, string or
+    ``None`` is rejected rather than iterated, so ``{}`` cannot pass as an
+    empty report and ``null`` cannot end in a traceback.
+    """
+    if not isinstance(report, (list, tuple)):
+        raise ExtensionRegistryError(
+            f"host capability report must be a JSON array of CapabilityDeclaration objects, got {_json_type(report)}"
+        )
     capabilities: dict[str, dict[str, Any]] = {}
     for index, item in enumerate(report):
         try:
@@ -257,8 +280,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         host_report = json.loads(Path(args.host).read_text(encoding="utf-8"))
+        if not isinstance(host_report, list):
+            raise ExtensionRegistryError(
+                f"--host {args.host} must contain a JSON array of CapabilityDeclaration objects, "
+                f"got {_json_type(host_report)}"
+            )
         registry = build_registry(args.root, host_report, args.framework_version)
-    except (OSError, json.JSONDecodeError, ExtensionRegistryError) as error:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ExtensionRegistryError) as error:
         print(f"extension registry: FAIL ({error})")
         return 1
     print(json.dumps(registry, ensure_ascii=False, indent=2))

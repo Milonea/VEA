@@ -33,7 +33,7 @@ python packages/python/vea_extensions.py <EXTENSIONS_ROOT> --host <HOST_CAPABILI
 | 4 | `schemas`·`asset_roots`가 symlink를 따라가도 Extension 디렉터리 안에 있고, schema는 유효한 JSON Schema, asset root는 디렉터리 | `PATH_ESCAPES_EXTENSION`, `SCHEMA_MISSING`, `SCHEMA_INVALID`, `ASSET_ROOT_MISSING` |
 | 5 | `required: true` capability를 호스트가 `available`로 보고하고 버전이 호환(주 버전 같음, 호스트 버전 ≥ 요청) | `CAPABILITY_UNAVAILABLE`, `CAPABILITY_VERSION_MISMATCH`, `CAPABILITY_VERSION_INVALID` |
 
-선택 capability(`required: false`)가 없으면 경고만 남기고 등록합니다. 루트 아래의 symlink 디렉터리는 `EXTENSION_IS_SYMLINK`로 차단합니다. 호스트 보고서는 `CapabilityDeclaration` 문서의 JSON 배열이며 같은 ID가 두 번 나오면 입력 오류입니다. 종료 코드는 전부 등록 0, 차단 있음 2, 입력 오류 1입니다.
+선택 capability(`required: false`)가 없으면 경고만 남기고 등록합니다. 루트 아래의 symlink 디렉터리는 `EXTENSION_IS_SYMLINK`로 차단합니다. 호스트 보고서는 `CapabilityDeclaration` 문서의 JSON 배열이며, 배열이 아닌 값(`{}`, `null`, 문자열 등)이나 같은 ID가 두 번 나오면 입력 오류입니다(`extension registry: FAIL (... must contain a JSON array ...)`). 종료 코드는 전부 등록 0, 차단 있음 2, 입력 오류 1입니다.
 
 ## 현재 한계
 

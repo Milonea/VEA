@@ -18,6 +18,23 @@ from vea_extensions import (  # noqa: E402
     normalize_host_capabilities,
 )
 
+WINDOWS_PRIVILEGE_NOT_HELD = 1314
+
+
+def symlink_or_skip(case: unittest.TestCase, link: Path, target: Path) -> None:
+    """Create a directory symlink, skipping only when Windows lacks the privilege.
+
+    Only WinError 1314 (no Developer Mode or elevated shell) is a host setup
+    limit; every other OSError is a real failure and is raised.
+    """
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == WINDOWS_PRIVILEGE_NOT_HELD:
+            case.skipTest(f"Windows symlink 생성 권한 없음(WinError 1314): {error}")
+        raise
+
+
 REPOSITORY_ROOT = PACKAGE_ROOT.parents[1]
 FIXTURE_MANIFEST = json.loads(
     (REPOSITORY_ROOT / "contracts" / "examples" / "contracts-v1.json").read_text(encoding="utf-8")
@@ -101,10 +118,7 @@ class ExtensionRegistryTests(unittest.TestCase):
         outside = Path(self._temp.name) / "outside"
         outside.mkdir()
         (folder / "assets").rmdir()
-        try:
-            os.symlink(outside, folder / "assets", target_is_directory=True)
-        except OSError as error:  # Windows without Developer Mode (WinError 1314)
-            self.skipTest(f"symlink 생성 권한 없음: {error}")
+        symlink_or_skip(self, folder / "assets", outside)
         registration = inspect_extension(folder, self.host)
         self.assertIn("PATH_ESCAPES_EXTENSION", codes(registration))
         self.assertEqual(registration.status, "blocked")
@@ -128,10 +142,7 @@ class ExtensionRegistryTests(unittest.TestCase):
 
         other = Path(self._temp.name) / "elsewhere"
         other.mkdir()
-        try:
-            os.symlink(other, self.root / "linked", target_is_directory=True)
-        except OSError as error:
-            self.skipTest(f"symlink 생성 권한 없음: {error}")
+        symlink_or_skip(self, self.root / "linked", other)
         registry = build_registry(self.root, HOST)
         linked = next(item for item in registry["blocked"] if item["directory"] == "linked")
         self.assertEqual(linked["diagnostics"][0]["code"], "EXTENSION_IS_SYMLINK")
@@ -141,6 +152,9 @@ class ExtensionRegistryTests(unittest.TestCase):
             normalize_host_capabilities([{"capability_id": "timeline.insert_media"}])
         with self.assertRaises(ExtensionRegistryError):
             normalize_host_capabilities([HOST[0], HOST[0]])
+        for not_a_list in ({}, None, "timeline.insert_media", 7, {"capability_id": "timeline.insert_media"}):
+            with self.subTest(report=not_a_list), self.assertRaisesRegex(ExtensionRegistryError, "JSON array"):
+                normalize_host_capabilities(not_a_list)
 
     def test_registry_output_is_json_serialisable(self) -> None:
         self.make()
@@ -163,6 +177,42 @@ class ExtensionRegistryTests(unittest.TestCase):
             host.write_text(json.dumps([]), encoding="utf-8")
             self.assertEqual(main([str(self.root), "--host", str(host)]), 2)
             self.assertEqual(main([str(self.root / "missing"), "--host", str(host)]), 1)
+
+    def test_command_line_rejects_a_host_report_that_is_not_an_array(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+
+        from vea_extensions import main
+
+        self.make()
+        host = Path(self._temp.name) / "host.json"
+        for payload, kind in (("{}", "object"), ("null", "null"), ('"x"', "string")):
+            with self.subTest(payload=payload):
+                host.write_text(payload, encoding="utf-8")
+                out, err = StringIO(), StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(main([str(self.root), "--host", str(host)]), 1)
+                self.assertIn("FAIL", out.getvalue())
+                self.assertIn(f"JSON array of CapabilityDeclaration objects, got {kind}", out.getvalue())
+                self.assertNotIn("Traceback", out.getvalue() + err.getvalue())
+                self.assertNotIn('"registered"', out.getvalue())
+
+    def test_symlink_helper_skips_only_windows_privilege_errors(self) -> None:
+        from unittest import mock
+
+        target = Path(self._temp.name) / "target"
+        target.mkdir()
+        denied = OSError("A required privilege is not held by the client")
+        denied.winerror = WINDOWS_PRIVILEGE_NOT_HELD
+        with mock.patch("os.symlink", side_effect=denied), self.assertRaises(unittest.SkipTest):
+            symlink_or_skip(self, Path(self._temp.name) / "a", target)
+        other = OSError("disk error")
+        other.winerror = 5
+        with mock.patch("os.symlink", side_effect=other), self.assertRaises(OSError) as raised:
+            symlink_or_skip(self, Path(self._temp.name) / "b", target)
+        self.assertNotIsInstance(raised.exception, unittest.SkipTest)
+        with mock.patch("os.symlink", side_effect=PermissionError("denied")), self.assertRaises(PermissionError):
+            symlink_or_skip(self, Path(self._temp.name) / "c", target)
 
 
 if __name__ == "__main__":
