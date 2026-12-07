@@ -17,6 +17,60 @@ def cfr_sidecar_path(proxy_path: str | Path) -> Path:
     return proxy.with_suffix(proxy.suffix + ".vea-cfr-map.json")
 
 
+# Editing-friendly CFR rates a Premiere sequence preset can use directly.
+STANDARD_FRAME_RATES: tuple[Fraction, ...] = (
+    Fraction(24000, 1001),
+    Fraction(24),
+    Fraction(25),
+    Fraction(30000, 1001),
+    Fraction(30),
+    Fraction(48),
+    Fraction(50),
+    Fraction(60000, 1001),
+    Fraction(60),
+)
+# A VFR average within 1% of a standard rate is treated as that rate.
+STANDARD_RATE_TOLERANCE = Fraction(1, 100)
+
+
+def _optional_rate(value: Any) -> Fraction | None:
+    if value in (None, "", "0/0"):
+        return None
+    try:
+        return FrameRate.parse(value).value
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def choose_default_cfr_rate(video: dict[str, Any]) -> tuple[FrameRate, dict[str, Any]]:
+    """Pick a standard CFR rate for a proxy when the user did not pass --fps.
+
+    A VFR source's FFprobe average (for example 1590/89) is not a usable
+    sequence rate. Prefer, in order: a standard rate within 1% of the average,
+    the container's nominal ``r_frame_rate`` when it is standard, then the
+    smallest standard rate at or above the average so no frame is dropped.
+    """
+    average = _optional_rate(video.get("avg_frame_rate"))
+    nominal = _optional_rate(video.get("r_frame_rate"))
+    if average is None and nominal is None:
+        raise ValueError("원본 FPS를 확인할 수 없습니다. cfr-proxy에 --fps를 지정하세요.")
+    evidence = {
+        "source_avg_frame_rate": str(average) if average is not None else None,
+        "source_r_frame_rate": str(nominal) if nominal is not None else None,
+    }
+    if average is not None:
+        closest = min(STANDARD_FRAME_RATES, key=lambda rate: abs(rate - average))
+        if abs(closest - average) <= closest * STANDARD_RATE_TOLERANCE:
+            return FrameRate(closest), {**evidence, "mode": "auto", "rule": "average_near_standard"}
+    if nominal is not None and nominal in STANDARD_FRAME_RATES:
+        return FrameRate(nominal), {**evidence, "mode": "auto", "rule": "standard_r_frame_rate"}
+    reference = average if average is not None else nominal
+    assert reference is not None
+    at_or_above = [rate for rate in STANDARD_FRAME_RATES if rate >= reference]
+    chosen = at_or_above[0] if at_or_above else STANDARD_FRAME_RATES[-1]
+    return FrameRate(chosen), {**evidence, "mode": "auto", "rule": "next_standard_at_or_above_average"}
+
+
 def _estimate_proxy_bytes(duration_seconds: float, audio_stream_count: int) -> int:
     # The video encoder is rate-capped at 6 Mb/s; reserve 10% for container
     # overhead and audio tracks (each AAC track is capped near 192 kb/s).
@@ -30,15 +84,18 @@ def create_cfr_proxy(
     output_path: str | Path | None = None,
     fps: str | int | float | Fraction | None = None,
     ffmpeg: str = "ffmpeg",
+    fps_rule: str = "user_fps",
 ) -> dict[str, Any]:
     """Create an editable CFR proxy with all audio streams and a time map."""
     source = Path(source_path).expanduser().resolve()
     source_media = probe_media(source)
     if not source_media.video:
         raise ValueError("CFR 변환에는 영상 스트림이 필요합니다.")
-    chosen_rate = FrameRate.parse(fps) if fps is not None else FrameRate.parse(
-        source_media.video.get("avg_frame_rate") or source_media.video.get("r_frame_rate")
-    )
+    if fps is not None:
+        chosen_rate = FrameRate.parse(fps)
+        fps_selection: dict[str, Any] = {"mode": "explicit", "rule": fps_rule}
+    else:
+        chosen_rate, fps_selection = choose_default_cfr_rate(source_media.video)
     if output_path is None:
         rate_label = f"{chosen_rate.value.numerator}-{chosen_rate.value.denominator}"
         output = source.with_name(f"{source.stem}_cfr_{rate_label}.mp4")
@@ -58,6 +115,10 @@ def create_cfr_proxy(
         raise RuntimeError("CFR proxy를 만들 디스크 공간이 부족합니다. 다른 볼륨을 선택하거나 공간을 확보하세요.")
 
     binary = require_binary(ffmpeg)
+    # Hash the original before and after conversion so the sidecar names the
+    # exact content the proxy was made from; size and mtime alone can match
+    # different bytes.
+    source_fingerprint = file_fingerprint(source, full_hash=True)
     temporary = output.with_name(f".{output.stem}.part{output.suffix}")
     filter_rate = f"{chosen_rate.value.numerator}/{chosen_rate.value.denominator}"
     command = [
@@ -115,6 +176,9 @@ def create_cfr_proxy(
             )
         if len(proxy_media.audio_streams) != len(source_media.audio_streams):
             raise MediaToolError("CFR proxy의 오디오 스트림 수가 원본과 다릅니다.")
+        after = file_fingerprint(source, full_hash=True)
+        if any(after.get(key) != source_fingerprint.get(key) for key in ("size_bytes", "mtime_ns", "sha256")):
+            raise MediaToolError("CFR 변환 중 원본이 바뀌었습니다. 원본을 그대로 둔 채 다시 변환하세요.")
         os.replace(temporary, output)
     except BaseException:
         temporary.unlink(missing_ok=True)
@@ -125,7 +189,7 @@ def create_cfr_proxy(
         "schema_version": 1,
         "conversion": "ffmpeg-setpts-fps-cfr",
         "source_path": str(source),
-        "source_fingerprint": file_fingerprint(source),
+        "source_fingerprint": source_fingerprint,
         "proxy_path": str(output),
         "proxy_fingerprint": file_fingerprint(output),
         "source_duration_seconds": source_media.duration,
@@ -133,6 +197,7 @@ def create_cfr_proxy(
         "source_start_time_seconds": source_media.video.get("start_time", 0.0),
         "proxy_start_time_seconds": proxy_media.video.get("start_time", 0.0),
         "fps": chosen_rate.to_json(),
+        "fps_selection": fps_selection,
         "source_time_to_proxy_frame": {
             "formula": "round_fraction(source_elapsed_seconds * fps)",
             "rounding": "nearest frame; ties away from zero",

@@ -256,9 +256,9 @@ def _cfr_proxy_file_name(source: Path, rate: FrameRate | None = None) -> str:
     return f"{source.stem}_cfr_{rate_label}.mp4"
 
 
-def _vfr_guidance_message(source: Path) -> str:
+def _vfr_guidance_message(source: Path, sequence_rate: FrameRate | None = None) -> str:
     """Explain the CFR recovery path using only options the real parser accepts."""
-    proxy_name = _cfr_proxy_file_name(source)
+    proxy_name = _cfr_proxy_file_name(source, sequence_rate)
     return (
         "원본은 VFR일 가능성이 있어 프레임 단위 XML 생성을 보류했습니다. "
         "먼저 `vea cfr-proxy SOURCE --project-dir PROJECT`를 실행하세요"
@@ -267,23 +267,38 @@ def _vfr_guidance_message(source: Path) -> str:
         "(--fps를 지정하면 source-fps 대신 분자-분모, 예: 30000-1001). "
         "그다음 `vea prepare --source PROXY --project-dir PROJECT --instructions-file INSTRUCTIONS_FILE`로 "
         "그 변환본을 PROXY 자리에 넣어 다시 실행하세요. 변환기는 source 시간→CFR 프레임 매핑을 함께 기록합니다."
+        + (
+            f" 이 프로젝트 요청에 시퀀스 FPS {sequence_rate.value}가 기록돼 있어 --fps 없이 실행하면 cfr-proxy가 그 FPS를 씁니다."
+            if sequence_rate
+            else ""
+        )
     )
 
 
 def _command_cfr_proxy(args: argparse.Namespace) -> int:
     source = Path(normalize_path(args.source))
     project_dir = Path(args.project_dir).expanduser().resolve()
-    rate = FrameRate.parse(args.fps) if args.fps else None
-    output = project_dir / "01_SOURCE" / _cfr_proxy_file_name(source, rate)
     metadata_path = project_dir / "project.json"
     metadata = _json_read(metadata_path) if metadata_path.is_file() else None
+    request_path = project_dir / "02_INSTRUCTIONS" / "request.json"
+    fps_rule = "user_fps"
+    if args.fps is None and metadata and request_path.is_file():
+        # `prepare --fps` (or project.sequence_fps) is stored in request.json;
+        # a proxy at any other rate would make the next prepare fail.
+        requested_fps = _json_read(request_path).get("fps")
+        if requested_fps:
+            args.fps = str(requested_fps)
+            fps_rule = "project_request_fps"
+            print(f"프로젝트 요청의 시퀀스 FPS {FrameRate.parse(args.fps).value}로 CFR proxy를 만듭니다.")
+    rate = FrameRate.parse(args.fps) if args.fps else None
+    output = project_dir / "01_SOURCE" / _cfr_proxy_file_name(source, rate)
     if metadata:
         recorded_source = metadata.get("source_file")
         if not recorded_source or not same_path(recorded_source, source):
             raise ValueError("기존 VEA 프로젝트의 원본과 CFR 변환 입력이 다릅니다.")
         if (project_dir / "04_ROUGHCUT" / "roughcut.xml").exists() or (project_dir / "04_ROUGHCUT" / "edit_map.json").exists():
             raise ValueError("러프컷 산출물이 이미 있어 기존 프로젝트 원본을 CFR proxy로 바꾸지 않았습니다.")
-    result = create_cfr_proxy(source, output_path=output, fps=args.fps)
+    result = create_cfr_proxy(source, output_path=output, fps=args.fps, fps_rule=fps_rule)
     if metadata:
         previous_fingerprint = metadata.get("source_fingerprint") or {}
         proxy_fingerprint = file_fingerprint(result["proxy"], full_hash=bool(previous_fingerprint.get("sha256")))
@@ -302,6 +317,14 @@ def _command_cfr_proxy(args: argparse.Namespace) -> int:
             request["conversion_map_file"] = "03_ANALYSIS/cfr_time_map.json"
             atomic_write_json(request_path, request)
     print(f"CFR proxy: {result['proxy']}")
+    selection = result["mapping"].get("fps_selection") or {}
+    chosen = result["mapping"]["fps"]
+    if selection.get("mode") == "auto":
+        print(
+            f"출력 FPS {chosen['numerator']}/{chosen['denominator']}을 자동 선택했습니다"
+            f"(규칙 {selection.get('rule')}, 원본 평균 {selection.get('source_avg_frame_rate')}, "
+            f"r_frame_rate {selection.get('source_r_frame_rate')}). 다른 시퀀스 FPS가 필요하면 --fps로 지정하세요."
+        )
     print(f"시간 매핑: {result['sidecar']}")
     print(f"매핑 식: {result['mapping']['source_time_to_proxy_frame']['formula']}")
     return 0
@@ -374,6 +397,113 @@ def _command_select_audio(args: argparse.Namespace) -> int:
     print(f"선택한 보이스 스트림: {selected}")
     print(f"기록 위치: {target}")
     return 0
+
+
+PENDING_VOICE_SELECTION = Path("03_ANALYSIS") / "pending_voice_selection.json"
+
+
+def _parse_stream_list(value: str) -> list[int]:
+    return [int(item.strip()) for item in value.split(",") if item.strip()]
+
+
+def _record_pending_voice_selection(root: Path, source: Path, media: MediaInfo, value: str) -> list[int]:
+    """Keep a `prepare --audio-streams` choice made on a VFR original.
+
+    The VFR original is blocked before any stem is written, and the CFR proxy
+    has different stream fingerprints, so the choice is recorded by audio
+    ordinal and re-mapped onto the proxy's streams by the next prepare.
+    """
+    selected = _parse_stream_list(value)
+    by_index = {stream.global_index: stream for stream in media.audio_streams}
+    missing = sorted(set(selected) - set(by_index))
+    if not selected or missing:
+        raise ValueError(f"선택한 인덱스가 오디오 스트림에 없습니다: {missing or selected}. 전체 오디오 인덱스: {sorted(by_index)}")
+    atomic_write_json(
+        root / PENDING_VOICE_SELECTION,
+        {
+            "schema_version": 1,
+            "reason": "vfr_source_waiting_for_cfr_proxy",
+            "source_path": str(source),
+            # Full content hash: size and mtime alone can match a different file.
+            "source_fingerprint": file_fingerprint(source, full_hash=True),
+            "audio_stream_count": len(media.audio_streams),
+            "selected_global_stream_indexes": selected,
+            "selected_audio_ordinals": [by_index[index].audio_ordinal for index in selected],
+            "selected_by_user": True,
+        },
+    )
+    return selected
+
+
+def _same_stat_fingerprint(left: Any, right: Any) -> bool:
+    keys = ("size_bytes", "mtime_ns")
+    return (
+        isinstance(left, dict)
+        and isinstance(right, dict)
+        and all(left.get(key) is not None and left.get(key) == right.get(key) for key in keys)
+    )
+
+
+def _pending_selection_mismatch(pending: dict[str, Any], cfr_conversion: dict[str, Any]) -> str | None:
+    """Explain why a recorded voice choice does not belong to this proxy's original.
+
+    The choice carries over only when the proxy was converted from the very
+    file the voice was chosen on: same path, unchanged size and mtime since
+    both records, and the same full SHA-256 content hash both when the voice
+    was chosen and when the proxy was converted.
+    """
+    recorded_path = pending.get("source_path")
+    converted_path = cfr_conversion.get("source_path")
+    if not recorded_path or not converted_path or not same_path(recorded_path, converted_path):
+        return "CFR proxy의 원본 경로가 보이스를 고른 원본 경로와 다릅니다"
+    recorded = pending.get("source_fingerprint")
+    if not isinstance(recorded, dict) or not recorded.get("sha256"):
+        return "보류된 보이스 선택에 원본 콘텐츠 해시가 없습니다"
+    converted = cfr_conversion.get("source_fingerprint")
+    if not isinstance(converted, dict) or not converted.get("sha256"):
+        # Older sidecars only kept size and mtime: the original could have been
+        # swapped during conversion and restored afterwards without notice.
+        return "CFR 변환 기록에 변환에 쓴 원본 콘텐츠 해시가 없습니다"
+    if converted.get("sha256") != recorded.get("sha256"):
+        return "CFR proxy를 만든 원본 내용이 보이스를 고른 원본과 다릅니다"
+    original = Path(converted_path)
+    if not original.is_file():
+        return "보이스를 고른 원본 파일을 찾을 수 없어 내용을 확인하지 못했습니다"
+    current = file_fingerprint(original, full_hash=True)
+    if not _same_stat_fingerprint(current, cfr_conversion.get("source_fingerprint")):
+        return "CFR proxy를 만든 뒤 원본이 바뀌었습니다"
+    if not _same_stat_fingerprint(current, recorded) or current.get("sha256") != recorded.get("sha256"):
+        return "CFR proxy의 원본 내용이 보이스를 고른 원본과 다릅니다"
+    return None
+
+
+def _carry_pending_voice_selection(root: Path, media: MediaInfo, cfr_conversion: dict[str, Any]) -> str | None:
+    """Map a voice choice recorded on the VFR original onto the CFR proxy."""
+    path = root / PENDING_VOICE_SELECTION
+    if not path.is_file():
+        return None
+    pending = _json_read(path)
+    if not isinstance(pending, dict) or pending.get("schema_version") != 1:
+        print("보류된 보이스 선택 기록 형식이 맞지 않아 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
+        return None
+    mismatch = _pending_selection_mismatch(pending, cfr_conversion)
+    if mismatch:
+        print(f"{mismatch}. 이전 보이스 선택을 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
+        return None
+    if pending.get("audio_stream_count") != len(media.audio_streams):
+        print("CFR proxy의 오디오 스트림 수가 원본과 달라 이전 보이스 선택을 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
+        return None
+    by_ordinal = {stream.audio_ordinal: stream.global_index for stream in media.audio_streams}
+    ordinals = [int(value) for value in pending.get("selected_audio_ordinals", [])]
+    if not ordinals or any(ordinal not in by_ordinal for ordinal in ordinals):
+        print("보류된 보이스 선택의 오디오 순번이 proxy에 없어 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
+        return None
+    mapped = [by_ordinal[ordinal] for ordinal in ordinals]
+    print(
+        f"VFR 원본에서 고른 보이스(원본 전체 스트림 {pending.get('selected_global_stream_indexes')}, "
+        f"오디오 순번 {ordinals})를 CFR proxy 전체 스트림 {mapped}로 이어서 사용합니다."
+    )
+    return ",".join(str(value) for value in mapped)
 
 
 def _selected_streams(root: Path, media: MediaInfo, override: str | None) -> list[int]:
@@ -620,8 +750,21 @@ def _command_prepare(args: argparse.Namespace) -> int:
         atomic_write_json(project_dir / "project.json", metadata)
         atomic_write_json(project_dir / "02_INSTRUCTIONS" / "request.json", request_record)
 
+    if (
+        cfr_conversion
+        and args.audio_streams is None
+        and not (project_dir / "03_ANALYSIS" / "voice_selection.json").is_file()
+    ):
+        args.audio_streams = _carry_pending_voice_selection(project_dir, media, cfr_conversion)
+
     if media.video and media.video.get("is_vfr_heuristic") and cfr_conversion is None:
-        message = _vfr_guidance_message(source)
+        message = _vfr_guidance_message(source, FrameRate.parse(args.fps) if args.fps else None)
+        if args.audio_streams:
+            kept = _record_pending_voice_selection(project_dir, source, media, args.audio_streams)
+            message += (
+                f" 지정한 보이스 스트림 {kept}은 {PENDING_VOICE_SELECTION.as_posix()}에 기록했으며, "
+                "CFR proxy로 다시 prepare할 때 --audio-streams 없이도 같은 오디오 순번으로 이어서 사용합니다."
+            )
         checkpoint.fail("vfr_conversion", ValueError(message), status="needs_review")
         write_validation_report(
             project_dir / "10_REPORTS" / "validation.md",

@@ -37,7 +37,7 @@
 | --- | --- | --- |
 | `01_SOURCE` | `--include-source`로 복사한 원본 사본, `cfr-proxy`가 만든 CFR proxy와 sidecar `.vea-cfr-map.json` | `prepare`, `handoff`, `cfr-proxy` |
 | `02_INSTRUCTIONS` | `client_request.txt`(의뢰문 원문), `request.json`(재개용 요청 기록) | `prepare` |
-| `03_ANALYSIS` | `media_info.json`, `tracks.json`, `instructions.json`, `voice_selection.json`, `cfr_time_map.json`(CFR proxy를 쓸 때 `prepare`/`resume`이 생성) | `prepare`, `select-audio` |
+| `03_ANALYSIS` | `media_info.json`, `tracks.json`, `instructions.json`, `voice_selection.json`, `cfr_time_map.json`(CFR proxy를 쓸 때 `prepare`/`resume`이 생성), `pending_voice_selection.json`(VFR 원본에 `--audio-streams`를 줬을 때 `prepare`가 생성) | `prepare`, `select-audio` |
 | `04_ROUGHCUT` | `edit_map.json`, `cuts.csv`, `roughcut.xml`, 타임스탬프가 붙은 XML 버전 사본 | `prepare`, `roughcut`, `relink` |
 | `05_AUDIO` | `previews/*.wav`(트랙 미리듣기), `voice_stream_*.wav`, `roughcut_voice.wav`, `voice_tracks.json` | `prepare`, `audio` |
 | `06_HANDOFF` | 폴더만 만들어지며 현재 엔진은 여기에 쓰지 않습니다. 전달 정보 위치는 [4.4](#44-자동-검증과-보고-자동)를 봅니다 | 없음 |
@@ -130,7 +130,7 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 
 1. 아래 **둘 중 하나만** 골라 실행합니다.
 
-   기본 FPS(FFprobe의 `avg_frame_rate`, 없으면 `r_frame_rate`)로 변환할 때:
+   기본 FPS로 변환할 때(아래 “기본 FPS 선택 규칙” 참고):
 
    ```bash
    vea cfr-proxy <SOURCE> --project-dir <PROJECT>
@@ -153,7 +153,9 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 - 프로젝트가 이미 있으면 `cfr-proxy`가 `project.json`과 `02_INSTRUCTIONS/request.json`의 원본을 proxy로 바꿉니다.
 - `resume`은 `02_INSTRUCTIONS/request.json`에 저장된 요청(원본 경로, 의뢰문 파일, 제목, `fps`, `include_source`, `hash_media`, 설정 파일)으로 `prepare`를 다시 실행합니다. 명령줄에서 의뢰문이나 FPS를 새로 받지 않습니다.
 - 단, `resume --config`는 저장된 설정 파일보다 우선하고, `--hash-media`는 저장된 값과 OR로 적용됩니다. `--sample-rate`, `--crossfade-ms`, `--profile`도 재개 명령에서 지정할 수 있습니다.
-- 그래서 처음 `prepare`에 `--fps`를 줬다면 `request.json`에 그 값이 남아 있습니다. `cfr-proxy`의 `--fps`도 같은 값으로 고르세요. proxy FPS와 시퀀스 FPS가 다르면 `resume`이 실패합니다.
+- 그래서 처음 `prepare`에 `--fps`를 줬다면(또는 설정의 `project.sequence_fps`) `request.json`에 그 값이 남아 있습니다. `cfr-proxy`를 `--fps` 없이 실행하면 그 값을 그대로 쓰고 “프로젝트 요청의 시퀀스 FPS …로 CFR proxy를 만듭니다”를 출력합니다. `--fps`를 직접 줄 때는 같은 값을 고르세요. proxy FPS와 시퀀스 FPS가 다르면 `resume`이 실패합니다.
+- **기본 FPS 선택 규칙**(`--fps`도 `request.json`의 FPS도 없을 때): VFR 원본의 FFprobe 평균 FPS는 1590/89(약 17.87)처럼 시퀀스에 쓸 수 없는 값이 나올 수 있어 그대로 쓰지 않습니다. 표준값(23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60) 중 ① 평균과 1% 이내인 값, ② 없으면 컨테이너 기준 `r_frame_rate`가 표준값일 때 그 값, ③ 둘 다 아니면 평균 이상인 가장 작은 표준값(최대 60)을 고릅니다. 고른 값과 규칙은 출력과 sidecar의 `fps_selection`에 남습니다. 원하는 값이 다르면 `--fps`로 지정합니다.
+- **보이스 선택 이어받기:** VFR 원본에 `prepare --audio-streams`를 줬다면 코드 2로 멈출 때 그 선택을 `03_ANALYSIS/pending_voice_selection.json`에 오디오 순번으로 기록합니다. proxy로 다시 `prepare`하거나 `resume`하면 같은 오디오 순번의 proxy 스트림으로 바꿔 자동 적용하고 “VFR 원본에서 고른 보이스(…)를 CFR proxy 전체 스트림 […]로 이어서 사용합니다”를 출력합니다. 이어받기 전에 proxy의 원본이 보이스를 고른 바로 그 파일인지 확인합니다. `cfr-proxy`는 변환 직전과 직후에 원본 전체 SHA-256을 계산해 둘이 다르면 proxy를 남기지 않고 실패하며, 변환에 쓴 해시를 sidecar의 `source_fingerprint.sha256`에 기록합니다. 이어받을 때는 이 변환 해시가 보이스를 고른 원본의 해시와 같아야 합니다. 변환 후 원본을 되돌려 놓아 현재 파일만 일치하는 경우도 이 대조로 거부합니다. 원본 경로, 크기·수정 시각, 전체 SHA-256 중 하나라도 다르거나, sidecar에 변환 해시가 없거나(이전 버전 기록), 원본을 찾을 수 없거나, 오디오 스트림 수가 다르면 적용하지 않고 다시 선택하라고 안내합니다. 이 확인 때문에 VFR 원본 전체를 보이스 기록 때 한 번, 변환 전후 두 번, 이어받을 때 한 번 읽습니다(큰 파일은 그만큼 시간이 걸립니다). `select-audio`로 만든 `voice_selection.json`이 있으면 그 선택이 우선합니다.
 - `04_ROUGHCUT/roughcut.xml` 또는 `edit_map.json`이 이미 있으면 proxy로 바꾸지 않고 실패합니다.
 - 같은 이름의 proxy가 이미 있으면 덮어쓰지 않고 실패합니다.
 
