@@ -25,7 +25,7 @@
 - [x] VEA 핵심 엔진·CLI·설정·테스트 이전
 - [x] 사용자 Persona 필드와 Workspace 이름 범용화
 - [x] Smart Silence 계산 및 UXP review panel 이전
-- [ ] VEA 전체 회귀/CLI/합성 미디어 검증을 대상에서 실행 — Windows 1~3차 합성 확인 통과(symlink 권한 4건 제외, PR #13으로 skip 처리), 통합 실기 대기
+- [ ] VEA 전체 회귀/CLI/합성 미디어 검증을 대상에서 실행 — Windows 1~3차 합성 확인 통과(symlink 권한 4건 제외, PR #13 병합으로 skip 처리), 통합 실기 대기
 - [ ] Apple Silicon/8GB, Windows CPU/CUDA 실행 검증
 
 ## Phase 3 — Editor Integration Migration
@@ -46,7 +46,7 @@
 - [x] 자동 회귀 테스트, public hygiene, 정책 검사와 hosted CI
 - [ ] Windows Host Validation Checklist 실행 — [통합 실기 테스트 체크리스트](docs/INTEGRATION_TEST_CHECKLIST.md) 검증 대기
 - [x] Migration Report / patch notes와 후속 CI 상태 갱신 — [구현 상태와 남은 개발 목록](docs/IMPLEMENTATION_STATUS.md)
-- [ ] 사용자 PR 검토 후 대상 저장소 정책으로 최종 병합 — PR #1을 #9~#12로 분할, #9 병합, #10~#12 리뷰 중
+- [ ] 사용자 PR 검토 후 대상 저장소 정책으로 최종 병합 — PR #1을 #9~#12로 분할해 #9~#13 병합 완료, #14~#17 재검토 중
 
 ## 남은 완료 기준
 

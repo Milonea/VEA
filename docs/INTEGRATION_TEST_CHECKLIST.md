@@ -2,7 +2,7 @@
 
 **상태:** 검증 대기 (`PENDING_HOST_VALIDATION`). 아래 기대 결과는 코드와 자동 테스트에서 끌어낸 예상값이며 실기 결과가 아닙니다. 실제 결과는 §9 기록표에만 적습니다.
 
-**전제:** PR #9~#16과 이 문서의 PR이 `main`에 병합된 뒤, 그 `main`을 받은 Windows PC에서 한 번에 진행합니다. 병합 전 브랜치로 하면 #13~#16의 기대 결과가 맞지 않습니다.
+**전제:** 현재 `main`에는 PR #9~#13이 병합돼 있습니다(#13 병합 커밋 41dac12). #14(VFR 보이스 이어받기·표준 FPS), #15(`export-timeline-ir`), #16(Extension 등록기)과 이 문서 PR(#17)은 재검토 중입니다. 이 넷이 `main`에 병합된 뒤, 그 `main`을 받은 Windows PC에서 한 번에 진행합니다. 병합 전 `main`으로 하면 §1.3의 skip 수, §3.6~3.7, §4, §8.4의 기대 결과가 맞지 않습니다.
 
 **표기:** **A** = 명령만 실행하면 되는 자동 단계, **M** = 선생님이 Premiere 조작·청취·눈 확인을 해야 하는 수동 단계. 코드 `0`은 성공, `2`는 검토 보류(needs_review, 실패 아님), `1`은 오류입니다. 반환 코드는 PowerShell에서 `$LASTEXITCODE`로 확인합니다.
 
@@ -13,7 +13,7 @@
 | # | 할 일 | 기대 결과 |
 | --- | --- | --- |
 | 0.1 | Windows 빌드, Premiere Pro 버전(27.0.x), UXP Developer Tool 버전, GPU·드라이버를 §9에 기록 | 기록 완료 |
-| 0.2 | 설정 → 시스템 → 개발자용 → **개발자 모드** 켜기(symlink 테스트용). 켤 수 없으면 그대로 진행하고 §1에서 skip 4개를 기록 | 켜짐 또는 “불가” 기록 |
+| 0.2 | 설정 → 시스템 → 개발자용 → **개발자 모드** 켜기(symlink 테스트용). 켤 수 없으면 그대로 진행하고 §1에서 symlink skip 수(1.2의 2개, 1.3의 18개)를 기록 | 켜짐 또는 “불가” 기록 |
 | 0.3 | 저장소 밖 작업 폴더를 정함. 예: `D:\VEA-IT\`(아래 `<IT>`). 저장소 안에는 프로젝트를 만들 수 없음 | 폴더 존재 |
 | 0.4 | [자동 검증용 개발 환경 준비](WINDOWS_PRODUCTION.md#자동-검증용-개발-환경-준비)대로 venv와 editable 설치(방식 A) | `vea --version`이 `0.1.0` 출력 |
 | 0.5 | Python·Node·FFmpeg·FFprobe 버전과 `git rev-parse HEAD`를 §9에 기록 | 기록 완료 |
@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | 1.1 | `python tools/validate_contracts.py` | `contract validation: PASS` |
 | 1.2 | `python -m unittest discover -s packages/python/tests -v` | `OK`(Extension 등록기 테스트 포함). 개발자 모드가 꺼져 있으면 symlink 케이스 2개가 skip |
-| 1.3 | `python -m pytest engine/tests -q -rs` | 실패 0. 개발자 모드 켬: skip 0. 끔: `test_output_guard.py`의 symlink 케이스 4개만 `SKIPPED`이고 사유에 `WinError 1314` 표시(이전 1~3차의 실패 4건이 skip으로 바뀌었는지 확인) |
+| 1.3 | `python -m pytest engine/tests -q -rs` | 실패 0. 개발자 모드 켬: skip 0. 끔: symlink 케이스 18개만 `SKIPPED`(`test_output_guard.py` 4개, #15의 `test_timeline_ir_export.py` 별칭 보호 14개)이고 사유에 모두 `WinError 1314` 표시(이전 1~3차의 실패 4건이 skip으로 바뀌었는지 확인). 다른 사유의 skip이나 symlink 오류는 FAIL로 기록 |
 | 1.4 | `npm test` | `fail 0` |
 | 1.5 | `python tools/check_docs.py`, `python tools/check_public_hygiene.py`, `python tools/check_policy_integrity.py` | 셋 다 `PASS` |
 | 1.6 | `vea doctor` | 코드 0, FFmpeg/FFprobe 경로 표시 |
@@ -36,8 +36,9 @@
 `<IT>`에서 실행합니다. 결과 파일은 원본 역할을 하므로 만든 직후 SHA-256을 기록합니다(`Get-FileHash <파일> -Algorithm SHA256`).
 
 ```powershell
-# CFR 29.97, 20초, 오디오 2개(Mic 440Hz, 3~5초와 11~13초는 무음 / Game 880Hz)
-ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=1280x720:rate=30000/1001:duration=20" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=20" -f lavfi -i "sine=frequency=880:sample_rate=48000:duration=20" -map 0:v -map 1:a -map 2:a -af:a:0 "volume=enable='between(t,3,5)+between(t,11,13)':volume=0" -c:v libx264 -pix_fmt yuv420p -c:a aac -metadata:s:a:0 title=Mic -metadata:s:a:1 title=Game -t 20 cfr_src.mp4
+# CFR 29.97, 20초, 오디오 2개(Mic 440Hz, 3~5초와 11~13초는 무음 / Game 880Hz, 무음 없음)
+# 무음은 -filter_complex로 Mic에만 겁니다. -af는 스트림 지정과 관계없이 모든 오디오에 적용돼 Game까지 무음이 됩니다.
+ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=1280x720:rate=30000/1001:duration=20" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=20" -f lavfi -i "sine=frequency=880:sample_rate=48000:duration=20" -filter_complex "[1:a]volume=enable='between(t,3,5)+between(t,11,13)':volume=0[mic]" -map 0:v -map "[mic]" -map 2:a -c:v libx264 -pix_fmt yuv420p -c:a aac -metadata:s:a:0 title=Mic -metadata:s:a:1 title=Game -t 20 cfr_src.mp4
 
 # VFR: 앞 1초는 30fps, 이후 4프레임마다 1장, 원래 타임스탬프 유지, 오디오 2개
 ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=10" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=10" -f lavfi -i "sine=frequency=880:sample_rate=48000:duration=10" -map 0:v -map 1:a -map 2:a -vf "select='lt(n\,30)+not(mod(n\,4))'" -fps_mode vfr -c:v libx264 -pix_fmt yuv420p -c:a aac -t 10 vfr_src.mp4
@@ -56,9 +57,9 @@ vea prepare --source <IT>\cfr_src.mp4 --instructions "00:00:01~00:00:05 유지`n
 
 | # | 명령·조작 | 기대 결과 |
 | --- | --- | --- |
-| 3.1 | 위 `prepare` | 코드 2(보이스 미선택). `05_AUDIO\previews\`에 미리듣기 2개, `04_ROUGHCUT\roughcut.xml`·`edit_map.json` 생성 |
+| 3.1 | 위 `prepare` | 코드 2(보이스 미선택). “미리듣기 6개 생성” 출력. `05_AUDIO\previews\`에 오디오 스트림 2개 × 시작 지점 3곳(0·4·7초, 각 12초)으로 `audio_00_global_1_at_00000.wav`·`_at_00004`·`_at_00007`, `audio_01_global_2_at_00000.wav`·`_at_00004`·`_at_00007` 6개. `04_ROUGHCUT\roughcut.xml`·`edit_map.json` 생성 |
 | 3.2 | `edit_map.json` 확인 | `fps`가 `30000/1001`, `duration_frames` 240(4초 컷 2개) |
-| 3.3 (M) | 미리듣기 2개를 들어 보고 Mic(440Hz, 중간 무음) 스트림 확인 | 전체 스트림 인덱스 1이 Mic |
+| 3.3 (M) | 미리듣기 6개를 들어 보고 Mic(440Hz, 중간 무음) 스트림 확인 | `audio_00_global_1_*` 3개는 440Hz에 무음 구간이 있고(0초 시작본은 3~5초·11초 이후, 4초 시작본은 처음 1초와 7~9초, 7초 시작본은 4~6초), `audio_01_global_2_*` 3개는 880Hz가 끊김 없이 이어짐. 전체 스트림 인덱스 1이 Mic |
 | 3.4 | `vea select-audio <IT>\cfr_proj --streams 1` → `vea resume <IT>\cfr_proj` | 둘 다 코드 0, `05_AUDIO\roughcut_voice.wav` 생성 |
 | 3.5 | `vea verify <IT>\cfr_proj` → `vea report <IT>\cfr_proj` | 둘 다 코드 0, `10_REPORTS\validation.md`·`codex_handoff.md` 갱신 |
 | 3.6 | `vea export-timeline-ir <IT>\cfr_proj` | 코드 0, `04_ROUGHCUT\timeline_ir.json`. 트랙 `video-1`·`audio-1`·`audio-2`, 영상 클립 `(0,120)`·`(120,240)` 근처 정수 프레임, 파일 안에 로컬 절대 경로 없음 |
@@ -79,7 +80,8 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 | 4.4 | `04_ROUGHCUT\edit_map.json` | `fps`가 `30/1`(이전 1~3차의 1590/89 같은 값이 아님), `03_ANALYSIS\cfr_time_map.json` 존재 |
 | 4.5 | 새 폴더로 `prepare ... --fps 25 --audio-streams 1` → `cfr-proxy`(`--fps` 없이) → `resume` | `cfr-proxy`가 “프로젝트 요청의 시퀀스 FPS 25로 CFR proxy를 만듭니다” 출력, 파일명 `_cfr_25-1.mp4`, `resume` 코드 0 |
 | 4.6 | `vfr_src.mp4` SHA-256 재확인 | 2단계 값과 같음 |
-| 4.7 | 새 폴더에서 4.1 후 `vfr_src.mp4`를 다른 VFR 파일로 바꿔치기(같은 경로)하고 `cfr-proxy` → `resume` | 보이스를 이어받지 않고 “원본 내용이 보이스를 고른 원본과 다릅니다 … 트랙을 다시 선택하세요” 출력, 코드 2 |
+| 4.7 | 새 폴더에서 4.1 후 `vfr_src.mp4`를 다른 VFR 파일로 바꿔치기(같은 경로)하고 `cfr-proxy` → `resume` | 보이스를 이어받지 않고 “CFR proxy를 만든 원본 내용이 보이스를 고른 원본과 다릅니다 … 트랙을 다시 선택하세요” 출력, 코드 2 |
+| 4.8 | 4.7에서 `cfr-proxy` 직후, `resume` 전에 원래 `vfr_src.mp4`를 제자리에 되돌림 | 4.7과 같은 문구로 거부, 코드 2. proxy 옆 sidecar `source_fingerprint.sha256`이 바꿔치기한 파일의 해시와 같음 |
 
 ## 5. Premiere 27.0 수동 가져오기 (M)
 
@@ -123,8 +125,16 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 | 8.1 | 새 프로젝트로 3.1 `prepare`를 시작하고 진행 중 `Ctrl+C` → `vea resume` | 첫 실행 코드 130, 재개 후 완료된 단계 재사용, 원본 해시 불변 |
 | 8.2 | `cfr_src.mp4`를 다른 폴더로 복사한 사본으로 `vea relink` 미리보기 → 적용([편집자 가이드 §6.5](EDITOR_GUIDE.md#65-원본-재연결-relink)) | `relink_backups\before-relink-*` 생성, XML·manifest의 원본 경로 갱신, 코드 0 또는 검토 보류 2 |
 | 8.3 (M) | 외장 SSD에 `vea workspace init <드라이브> --apply` → 분리·다른 문자로 재연결 → `vea workspace resolve` | 같은 Workspace ID, 상대 경로 유지 |
-| 8.4 | Extension 등록기: `extensions\local\sample\extension.json`에 계약 예시(`contracts\examples\contracts-v1.json`의 `ExtensionManifest`)와 `schemas\interview.json`·`assets\`를 만들고 `python packages\python\vea_extensions.py extensions\local --host host.json`(host.json은 `timeline.insert_media` 1.0.0 `available` 한 줄) | 코드 0, `registered`에 `example.interview`. host.json을 `[]`로 바꾸면 코드 2·`CAPABILITY_UNAVAILABLE` |
+| 8.4 | Extension 등록기: `extensions\local\sample\extension.json`에 계약 예시(`contracts\examples\contracts-v1.json`의 `ExtensionManifest`)와 `schemas\interview.json`·`assets\`를 만들고 `python packages\python\vea_extensions.py extensions\local --host host.json`(host.json은 아래 예시처럼 `CapabilityDeclaration` 객체의 JSON 배열) | 코드 0, `registered`에 `example.interview`. host.json을 `[]`로 바꾸면 코드 2·`CAPABILITY_UNAVAILABLE`. `{}`나 `null`로 바꾸면 코드 1, `extension registry: FAIL (... must contain a JSON array of CapabilityDeclaration objects, got object)`(`null`이면 `got null`), traceback 없음 |
 | 8.5 (선택, A) | Whisper CPU 설치(`install-windows.ps1 -WithWhisper`) 뒤 `vea transcribe <IT>\cfr_proj` | 코드 0, 합성 음성이라 빈 전사 또는 짧은 오인식. 실행·체크포인트 확인용 |
+
+§8.4의 `host.json` 예시(저장소의 계약 예시와 같은 형식, UTF-8로 저장):
+
+```json
+[
+  {"capability_id": "timeline.insert_media", "version": "1.0.0", "required": true, "availability": "available"}
+]
+```
 
 ## 9. 실행 기록표
 
