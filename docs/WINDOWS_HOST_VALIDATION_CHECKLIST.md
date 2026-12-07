@@ -2,7 +2,7 @@
 
 **초기 상태:** `PENDING_HOST_VALIDATION` — 실제 제작 환경에서 체크하지 않았습니다.
 
-- [ ] Windows에서 Python과 Node 설치·지원 버전 확인
+- [ ] Windows에서 Python과 Node 설치·지원 버전 확인([자동 검증용 개발 환경 준비](WINDOWS_PRODUCTION.md#자동-검증용-개발-환경-준비): venv, editable 설치와 PYTHONPATH 방식 차이, symlink 테스트용 개발자 모드)
 - [ ] FFmpeg/FFprobe 경로와 버전 확인
 - [ ] 외장 Workspace ID, 상대경로, Unicode 파일명 및 재연결 확인
 - [ ] CPU backend 정상 실행 및 실패 진단 확인

@@ -9,6 +9,27 @@ from vea.cli import main
 from vea.output_guard import snapshot_roughcut
 
 
+WINDOWS_PRIVILEGE_NOT_HELD = 1314
+
+
+def symlink_or_skip(link: Path, target: Path) -> None:
+    """Create a symlink fixture, skipping only when Windows denies the privilege.
+
+    Windows without Developer Mode or an elevated shell rejects symlink creation
+    with WinError 1314. That is a host setup limit, not a guard failure, so the
+    alias case is skipped with the reason instead of failing fixture setup.
+    """
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == WINDOWS_PRIVILEGE_NOT_HELD:
+            pytest.skip(
+                "Windows symlink 생성 권한 없음(WinError 1314): 개발자 모드를 켜거나 관리자 셸에서 "
+                "실행해야 symlink 별칭 보호 케이스를 검사합니다."
+            )
+        raise
+
+
 def transcript(tmp_path):
     source = tmp_path / "input.json"
     source.write_text(json.dumps({"segments": [{"start": 0, "end": 1, "text": "hello"}], "duration_seconds": 2}))
@@ -46,7 +67,7 @@ def test_subtitle_input_alias(tmp_path, alias):
     elif alias == "validation":
         os.link(source, target.with_suffix(".validation.json"))
     elif alias == "symlink":
-        target.symlink_to(source)
+        symlink_or_skip(target, source)
     else:
         os.link(source, target)
     assert main(["subtitles", str(source), "--output", str(target), "--overwrite"]) == 1
@@ -85,7 +106,7 @@ def test_xml_protected_alias(tmp_path, kind, alias):
     elif alias == "case":
         target = protected.with_name(protected.name.upper())
     elif alias == "symlink":
-        target.symlink_to(protected)
+        symlink_or_skip(target, protected)
     else:
         os.link(protected, target)
     assert main(["premiere-video-only-xml", str(source), "--output", str(target), "--overwrite"]) == 1
@@ -142,7 +163,7 @@ def test_subtitle_metadata_source_alias(tmp_path, alias):
     elif alias == "case":
         target = tmp_path / "ORIGINAL.srt"
     elif alias == "symlink":
-        target.symlink_to(media)
+        symlink_or_skip(target, media)
     elif alias == "validation":
         os.link(media, target.with_suffix(".validation.json"))
     else:
@@ -175,3 +196,27 @@ def test_subtitle_valid_duration_keeps_review_hold_code(tmp_path):
     assert target.is_file()
     report = json.loads(target.with_suffix(".validation.json").read_text())
     assert any(issue["code"] == "out_of_range" for issue in report["issues"])
+
+
+class _PrivilegeError(OSError):
+    def __init__(self, winerror):
+        super().__init__(1, "symlink denied")
+        self.winerror = winerror
+
+
+def test_symlink_or_skip_skips_only_missing_windows_privilege(tmp_path, monkeypatch):
+    def deny(self, target, target_is_directory=False):
+        raise _PrivilegeError(WINDOWS_PRIVILEGE_NOT_HELD)
+
+    monkeypatch.setattr(Path, "symlink_to", deny)
+    with pytest.raises(pytest.skip.Exception, match="WinError 1314"):
+        symlink_or_skip(tmp_path / "link", tmp_path / "target")
+
+
+def test_symlink_or_skip_reraises_other_errors(tmp_path, monkeypatch):
+    def fail(self, target, target_is_directory=False):
+        raise _PrivilegeError(5)
+
+    monkeypatch.setattr(Path, "symlink_to", fail)
+    with pytest.raises(OSError, match="symlink denied"):
+        symlink_or_skip(tmp_path / "link", tmp_path / "target")
