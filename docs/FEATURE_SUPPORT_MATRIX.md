@@ -23,6 +23,7 @@
 | macOS↔Windows Workspace 교차 편집 | 코드 이전, 실제 검증 대기 | resolver/config/profile 구현; 외장 SSD 양방향 실측 미완료 |
 | development/lightweight/production/validation 설정 profile | 구현 | config merge unit test; OS별 실제 성능값은 검증 대기 |
 | MIT License | 설정 완료 | root LICENSE와 Python package metadata 일치; 로컬/제3자 자산은 범위 밖 |
-| Windows/Premiere/GPU/Apple Silicon 릴리스 준비 | Pending host validation | 이 실행 환경에서 실기기 검증 수행하지 않음 |
+| Premiere Pro 27.0 API 범위 | 조사 반영, host 검증 대기 | Razor·SRT 캡션 트랙 생성 API 없음 → 마커 전용 REVIEW 사본과 수동 분할·캡션 배치. 자동/수동 경계는 [구현 상태 §3](IMPLEMENTATION_STATUS.md#3-premiere-pro-270에서의-자동수동-경계) |
+| Windows/Premiere/GPU/Apple Silicon 릴리스 준비 | Pending host validation | 이 실행 환경에서 실기기 검증 수행하지 않음. 절차는 [통합 실기 테스트 체크리스트](INTEGRATION_TEST_CHECKLIST.md) |
 
 `PENDING_HOST_VALIDATION`는 자동화 검증만으로 완료 처리하지 않는 호스트·하드웨어 검증 상태입니다.

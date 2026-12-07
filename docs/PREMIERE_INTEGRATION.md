@@ -18,4 +18,8 @@ UXP 패널의 정적 로직과 Premiere 공유 모듈은 Node.js 단위 테스�
 
 `timeline.inspect`, `timeline.clone`, `timeline.insert_media`, `timeline.insert_mogrt`, `timeline.insert_audio`, `timeline.split_at_frame`, `project.import_xml`, `asset.persistent_access` 등 기능별로 지원 여부와 최소 호스트 버전을 명시합니다. 패널은 capability를 확인하지 않은 Action을 노출하지 않습니다.
 
+## Premiere Pro 27.0 기준 자동/수동 경계
+
+27.0 UXP에는 시간 지정 분할(Razor) API와 SRT로 캡션 트랙을 만드는 API가 없습니다. 패널은 Razor를 런타임에 검사해 없으면 마커만 넣은 REVIEW 사본을 만들고, 분할과 캡션 배치는 편집자가 수동으로 합니다. 프로젝트 생성과 XML 가져오기는 UXP 문서상 가능하지만 실기 확인 전이라 자동화하지 않았습니다. 작업별 표는 [구현 상태 §3](IMPLEMENTATION_STATUS.md#3-premiere-pro-270에서의-자동수동-경계), 실기 절차는 [통합 실기 테스트 체크리스트](INTEGRATION_TEST_CHECKLIST.md)에 있습니다.
+
 설치 경로와 실제 검증 순서는 [Windows 호스트 체크리스트](WINDOWS_HOST_VALIDATION_CHECKLIST.md)에 기록합니다.

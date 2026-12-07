@@ -2,6 +2,11 @@
 
 이 문서는 공개 저장소에서 실제 구현·검증된 변경만 기록합니다. 아직 릴리스 태그는 만들지 않았습니다.
 
+## Unreleased — 2026-12-08
+
+- 남은 개발 감사 결과와 처리 상태를 `docs/IMPLEMENTATION_STATUS.md`에, Windows + Premiere Pro 27.0 통합 실기 절차(자동/수동 단계, 기대 결과, 기록표)를 `docs/INTEGRATION_TEST_CHECKLIST.md`에 추가했습니다. 실기 결과는 아직 없습니다(검증 대기).
+- Premiere Pro 27.0에 Razor·SRT 캡션 트랙 API가 없다는 조사 결과를 Premiere 통합 문서와 기능 지원표에 반영했습니다.
+
 ## Unreleased — 2026-11-24
 
 - 공유 JS 삽입 흐름의 승인을 boolean에서 `ApprovalRecord`로 바꿨습니다. 승인은 `plan_id`, 대상 프로젝트·시퀀스, 입력 지문, 작업 내용 fingerprint에 결속되고 삽입 직전에 다시 대조합니다. 하나라도 바뀌면 재승인을 요구하고, 정규화 결속 값의 SHA-256 digest가 맞지 않는 기록은 거부합니다. Python `vea_contracts`와 JS가 같은 digest를 계산합니다.
