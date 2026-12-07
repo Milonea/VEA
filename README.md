@@ -51,6 +51,8 @@ python -m pip install -e './engine[windows]'
 
 설정과 교차 운영은 크로스플랫폼 개발 안내, 외부 Workspace 안내, Premiere 연동 안내에서 확인할 수 있습니다.
 
+원본 접수부터 export까지의 편집 순서는 [편집자용 E2E 가이드](docs/EDITOR_GUIDE.md)를, Premiere 자막 검증 JSON 작성법은 [Premiere 자막 검증 JSON 작성 절차](docs/PREMIERE_SUBTITLE_VERIFICATION.md)를 봅니다.
+
 ## 기여 및 변경 관리
 
 대상 저장소 템플릿과 PR/브랜치 규칙은 AGENTS.md와 .codex/WORKFLOW.md를 따릅니다. 작업 순서는 ToDo.md, 실제 구현 변경은 CHANGELOG.md에 기록합니다. 기존 비공개 저장소의 Git history와 원본 미디어는 이 저장소에 포함하지 않았습니다.
