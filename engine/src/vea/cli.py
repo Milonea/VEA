@@ -449,7 +449,8 @@ def _pending_selection_mismatch(pending: dict[str, Any], cfr_conversion: dict[st
 
     The choice carries over only when the proxy was converted from the very
     file the voice was chosen on: same path, unchanged size and mtime since
-    both records, and the same full SHA-256 content hash.
+    both records, and the same full SHA-256 content hash both when the voice
+    was chosen and when the proxy was converted.
     """
     recorded_path = pending.get("source_path")
     converted_path = cfr_conversion.get("source_path")
@@ -458,6 +459,13 @@ def _pending_selection_mismatch(pending: dict[str, Any], cfr_conversion: dict[st
     recorded = pending.get("source_fingerprint")
     if not isinstance(recorded, dict) or not recorded.get("sha256"):
         return "보류된 보이스 선택에 원본 콘텐츠 해시가 없습니다"
+    converted = cfr_conversion.get("source_fingerprint")
+    if not isinstance(converted, dict) or not converted.get("sha256"):
+        # Older sidecars only kept size and mtime: the original could have been
+        # swapped during conversion and restored afterwards without notice.
+        return "CFR 변환 기록에 변환에 쓴 원본 콘텐츠 해시가 없습니다"
+    if converted.get("sha256") != recorded.get("sha256"):
+        return "CFR proxy를 만든 원본 내용이 보이스를 고른 원본과 다릅니다"
     original = Path(converted_path)
     if not original.is_file():
         return "보이스를 고른 원본 파일을 찾을 수 없어 내용을 확인하지 못했습니다"

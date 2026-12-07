@@ -115,6 +115,10 @@ def create_cfr_proxy(
         raise RuntimeError("CFR proxy를 만들 디스크 공간이 부족합니다. 다른 볼륨을 선택하거나 공간을 확보하세요.")
 
     binary = require_binary(ffmpeg)
+    # Hash the original before and after conversion so the sidecar names the
+    # exact content the proxy was made from; size and mtime alone can match
+    # different bytes.
+    source_fingerprint = file_fingerprint(source, full_hash=True)
     temporary = output.with_name(f".{output.stem}.part{output.suffix}")
     filter_rate = f"{chosen_rate.value.numerator}/{chosen_rate.value.denominator}"
     command = [
@@ -172,6 +176,9 @@ def create_cfr_proxy(
             )
         if len(proxy_media.audio_streams) != len(source_media.audio_streams):
             raise MediaToolError("CFR proxy의 오디오 스트림 수가 원본과 다릅니다.")
+        after = file_fingerprint(source, full_hash=True)
+        if any(after.get(key) != source_fingerprint.get(key) for key in ("size_bytes", "mtime_ns", "sha256")):
+            raise MediaToolError("CFR 변환 중 원본이 바뀌었습니다. 원본을 그대로 둔 채 다시 변환하세요.")
         os.replace(temporary, output)
     except BaseException:
         temporary.unlink(missing_ok=True)
@@ -182,7 +189,7 @@ def create_cfr_proxy(
         "schema_version": 1,
         "conversion": "ffmpeg-setpts-fps-cfr",
         "source_path": str(source),
-        "source_fingerprint": file_fingerprint(source),
+        "source_fingerprint": source_fingerprint,
         "proxy_path": str(output),
         "proxy_fingerprint": file_fingerprint(output),
         "source_duration_seconds": source_media.duration,

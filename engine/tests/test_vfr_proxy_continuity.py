@@ -208,3 +208,66 @@ def test_pending_record_keeps_a_full_content_hash(vfr_media, tmp_path):
     pending = json.loads((project / PENDING_VOICE_SELECTION).read_text(encoding="utf-8"))
     assert pending["source_fingerprint"]["sha256"] == hashlib.sha256(vfr_media.read_bytes()).hexdigest()
     assert pending["source_path"] == str(vfr_media.resolve())
+
+
+def _swap_in_place(target, replacement_bytes):
+    """Overwrite ``target`` with ``replacement_bytes`` keeping its size and mtime."""
+    stat = target.stat()
+    target.write_bytes(replacement_bytes)
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
+def test_pending_voice_choice_is_rejected_when_the_original_is_restored_after_conversion(
+    vfr_media, tmp_path, capsys
+):
+    # Choose the voice on original A, convert a same-size, same-mtime variant B
+    # at the same path, then put A back. The current file matches the pending
+    # hash, but the proxy was made from B: the conversion hash must block it.
+    project = tmp_path / "restored original"
+    assert _prepare(vfr_media, project, "--audio-streams", "2") == 2
+    original_bytes = vfr_media.read_bytes()
+    variant = tmp_path / "variant.bin"
+    _same_size_and_mtime_variant(vfr_media, variant)
+    _swap_in_place(vfr_media, variant.read_bytes())
+
+    assert main(["cfr-proxy", str(vfr_media), "--project-dir", str(project)]) == 0
+    proxy = project / "01_SOURCE" / f"{vfr_media.stem}_cfr_source-fps.mp4"
+    _swap_in_place(vfr_media, original_bytes)
+    assert vfr_media.read_bytes() == original_bytes
+
+    capsys.readouterr()
+    assert _prepare(proxy, project) == 2
+    output = capsys.readouterr().out
+    assert "CFR proxy를 만든 원본 내용이 보이스를 고른 원본과 다릅니다" in output
+    assert "이어서 사용합니다" not in output
+    assert not (project / "05_AUDIO" / "voice_tracks.json").exists()
+
+
+def test_cfr_sidecar_records_the_conversion_hash(vfr_media, tmp_path):
+    import hashlib
+
+    output = tmp_path / "out" / "proxy.mp4"
+    result = create_cfr_proxy(vfr_media, output_path=output)
+    fingerprint = result["mapping"]["source_fingerprint"]
+    assert fingerprint["hash_mode"] == "sha256"
+    assert fingerprint["sha256"] == hashlib.sha256(vfr_media.read_bytes()).hexdigest()
+
+
+def test_pending_voice_choice_needs_a_conversion_hash(vfr_media, tmp_path, capsys):
+    # A sidecar written before the conversion hash was recorded cannot prove
+    # which bytes were converted, so the voice must be chosen again.
+    project = tmp_path / "legacy sidecar"
+    assert _prepare(vfr_media, project, "--audio-streams", "2") == 2
+    assert main(["cfr-proxy", str(vfr_media), "--project-dir", str(project)]) == 0
+    proxy = project / "01_SOURCE" / f"{vfr_media.stem}_cfr_source-fps.mp4"
+    sidecar = proxy.parent / (proxy.name + ".vea-cfr-map.json")
+    mapping = json.loads(sidecar.read_text(encoding="utf-8"))
+    mapping["source_fingerprint"].pop("sha256")
+    mapping["source_fingerprint"]["hash_mode"] = "stat"
+    sidecar.write_text(json.dumps(mapping), encoding="utf-8")
+
+    capsys.readouterr()
+    assert _prepare(proxy, project) == 2
+    output = capsys.readouterr().out
+    assert "변환에 쓴 원본 콘텐츠 해시가 없습니다" in output
+    assert not (project / "05_AUDIO" / "voice_tracks.json").exists()
