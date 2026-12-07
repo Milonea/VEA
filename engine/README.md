@@ -23,6 +23,10 @@ python -m pip install -e './engine[windows]'
 
 macOS 설치 스크립트는 기본적으로 개발 의존성만 설치하며 `--with-whisper`를 지정해야 Whisper를 추가합니다. Windows 스크립트도 기본 경량 설치를 사용하고 `-WithWhisper`, `-WithCuda` 옵션으로 전사 백엔드를 선택합니다.
 
+## 공통 계약 내보내기
+
+`vea export-timeline-ir PROJECT`는 `prepare`가 만든 `04_ROUGHCUT/edit_map.json`을 공통 계약 `TimelineIR` v1(`contracts/schemas/contracts-v1.schema.json#/$defs/TimelineIR`)으로 `04_ROUGHCUT/timeline_ir.json`에 씁니다. V1 한 트랙과 원본 오디오 스트림마다 오디오 트랙 하나를 두고, 컷 위치는 정수 프레임과 유리수 FPS로 기록합니다. 원본 지문은 크기·수정 시각·해시만 남기고 로컬 절대 경로는 넣지 않습니다. 이 파일을 실제 Premiere 시퀀스로 만드는 host adapter는 아직 없으며, Premiere에는 지금처럼 `roughcut.xml`을 가져옵니다.
+
 ## 안전 경계
 
 - Workspace manifest 파일명은 `.vea-workspace.json`이며 영상 데이터는 코드 저장소 외부에 둡니다.

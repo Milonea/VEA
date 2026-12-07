@@ -16,6 +16,7 @@ from .config import load_config as load_layered_config
 from .audio import build_voice_roughcut
 from .benchmark import benchmark_media, write_benchmark_report
 from .cfr import cfr_sidecar_path, create_cfr_proxy
+from .timeline_ir import export_timeline_ir
 from .checkpoint import Checkpoint, atomic_write_json, atomic_write_text, canonical_hash, file_fingerprint
 from .disk_space import (
     disk_space_message,
@@ -2164,6 +2165,13 @@ def _command_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _command_export_timeline_ir(args: argparse.Namespace) -> int:
+    target = export_timeline_ir(args.project_dir, args.output, overwrite=args.overwrite)
+    print(f"TimelineIR v1: {target}")
+    print("공통 계약 contracts-v1.schema.json#/$defs/TimelineIR 형식입니다. 원본 미디어와 러프컷 XML은 바꾸지 않았습니다.")
+    return 0
+
+
 def _command_premiere_video_only_xml(args: argparse.Namespace) -> int:
     output = export_video_only_source_xml(
         args.input_xml,
@@ -2539,6 +2547,11 @@ def build_parser() -> argparse.ArgumentParser:
     child.add_argument("--set-current", action="store_true", help="현재 작업 버전으로 기록")
     child.set_defaults(handler=_command_project_versions)
 
+    command = sub.add_parser("export-timeline-ir", help="러프컷 edit_map을 공통 TimelineIR v1 JSON으로 내보내기")
+    command.add_argument("project_dir")
+    command.add_argument("--output", help="기본값: PROJECT/04_ROUGHCUT/timeline_ir.json")
+    command.add_argument("--overwrite", action="store_true", help="기존 TimelineIR JSON 교체 허용")
+    command.set_defaults(handler=_command_export_timeline_ir)
     command = sub.add_parser("report", help="프로젝트 체크포인트와 결과 요약")
     command.add_argument("project_dir")
     command.set_defaults(handler=_command_report)

@@ -331,6 +331,7 @@ vea project index <PROJECT>
 | `relink` | 기존·새 원본(probe, 해시), 프로젝트 | 메타데이터·XML/CSV·manifest·checkpoint·보고서·버전·필요한 원본 사본 | 저장된 SHA 또는 패키지 원본 사본 SHA 일치 시 플래그 없이 검증. 둘 다 바이트 증명이 안 될 때만 기술 구성 일치·사람 확인 후 `--confirm-structural-match` 사용. 첫 변경 전 `relink_backups/before-relink-<임의 접미사>/` 백업, 예외 시 사전 등록 경로의 존재·SHA-256을 백업과 비교해 달라진 파일만 복구. 첫 쓰기 전 거부는 기존 파일 재쓰기 없음. 정상 검토 보류 코드 2는 유지 |
 | `project register` | `.prproj`/`.xml`(해시) | 버전 인덱스, `project.json` | 프로젝트 밖 파일은 거부 |
 | `premiere-video-only-xml` | 입력 XML | `.xml` 출력 경로 | 기존 출력은 기본 거부, `--overwrite`로 교체. 입력 XML·XML의 file URL 미디어 별칭은 항상 거부 |
+| `export-timeline-ir` | `edit_map.json`, `project.json`, `media_info.json` | `04_ROUGHCUT/timeline_ir.json`(공통 `TimelineIR` v1, 로컬 절대 경로 제외) | 기존 출력은 기본 거부, `--overwrite`로 교체. 입력 JSON을 출력으로 지정하면 항상 거부. 겹치는 컷·원본/타임라인 길이 불일치·비정수 프레임은 쓰기 전 거부 |
 | UXP 패널 | 기준 `.prproj` | `08_PREMIERE`의 새 REVIEW 사본 | 기준본은 Save As로 보존 |
 
 공통으로, 엔진이 정하는 기본 출력 경로는 프로젝트 폴더 안이며, 엔진은 원본 미디어를 지우지 않습니다. ffmpeg 출력은 프로젝트 폴더 안의 임시 파일에 쓴 뒤 교체합니다. 엔진은 `.prproj`를 해시 계산용으로 읽기만 합니다.
