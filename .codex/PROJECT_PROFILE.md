@@ -25,7 +25,7 @@ Persona 이름은 프레임워크에 포함하지 않습니다. 업무는 `workf
 ## Data and side-effect boundaries
 
 - Sensitive data: 미디어, 고객 프로젝트, 사용자 Workspace manifest, 개인 확장팩, 로컬 경로, 계정 식별값, UXP Persistent Token, 인증 정보
-- Never commit: 실제 영상/오디오, Premiere/After Effects 프로젝트, 권리 미확인 MOGRT/이미지/음원, 사용자 데이터와 local config
+- Never commit: 실제 영상/오디오, Premiere/After Effects 프로젝트, 로컬에서 제작·수정하는 이미지/음원/MOGRT, 권리 미확인 제3자 자산, 사용자 데이터와 local config
 - External services: GitHub는 사용자 승인된 PR 작업만. Multi Agent Industry, Notion 및 AI/클라우드 API는 선택적 adapter이며 현재 구현되지 않음
 - Cost-generating actions: 현행 자동화 없음. 외부 유료 API는 별도 명시 승인 없이 추가 금지
 - Destructive operations: 원본 미디어·기존 시퀀스의 덮어쓰기/삭제 금지. 공개 권리 미확인 파일은 push 전에 제외
@@ -35,10 +35,10 @@ Persona 이름은 프레임워크에 포함하지 않습니다. 업무는 `workf
 
 - Changelog: `CHANGELOG.md`
 - Status source: `docs/FEATURE_SUPPORT_MATRIX.md`; 작업 순서 `ToDo.md`
-- Manual release checks: 권리/라이선스 결정, Windows/Premiere host, GPU backend와 Workspace cross-host validation
+- Manual release checks: Windows/Premiere host, GPU backend와 Workspace cross-host validation
 - Code merge blocker: 라이선스 결정 또는 개인정보·데이터 안전 문제, required CI 실패, 해결되지 않은 PR thread
 - Release-only blocker: 실제 Premiere/Windows/대용량 media 검증 전에는 프로덕션 릴리스 금지
 
-## License gate
+## License
 
-최종 프로젝트 라이선스는 미정입니다. 원본 엔진은 LICENSE와 `pyproject.toml` 선언이 서로 달라 공개 코드 이전을 차단합니다. 편집기 자동화 소스에는 저장소 LICENSE가 없으므로 권리 조건이 확인되기 전에는 이식하지 않습니다. 기존 `PROJECT_PROFILE.template.md`에서 이 프로젝트의 실제 값으로 채운 프로필입니다.
+공개 프레임워크의 프로젝트 코드에는 MIT License를 적용합니다(root `LICENSE`). 이전에 이 절은 라이선스 미정과 두 원본의 권리 조건 미확인을 이유로 코드 이식을 막았습니다. 2026-11-24 저장소 소유자가 두 원본 모두에 MIT 적용을 결정했고, 원본별 근거와 제외 범위는 [라이선스·원본 권리 결정 기록](../docs/LICENSE_PROVENANCE.md)에 있습니다. 개인 제작 자산과 재배포 권리가 별도로 확인되지 않은 제3자 자산(Adobe SDK 포함)은 이 라이선스 범위에 포함하지 않으며 저장소에 커밋하지 않습니다. 기존 `PROJECT_PROFILE.template.md`에서 이 프로젝트의 실제 값으로 채운 프로필입니다.
