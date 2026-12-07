@@ -1,8 +1,9 @@
 name: validate
 
 on:
+  # Stacked pull requests target another task branch first; validate every
+  # pull request so each layer has its own CI result before it reaches main.
   pull_request:
-    branches: [main]
   push:
     branches: [main]
 
