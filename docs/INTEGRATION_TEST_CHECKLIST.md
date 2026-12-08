@@ -2,7 +2,7 @@
 
 **상태:** 검증 대기 (`PENDING_HOST_VALIDATION`). 아래 기대 결과는 코드와 자동 테스트에서 끌어낸 예상값이며 실기 결과가 아닙니다. 실제 결과는 §9 기록표에만 적습니다.
 
-**전제:** 현재 `main`에는 PR #9~#14와 #16이 병합돼 있습니다(#14 VFR 보이스 이어받기·표준 FPS 병합 커밋 ac3a6a4, #16 Extension 등록기 병합 커밋 acd7ead). #15(`export-timeline-ir`)와 이 문서 PR(#17)은 재검토 중입니다. 둘이 `main`에 병합된 뒤, 그 `main`을 받은 Windows PC에서 한 번에 진행합니다. #15 병합 전 `main`(acd7ead)으로 하면 §1.3의 skip 수(18개 대신 4개)와 §3.6~3.7의 기대 결과가 맞지 않습니다. §4와 §8.4는 acd7ead부터 맞습니다.
+**전제:** 현재 `main`에는 PR #9~#14와 #16이 병합돼 있습니다(#14 VFR 보이스 이어받기·표준 FPS 병합 커밋 ac3a6a4, #16 Extension 등록기 병합 커밋 acd7ead). #15(`export-timeline-ir`)와 이 문서 PR(#17)은 재검토 중입니다. 둘이 `main`에 병합된 뒤, 그 `main`을 받은 Windows PC에서 한 번에 진행합니다. #15 병합 전 `main`(acd7ead)으로 하면 §1.3의 skip 수(위 기대값 대신 symlink 4개)와 §3.6~3.7의 기대 결과가 맞지 않습니다. §4와 §8.4는 acd7ead부터 맞습니다.
 
 **표기:** **A** = 명령만 실행하면 되는 자동 단계, **M** = 선생님이 Premiere 조작·청취·눈 확인을 해야 하는 수동 단계. 코드 `0`은 성공, `2`는 검토 보류(needs_review, 실패 아님), `1`은 오류입니다. 반환 코드는 PowerShell에서 `$LASTEXITCODE`로 확인합니다.
 
@@ -13,7 +13,7 @@
 | # | 할 일 | 기대 결과 |
 | --- | --- | --- |
 | 0.1 | Windows 빌드, Premiere Pro 버전(27.0.x), UXP Developer Tool 버전, GPU·드라이버를 §9에 기록 | 기록 완료 |
-| 0.2 | 설정 → 시스템 → 개발자용 → **개발자 모드** 켜기(symlink 테스트용). 켤 수 없으면 그대로 진행하고 §1에서 symlink skip 수(1.2의 2개, 1.3의 18개)를 기록 | 켜짐 또는 “불가” 기록 |
+| 0.2 | 설정 → 시스템 → 개발자용 → **개발자 모드** 켜기(symlink 테스트용). 켤 수 없으면 그대로 진행하고 §1에서 symlink skip 수(1.2의 2개, 1.3의 22개)를 기록 | 켜짐 또는 “불가” 기록 |
 | 0.3 | 저장소 밖 작업 폴더를 정함. 예: `D:\VEA-IT\`(아래 `<IT>`). 저장소 안에는 프로젝트를 만들 수 없음 | 폴더 존재 |
 | 0.4 | [자동 검증용 개발 환경 준비](WINDOWS_PRODUCTION.md#자동-검증용-개발-환경-준비)대로 venv와 editable 설치(방식 A) | `vea --version`이 `0.1.0` 출력 |
 | 0.5 | Python·Node·FFmpeg·FFprobe 버전과 `git rev-parse HEAD`를 §9에 기록 | 기록 완료 |
@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | 1.1 | `python tools/validate_contracts.py` | `contract validation: PASS` |
 | 1.2 | `python -m unittest discover -s packages/python/tests -v` | `OK`(Extension 등록기 테스트 포함). 개발자 모드가 꺼져 있으면 symlink 케이스 2개가 skip |
-| 1.3 | `python -m pytest engine/tests -q -rs` | 실패 0. 개발자 모드 켬: skip 0. 끔: symlink 케이스 18개만 `SKIPPED`(`test_output_guard.py` 4개, #15의 `test_timeline_ir_export.py` 별칭 보호 14개)이고 사유에 모두 `WinError 1314` 표시(이전 1~3차의 실패 4건이 skip으로 바뀌었는지 확인). 다른 사유의 skip이나 symlink 오류는 FAIL로 기록 |
+| 1.3 | `python -m pytest engine/tests -q -rs` | 실패 0. Windows에는 FIFO가 없어 `test_timeline_ir_export.py`의 FIFO 케이스 2개가 항상 `FIFO는 POSIX 전용입니다`로 skip. 개발자 모드 켬: 그 2개만 skip. 끔: 추가로 symlink 케이스 22개(`test_output_guard.py` 4개, #15의 `test_timeline_ir_export.py` 별칭 보호 14개와 symlink 점유 거부 4개)가 `SKIPPED`이고 사유에 모두 `WinError 1314` 표시(이전 1~3차의 실패 4건이 skip으로 바뀌었는지 확인). 이 두 사유 밖의 skip이나 symlink 오류는 FAIL로 기록 |
 | 1.4 | `npm test` | `fail 0` |
 | 1.5 | `python tools/check_docs.py`, `python tools/check_public_hygiene.py`, `python tools/check_policy_integrity.py` | 셋 다 `PASS` |
 | 1.6 | `vea doctor` | 코드 0, FFmpeg/FFprobe 경로 표시 |
@@ -65,9 +65,9 @@ vea prepare --source <IT>\cfr_src.mp4 --instructions "00:00:01~00:00:05 유지`n
 | 3.4 | `vea select-audio <IT>\cfr_proj --streams 1` → `vea resume <IT>\cfr_proj` | 둘 다 코드 0, `05_AUDIO\roughcut_voice.wav` 생성 |
 | 3.5 | `vea verify <IT>\cfr_proj` → `vea report <IT>\cfr_proj` | 둘 다 코드 0, `10_REPORTS\validation.md`·`codex_handoff.md` 갱신 |
 | 3.6 | `vea export-timeline-ir <IT>\cfr_proj` | 코드 0, `04_ROUGHCUT\timeline_ir.json`. 트랙 `video-1`·`audio-1`·`audio-2`, 영상 클립 `(0,120)`·`(120,240)` 근처 정수 프레임, 파일 안에 로컬 절대 경로 없음 |
-| 3.7 | 같은 명령을 한 번 더 | 코드 1(기존 파일 보호), 파일 바이트 그대로 |
-| 3.7a | 같은 명령에 `--overwrite` | 코드 0, `timeline_ir.json` 교체. `04_ROUGHCUT\`에 `.timeline_ir.json.*.vea-tmp` 폴더가 남지 않음 |
-| 3.7b (선택) | FAT32·exFAT USB 같은 하드 링크 미지원 볼륨의 경로를 `--output`으로 지정 | 코드 1, `HardLinkUnsupportedError`와 다른 `--output` 경로 안내. 그 볼륨에 출력 파일과 임시 폴더가 생기지 않음 |
+| 3.7 | 같은 명령을 한 번 더 | 코드 1, “이미 무언가가 있어 쓰지 않았습니다 … 새 경로를 --output으로 지정” 안내. `timeline_ir.json` 바이트·수정 시각 그대로 |
+| 3.7a | 같은 명령에 `--overwrite` → 이어서 `--output <IT>\cfr_proj\04_ROUGHCUT\timeline_ir_v2.json` | 첫째는 코드 1, “`--overwrite`는 지원 중단” 안내, `timeline_ir.json` 그대로. 둘째는 코드 0, `timeline_ir_v2.json` 새로 생성. `04_ROUGHCUT\`에 `.*.vea-tmp` 폴더가 남지 않음 |
+| 3.7b (선택) | FAT32·exFAT USB 같은 하드 링크 미지원 볼륨의 새 경로를 `--output`으로 지정 | 코드 1, `HardLinkUnsupportedError`와 NTFS 같은 볼륨의 다른 `--output` 경로 안내. 그 볼륨에 출력 파일과 임시 폴더가 생기지 않음 |
 | 3.8 | `cfr_src.mp4` SHA-256 재확인 | 2단계 값과 같음 |
 
 ## 4. VFR → CFR proxy 흐름 (A) — 개선 (b)(c) 확인
