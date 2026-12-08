@@ -2,7 +2,7 @@
 
 **상태:** 검증 대기 (`PENDING_HOST_VALIDATION`). 아래 기대 결과는 코드와 자동 테스트에서 끌어낸 예상값이며 실기 결과가 아닙니다. 실제 결과는 §9 기록표에만 적습니다.
 
-**전제:** 현재 `main`에는 PR #9~#14와 #16이 병합돼 있습니다(#14 VFR 보이스 이어받기·표준 FPS 병합 커밋 ac3a6a4, #16 Extension 등록기 병합 커밋 acd7ead). #15(`export-timeline-ir`)와 이 문서 PR(#17)은 재검토 중입니다. 둘이 `main`에 병합된 뒤, 그 `main`을 받은 Windows PC에서 한 번에 진행합니다. #15 병합 전 `main`(acd7ead)으로 하면 §1.3의 skip 수(위 기대값 대신 symlink 4개)와 §3.6~3.7의 기대 결과가 맞지 않습니다. §4와 §8.4는 acd7ead부터 맞습니다.
+**전제:** `main`에는 PR #9~#16이 병합돼 있습니다(#14 VFR 보이스 이어받기·표준 FPS 병합 커밋 ac3a6a4, #16 Extension 등록기 병합 커밋 acd7ead, #15 `export-timeline-ir` squash 병합 커밋 5d7c678). 5d7c678 이후의 `main`(이 문서 PR #17 병합 뒤 권장)을 받은 Windows PC에서 한 번에 진행합니다. 5d7c678보다 앞선 `main`으로 하면 §1.3의 skip 수와 §3.6~3.7b의 기대 결과가 맞지 않습니다. 시작할 때 `git merge-base --is-ancestor 5d7c678 HEAD`가 코드 0인지 확인합니다.
 
 **표기:** **A** = 명령만 실행하면 되는 자동 단계, **M** = 선생님이 Premiere 조작·청취·눈 확인을 해야 하는 수동 단계. 코드 `0`은 성공, `2`는 검토 보류(needs_review, 실패 아님), `1`은 오류입니다. 반환 코드는 PowerShell에서 `$LASTEXITCODE`로 확인합니다.
 

@@ -41,12 +41,12 @@
 ## Phase 4–7 — Extensions, Workflow, Validation, Delivery
 
 - [ ] Extension 등록/호환성 검사/sandbox 로더 구현 — 데이터 전용 등록기 PR #16 병합(acd7ead), UXP 승인 UI 남음
-- [ ] Media Engine과 Premiere adapter 간 공통 Edit Plan 연결 — 엔진 `export-timeline-ir` PR #15 재검토 중, Premiere adapter 남음
+- [ ] Media Engine과 Premiere adapter 간 공통 Edit Plan 연결 — 엔진 `export-timeline-ir` PR #15 병합(5d7c678), Premiere adapter 남음
 - [ ] Windows/macOS 외장 Workspace 교차 재개 검증
 - [x] 자동 회귀 테스트, public hygiene, 정책 검사와 hosted CI
 - [ ] Windows Host Validation Checklist 실행 — [통합 실기 테스트 체크리스트](docs/INTEGRATION_TEST_CHECKLIST.md) 검증 대기
 - [x] Migration Report / patch notes와 후속 CI 상태 갱신 — [구현 상태와 남은 개발 목록](docs/IMPLEMENTATION_STATUS.md)
-- [ ] 사용자 PR 검토 후 대상 저장소 정책으로 최종 병합 — PR #1을 #9~#12로 분할해 #9~#14·#16 병합 완료, #15·#17 재검토 중
+- [ ] 사용자 PR 검토 후 대상 저장소 정책으로 최종 병합 — PR #1을 #9~#12로 분할해 #9~#16 병합 완료(#15 5d7c678), #17 확인 중
 
 ## 남은 완료 기준
 

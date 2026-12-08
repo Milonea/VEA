@@ -9,7 +9,7 @@
 
 - 읽은 문서: `README.md`, `ToDo.md`, `CONCEPT.md`, `CHANGELOG.md`, `.codex/PROJECT_PROFILE.md`, `docs/`의 아키텍처·마이그레이션·기능 지원표·Premiere·Extension·Recipe·Windows·검증·복구·편집자 문서, Smart Silence UXP 패널 README.
 - 열린 이슈: 없음(2026-12-08 `gh issue list` 기준).
-- PR #1(Draft, `codex/vea-shared-contract-foundation`): `main`에는 #2만 병합돼 있었고, #3~#8은 PR #1 브랜치로 병합돼 있었습니다. 그래서 `main`에는 VEA 코드가 없었습니다. PR #1 전체가 아직 필요하다고 판단해 리뷰 가능한 크기의 스택 PR #9~#12로 나눴습니다. 리뷰 지적에 따라 각 층이 혼자 병합돼도 안전하도록, 코드 층(#10 편집기·계약, #11 엔진)은 #3~#8의 안전 수정을 포함한 최종 상태로 들여오고 #12에는 문서만 남겼습니다. #12 tip의 tree는 PR #1 브랜치와 같고, 차이는 `main`의 #2 정책 문서, CI 트리거, 라이선스 기록뿐입니다. #9~#14와 #16은 `main`에 병합됐습니다(#9 6a657a1, #10 e2aea4d, #11 42bfd39, #12 9dd5cc8, #13 41dac12, #14 ac3a6a4, #16 acd7ead). PR #1은 Draft로 둡니다. #15와 이 문서 PR(#17)은 #16 병합 뒤의 `main`(acd7ead)으로 rebase해 2차 리뷰 지적을 반영했고 재검토를 기다립니다.
+- PR #1(Draft, `codex/vea-shared-contract-foundation`): `main`에는 #2만 병합돼 있었고, #3~#8은 PR #1 브랜치로 병합돼 있었습니다. 그래서 `main`에는 VEA 코드가 없었습니다. PR #1 전체가 아직 필요하다고 판단해 리뷰 가능한 크기의 스택 PR #9~#12로 나눴습니다. 리뷰 지적에 따라 각 층이 혼자 병합돼도 안전하도록, 코드 층(#10 편집기·계약, #11 엔진)은 #3~#8의 안전 수정을 포함한 최종 상태로 들여오고 #12에는 문서만 남겼습니다. #12 tip의 tree는 PR #1 브랜치와 같고, 차이는 `main`의 #2 정책 문서, CI 트리거, 라이선스 기록뿐입니다. #9~#16은 `main`에 병합됐습니다(#9 6a657a1, #10 e2aea4d, #11 42bfd39, #12 9dd5cc8, #13 41dac12, #14 ac3a6a4, #16 acd7ead, #15 5d7c678 squash). PR #1은 Draft로 둡니다. 이 문서 PR(#17)은 #15 병합 뒤의 `main`(5d7c678)으로 rebase했습니다.
 - Windows 1~3차 확인(합성 데이터) 결과: 대부분 통과했고, 실패 4건은 symlink fixture 권한 문제(WinError 1314)였습니다. 개선 제안 (a)~(d)와 UXP API 조사 결과를 아래 목록에 넣었습니다.
 
 ## 2. 남은 개발 목록과 처리 결과
@@ -23,7 +23,7 @@
 | 3 | (d) 검증 문서에 venv·PYTHONPATH와 editable 설치 차이, 개발자 모드 명시 | Windows 확인 결과, `docs/WINDOWS_PRODUCTION.md` | 병합됨(41dac12) | #13: “자동 검증용 개발 환경 준비” 절 |
 | 4 | (b) VFR proxy 뒤 `prepare --audio-streams` 선택이 이어지지 않음 | Windows 확인 결과, `docs/EDITOR_GUIDE.md` §4.2·§4.3 | 병합됨(ac3a6a4) | #14: 오디오 순번으로 기록하고 proxy 스트림으로 자동 매핑. 원본 경로·크기·mtime·전체 SHA-256·스트림 수가 모두 같을 때만 적용. 리뷰 반영: `cfr-proxy`가 변환 전후 원본 SHA-256을 확인해 sidecar에 기록하고, 이 변환 해시가 보이스 선택 때 해시와 같아야 이어받음(변환 뒤 원본을 되돌린 경우도 거부, 해시 없는 기록은 다시 선택) |
 | 5 | (c) 기본 시퀀스 FPS가 1590/89(약 17.87) | Windows 확인 결과, `engine/src/vea/cfr.py` | 병합됨(ac3a6a4) | #14: 표준 FPS 규칙으로 선택해 `fps_selection`에 기록하고, `request.json`의 FPS를 재사용 |
-| 6 | Media Engine과 편집기 adapter 사이의 공통 계약 연결 | `ToDo.md` Phase 4–7, `docs/ARCHITECTURE.md` 경계 표 | 엔진 쪽 PR 열림 / adapter 쪽 검증 대기 | #15: `vea export-timeline-ir`가 러프컷을 `TimelineIR` v1으로 내보냄. Premiere 시퀀스 생성 adapter는 없으며 XML 가져오기를 계속 씀. 최종 동작(5차 리뷰 뒤 결정): 항상 새 파일만 만들고, 출력 경로에 무엇이든(파일·FIFO·symlink) 있으면 `lstat`으로만 확인해 열거나 옮기지 않고 거부하며 새 경로(예: `timeline_ir_v2.json`)를 `--output`으로 안내. 같은 이름 교체 `--overwrite`는 지원 중단(받으면 거부). 완성·fsync한 JSON은 비공개 임시 폴더에서 하드 링크로만 공개하고, 하드 링크 미지원 볼륨은 거부. 프로젝트 원본·재개 파일 별칭은 계속 거부. macOS FAT 볼륨 거부는 확인했고 Windows NTFS·FAT/exFAT 실기는 검증 대기 |
+| 6 | Media Engine과 편집기 adapter 사이의 공통 계약 연결 | `ToDo.md` Phase 4–7, `docs/ARCHITECTURE.md` 경계 표 | 엔진 쪽 병합됨(5d7c678) / adapter 쪽 검증 대기 | #15: `vea export-timeline-ir`가 러프컷을 `TimelineIR` v1으로 내보냄. Premiere 시퀀스 생성 adapter는 없으며 XML 가져오기를 계속 씀. 최종 동작(5차 리뷰 뒤 결정): 항상 새 파일만 만들고, 출력 경로에 무엇이든(파일·FIFO·symlink) 있으면 `lstat`으로만 확인해 열거나 옮기지 않고 거부하며 새 경로(예: `timeline_ir_v2.json`)를 `--output`으로 안내. 같은 이름 교체 `--overwrite`는 지원 중단(받으면 거부). 완성·fsync한 JSON은 비공개 임시 폴더에서 하드 링크로만 공개하고, 하드 링크 미지원 볼륨은 거부. 프로젝트 원본·재개 파일 별칭은 계속 거부. macOS FAT 볼륨 거부는 확인했고 Windows NTFS·FAT/exFAT 실기는 검증 대기 |
 | 7 | Extension 등록·호환성 검사·sandbox | `ToDo.md` Phase 4–7, `docs/EXTENSION_DEVELOPMENT.md` 현재 한계, `docs/FEATURE_SUPPORT_MATRIX.md` | 데이터 검사 병합됨(acd7ead) / UI 미구현 | #16: 데이터 전용 등록기(계약 검증·버전·경로 경계·capability). UXP 승인 UI와 호스트 capability probe는 남음. 리뷰 반영: host 보고서가 JSON 배열이 아니면(`{}`·`null` 등) 입력 오류(코드 1) |
 | 8 | 전체 legacy Recipe action mapping | `ToDo.md` Phase 1·3, `docs/RECIPE_DEVELOPMENT.md` | 결정 필요 | 남은 미지원 action은 `set_text` 하나입니다. 공통 `PlanOperation`에 대응 action이 없고 코드에도 의미 정의가 없어 계속 차단합니다. 계약 v1에 action을 추가할지 정해야 합니다. |
 | 9 | Razor 기반 무음 분할 자동화 | `integrations/premiere/uxp/silence-review/README.md`, UXP 조사 | 수동 단계 유지 | Premiere 27.0 UXP에는 Razor API가 없습니다. 패널은 런타임에 기능을 검사하고 마커만 넣은 REVIEW 사본을 만들며, 분할은 편집자가 수동으로 합니다. 다른 API로 대체하지 않습니다. |
@@ -52,6 +52,6 @@ UXP 조사 결과와 패널 코드를 기준으로 정리했습니다. “패널
 
 ## 4. 다음 행동
 
-1. #9~#14와 #16은 병합을 마쳤습니다. 리뷰 담당이 #15와 이 문서 PR(#17)을 재검토해 병합합니다.
+1. #9~#16은 병합을 마쳤습니다(#15 5d7c678). 리뷰 담당이 이 문서 PR(#17)을 확인해 병합합니다.
 2. 선생님이 병합된 `main`으로 [통합 실기 테스트 체크리스트](INTEGRATION_TEST_CHECKLIST.md)를 한 번에 진행합니다.
 3. 8번(`set_text` 계약)과 11번(JSX/CEP 도입 여부)은 실기 결과를 본 뒤 결정합니다.
