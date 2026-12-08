@@ -175,6 +175,76 @@ def test_export_never_writes_over_its_inputs(tmp_path):
     assert edit_map.read_bytes() == before
 
 
+def _race_after_check(monkeypatch, racer):
+    """Run ``racer`` after the destination check and before the commit."""
+    import vea.timeline_ir as timeline_ir
+
+    real_build = timeline_ir.build_timeline_ir
+
+    def build_then_race(project):
+        document = real_build(project)
+        racer()
+        return document
+
+    monkeypatch.setattr(timeline_ir, "build_timeline_ir", build_then_race)
+
+
+def _leftovers(directory: Path) -> list[str]:
+    return sorted(path.name for path in directory.iterdir() if path.name.startswith("."))
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_export_never_replaces_a_file_created_after_the_check(tmp_path, monkeypatch, hard_links):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = root / "04_ROUGHCUT" / "timeline_ir.json"
+    if not hard_links:
+        # File systems without hard links fall back to an exclusive create.
+        def no_link(*_args, **_kwargs):
+            raise PermissionError("hard links unsupported")
+
+        monkeypatch.setattr(os, "link", no_link)
+    _race_after_check(monkeypatch, lambda: target.write_bytes(b"other writer"))
+    assert main(["export-timeline-ir", str(root)]) == 1
+    assert target.read_bytes() == b"other writer"
+    assert _leftovers(target.parent) == []
+
+
+def test_overwrite_keeps_a_previous_export_changed_after_the_check(tmp_path, monkeypatch):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = root / "04_ROUGHCUT" / "timeline_ir.json"
+    assert main(["export-timeline-ir", str(root)]) == 0
+    changed = target.read_bytes().replace(b'"version"', b'"version" ', 1) + b"\n"
+    _race_after_check(monkeypatch, lambda: target.write_bytes(changed))
+    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
+    assert target.read_bytes() == changed
+    assert _leftovers(target.parent) == []
+
+
+def test_overwrite_keeps_a_file_that_replaced_the_previous_export(tmp_path, monkeypatch):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = root / "04_ROUGHCUT" / "timeline_ir.json"
+    assert main(["export-timeline-ir", str(root)]) == 0
+
+    def replace_with_other_file():
+        target.unlink()
+        target.write_bytes(b"not an export")
+
+    _race_after_check(monkeypatch, replace_with_other_file)
+    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
+    assert target.read_bytes() == b"not an export"
+    assert _leftovers(target.parent) == []
+
+
+def test_overwrite_still_replaces_an_unchanged_previous_export(tmp_path):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = root / "04_ROUGHCUT" / "timeline_ir.json"
+    assert main(["export-timeline-ir", str(root)]) == 0
+    target.write_bytes(target.read_bytes() + b"\n")  # still an earlier export
+    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 0
+    vea_contracts.validate_contract("TimelineIR", json.loads(target.read_text(encoding="utf-8")))
+    assert _leftovers(target.parent) == []
+
+
 @pytest.mark.parametrize(
     "clips",
     [

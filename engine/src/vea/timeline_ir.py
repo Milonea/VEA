@@ -10,12 +10,14 @@ It only reads project files and writes one new JSON file; media is untouched.
 from __future__ import annotations
 
 import json
+import os
+import uuid
 from pathlib import Path
 from typing import Any
 
 from .cfr import cfr_sidecar_path
-from .checkpoint import atomic_write_json
 from .output_guard import aliases, guard_outputs
+from .write_tracking import prepare_write
 
 
 def read_json(path: Path) -> Any:
@@ -160,10 +162,10 @@ def _is_within(path: Path, directory: Path) -> bool:
     return False
 
 
-def _is_previous_export(path: Path) -> bool:
+def _is_previous_export(payload: bytes) -> bool:
     try:
-        document = read_json(path)
-    except (OSError, ValueError):
+        document = json.loads(payload.decode("utf-8"))
+    except ValueError:
         return False
     return (
         isinstance(document, dict)
@@ -198,7 +200,12 @@ def _protected_paths(project: Path) -> list[Path]:
     return protected
 
 
-def _guard_timeline_output(project: Path, target: Path, overwrite: bool) -> None:
+def _guard_timeline_output(project: Path, target: Path, overwrite: bool) -> bytes | None:
+    """Check the destination and return the bytes of the export it may replace.
+
+    ``None`` means the destination was empty at check time, so the commit must
+    find it still empty. Bytes mean ``--overwrite`` may replace exactly them.
+    """
     if target.suffix.casefold() != ".json":
         raise TimelineExportError("TimelineIR 출력 확장자는 .json이어야 합니다.")
     if _is_within(target, project):
@@ -220,16 +227,128 @@ def _guard_timeline_output(project: Path, target: Path, overwrite: bool) -> None
         raise FileExistsError(f"기존 파일을 덮어쓰지 않았습니다: {target}. 교체하려면 --overwrite를 지정하세요.") from exc
     except ValueError as exc:
         raise TimelineExportError(f"입력·원본 파일을 출력으로 덮어쓸 수 없습니다: {exc}") from exc
-    if target.exists() and not _is_previous_export(target):
+    if not target.exists():
+        return None
+    previous = target.read_bytes()
+    if not _is_previous_export(previous):
         # --overwrite replaces only an earlier TimelineIR export. This also
         # catches hard links to project files that no path comparison can see.
         raise TimelineExportError(f"이전 TimelineIR 내보내기가 아닌 파일은 --overwrite로도 교체하지 않습니다: {target}")
+    return previous
+
+
+def _sibling(target: Path, kind: str) -> Path:
+    return target.with_name(f".{target.name}.{uuid.uuid4().hex}.{kind}")
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _write_new_file(path: Path, payload: bytes) -> None:
+    """Create ``path`` with O_EXCL; an existing file there is never opened."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        _unlink_quietly(path)
+        raise
+
+
+def _raced(target: Path) -> FileExistsError:
+    return FileExistsError(
+        f"확인 뒤 다른 작성자가 출력 파일을 만들었거나 바꿔서 쓰지 않았습니다: {target}. "
+        "그 파일은 그대로 두었습니다. 내용을 확인한 뒤 다시 실행하세요."
+    )
+
+
+def _publish_if_absent(staged: Path, target: Path, payload: bytes) -> None:
+    """Make ``target`` hold ``payload`` only if no file is at ``target`` now."""
+    try:
+        # A hard link never replaces an existing name, so a file another writer
+        # created after the check keeps its bytes and the link fails instead.
+        os.link(staged, target)
+        return
+    except FileExistsError:
+        raise _raced(target) from None
+    except (AttributeError, NotImplementedError, OSError):
+        pass
+    # File systems without hard links (FAT/exFAT, some network shares):
+    # an exclusive create is still never able to replace another file.
+    try:
+        _write_new_file(target, payload)
+    except FileExistsError:
+        raise _raced(target) from None
+
+
+def _commit(target: Path, payload: bytes, expected: bytes | None) -> None:
+    """Publish ``payload`` at ``target`` only if it still holds ``expected``.
+
+    ``expected`` is ``None`` when the destination was empty at check time.
+    A file that appears or changes after the check is left byte for byte.
+    """
+    prepare_write(target)
+    staged = _sibling(target, "tmp")
+    prepare_write(staged)
+    _write_new_file(staged, payload)
+    try:
+        if expected is None:
+            _publish_if_absent(staged, target, payload)
+            return
+        # Take the current name off the destination in one rename so nobody
+        # can change it under us, then compare it with what was checked.
+        aside = _sibling(target, "previous")
+        prepare_write(aside)
+        try:
+            os.rename(target, aside)
+        except FileNotFoundError:
+            raise _raced(target) from None
+        try:
+            unchanged = aside.read_bytes() == expected
+        except OSError:
+            unchanged = False
+        if not unchanged:
+            _restore(aside, target)
+            raise _raced(target)
+        try:
+            _publish_if_absent(staged, target, payload)
+        except BaseException:
+            _restore(aside, target)
+            raise
+        _unlink_quietly(aside)
+    finally:
+        _unlink_quietly(staged)
+
+
+def _restore(aside: Path, target: Path) -> None:
+    """Put a file moved aside back at ``target`` without replacing anything."""
+    try:
+        os.link(aside, target)
+    except OSError:
+        try:
+            if not os.path.lexists(target):
+                os.rename(aside, target)
+                return
+        except OSError:
+            pass
+        raise FileExistsError(
+            f"출력 자리에 다른 파일이 생겨 이전 파일을 되돌리지 못했습니다. 이전 파일은 {aside} 에 그대로 있습니다."
+        ) from None
+    _unlink_quietly(aside)
 
 
 def export_timeline_ir(root: str | Path, output: str | Path | None = None, overwrite: bool = False) -> Path:
     project = Path(root).expanduser().resolve()
     target = Path(output).expanduser().absolute() if output else project / "04_ROUGHCUT" / "timeline_ir.json"
-    _guard_timeline_output(project, target, overwrite)
+    expected = _guard_timeline_output(project, target, overwrite)
     document = build_timeline_ir(project)
-    atomic_write_json(target, document)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(document, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+    _commit(target, payload, expected)
     return target

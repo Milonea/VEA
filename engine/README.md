@@ -25,7 +25,7 @@ macOS 설치 스크립트는 기본적으로 개발 의존성만 설치하며 `-
 
 ## 공통 계약 내보내기
 
-`vea export-timeline-ir PROJECT`는 `prepare`가 만든 `04_ROUGHCUT/edit_map.json`을 공통 계약 `TimelineIR` v1(`contracts/schemas/contracts-v1.schema.json#/$defs/TimelineIR`)으로 `04_ROUGHCUT/timeline_ir.json`에 씁니다. V1 한 트랙과 원본 오디오 스트림마다 오디오 트랙 하나를 두고, 컷 위치는 정수 프레임과 유리수 FPS로 기록합니다. 원본 지문은 크기·수정 시각·해시만 남기고 로컬 절대 경로는 넣지 않습니다. `--output`으로 프로젝트의 원본이나 재개에 필요한 파일(`project.json`, `02_INSTRUCTIONS/request.json`, `03_ANALYSIS/*`, `edit_map.json`, CFR sidecar 등)을 가리키면 별칭 경로까지 거부하고, `--overwrite`는 이전 TimelineIR 내보내기만 교체합니다. 이 파일을 실제 Premiere 시퀀스로 만드는 host adapter는 아직 없으며, Premiere에는 지금처럼 `roughcut.xml`을 가져옵니다.
+`vea export-timeline-ir PROJECT`는 `prepare`가 만든 `04_ROUGHCUT/edit_map.json`을 공통 계약 `TimelineIR` v1(`contracts/schemas/contracts-v1.schema.json#/$defs/TimelineIR`)으로 `04_ROUGHCUT/timeline_ir.json`에 씁니다. V1 한 트랙과 원본 오디오 스트림마다 오디오 트랙 하나를 두고, 컷 위치는 정수 프레임과 유리수 FPS로 기록합니다. 원본 지문은 크기·수정 시각·해시만 남기고 로컬 절대 경로는 넣지 않습니다. `--output`으로 프로젝트의 원본이나 재개에 필요한 파일(`project.json`, `02_INSTRUCTIONS/request.json`, `03_ANALYSIS/*`, `edit_map.json`, CFR sidecar 등)을 가리키면 별칭 경로까지 거부하고, `--overwrite`는 이전 TimelineIR 내보내기만 교체합니다. 확인한 뒤 다른 작성자가 출력 자리에 파일을 만들거나 이전 내보내기를 바꾸면 쓰지 않고 오류를 내며, 그 파일의 바이트는 그대로 둡니다(새 출력은 하드 링크 또는 `O_EXCL` 생성으로만 확정). 이 파일을 실제 Premiere 시퀀스로 만드는 host adapter는 아직 없으며, Premiere에는 지금처럼 `roughcut.xml`을 가져옵니다.
 
 ## 안전 경계
 
