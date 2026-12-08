@@ -66,6 +66,8 @@ vea prepare --source <IT>\cfr_src.mp4 --instructions "00:00:01~00:00:05 유지`n
 | 3.5 | `vea verify <IT>\cfr_proj` → `vea report <IT>\cfr_proj` | 둘 다 코드 0, `10_REPORTS\validation.md`·`codex_handoff.md` 갱신 |
 | 3.6 | `vea export-timeline-ir <IT>\cfr_proj` | 코드 0, `04_ROUGHCUT\timeline_ir.json`. 트랙 `video-1`·`audio-1`·`audio-2`, 영상 클립 `(0,120)`·`(120,240)` 근처 정수 프레임, 파일 안에 로컬 절대 경로 없음 |
 | 3.7 | 같은 명령을 한 번 더 | 코드 1(기존 파일 보호), 파일 바이트 그대로 |
+| 3.7a | 같은 명령에 `--overwrite` | 코드 0, `timeline_ir.json` 교체. `04_ROUGHCUT\`에 `.timeline_ir.json.*.vea-tmp` 폴더가 남지 않음 |
+| 3.7b (선택) | FAT32·exFAT USB 같은 하드 링크 미지원 볼륨의 경로를 `--output`으로 지정 | 코드 1, `HardLinkUnsupportedError`와 다른 `--output` 경로 안내. 그 볼륨에 출력 파일과 임시 폴더가 생기지 않음 |
 | 3.8 | `cfr_src.mp4` SHA-256 재확인 | 2단계 값과 같음 |
 
 ## 4. VFR → CFR proxy 흐름 (A) — 개선 (b)(c) 확인
