@@ -2,7 +2,7 @@
 
 **상태:** 검증 대기 (`PENDING_HOST_VALIDATION`). 아래 기대 결과는 코드와 자동 테스트에서 끌어낸 예상값이며 실기 결과가 아닙니다. 실제 결과는 §9 기록표에만 적습니다.
 
-**전제:** 현재 `main`에는 PR #9~#13이 병합돼 있습니다(#13 병합 커밋 41dac12). #14(VFR 보이스 이어받기·표준 FPS), #15(`export-timeline-ir`), #16(Extension 등록기)과 이 문서 PR(#17)은 재검토 중입니다. 이 넷이 `main`에 병합된 뒤, 그 `main`을 받은 Windows PC에서 한 번에 진행합니다. 병합 전 `main`으로 하면 §1.3의 skip 수, §3.6~3.7, §4, §8.4의 기대 결과가 맞지 않습니다.
+**전제:** 현재 `main`에는 PR #9~#14와 #16이 병합돼 있습니다(#14 VFR 보이스 이어받기·표준 FPS 병합 커밋 ac3a6a4, #16 Extension 등록기 병합 커밋 acd7ead). #15(`export-timeline-ir`)와 이 문서 PR(#17)은 재검토 중입니다. 둘이 `main`에 병합된 뒤, 그 `main`을 받은 Windows PC에서 한 번에 진행합니다. #15 병합 전 `main`(acd7ead)으로 하면 §1.3의 skip 수(18개 대신 4개)와 §3.6~3.7의 기대 결과가 맞지 않습니다. §4와 §8.4는 acd7ead부터 맞습니다.
 
 **표기:** **A** = 명령만 실행하면 되는 자동 단계, **M** = 선생님이 Premiere 조작·청취·눈 확인을 해야 하는 수동 단계. 코드 `0`은 성공, `2`는 검토 보류(needs_review, 실패 아님), `1`은 오류입니다. 반환 코드는 PowerShell에서 `$LASTEXITCODE`로 확인합니다.
 
@@ -43,6 +43,8 @@ ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=1280x720:rate=30000/1001:durat
 # VFR: 앞 1초는 30fps, 이후 4프레임마다 1장, 원래 타임스탬프 유지, 오디오 2개
 ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=10" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=10" -f lavfi -i "sine=frequency=880:sample_rate=48000:duration=10" -map 0:v -map 1:a -map 2:a -vf "select='lt(n\,30)+not(mod(n\,4))'" -fps_mode vfr -c:v libx264 -pix_fmt yuv420p -c:a aac -t 10 vfr_src.mp4
 ```
+
+CFR 생성 명령은 리뷰에서 실행해 지정 구간(3~5초·11~13초)에 Mic만 무음이 되고 Game은 계속 소리가 나는 것을 확인했습니다. Windows 실기 결과는 아니므로 3.3에서 다시 들어 봅니다.
 
 | # | 확인 | 기대 결과 |
 | --- | --- | --- |
