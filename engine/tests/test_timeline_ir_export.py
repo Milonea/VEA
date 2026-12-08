@@ -189,59 +189,167 @@ def _race_after_check(monkeypatch, racer):
     monkeypatch.setattr(timeline_ir, "build_timeline_ir", build_then_race)
 
 
-def _leftovers(directory: Path) -> list[str]:
-    return sorted(path.name for path in directory.iterdir() if path.name.startswith("."))
+def _race_right_after_guard_outputs(monkeypatch, racer):
+    """Run ``racer`` the moment ``guard_outputs`` has passed."""
+    import vea.timeline_ir as timeline_ir
+
+    real_guard = timeline_ir.guard_outputs
+
+    def guard_then_race(*args, **kwargs):
+        real_guard(*args, **kwargs)
+        racer()
+
+    monkeypatch.setattr(timeline_ir, "guard_outputs", guard_then_race)
 
 
-@pytest.mark.parametrize("hard_links", [True, False])
+def _race_before_placing(monkeypatch, racer):
+    """Run ``racer`` once, just before the first no-clobber placement."""
+    import vea.timeline_ir as timeline_ir
+
+    real_place = timeline_ir._place_no_clobber
+    pending = [racer]
+
+    def race_then_place(source, destination):
+        if pending:
+            pending.pop()()
+        return real_place(source, destination)
+
+    monkeypatch.setattr(timeline_ir, "_place_no_clobber", race_then_place)
+
+
+def _without_hard_links(monkeypatch, hard_links: bool) -> None:
+    if hard_links:
+        return
+
+    # File systems without hard links fall back to an exclusive create.
+    def no_link(*_args, **_kwargs):
+        raise PermissionError("hard links unsupported")
+
+    monkeypatch.setattr(os, "link", no_link)
+
+
+def _leftovers(directory: Path) -> list[Path]:
+    return sorted(path for path in directory.iterdir() if path.name.startswith("."))
+
+
+def _exported(root: Path) -> Path:
+    assert main(["export-timeline-ir", str(root)]) == 0
+    return root / "04_ROUGHCUT" / "timeline_ir.json"
+
+
+def _other_valid_export(target: Path) -> bytes:
+    """A different, still valid TimelineIR export from another writer."""
+    document = json.loads(target.read_text(encoding="utf-8"))
+    document["metadata"]["other_writer"] = True
+    return json.dumps(document).encode("utf-8")
+
+
+def _assert_kept_aside(capsys, target: Path, expected: bytes) -> None:
+    """The file taken off ``target`` is kept, and the error names where."""
+    (work,) = _leftovers(target.parent)
+    kept = work / "previous.json"
+    assert sorted(path.name for path in work.iterdir()) == ["previous.json"]
+    assert kept.read_bytes() == expected
+    assert str(kept) in capsys.readouterr().err
+
+
+HARD_LINKS = pytest.mark.parametrize("hard_links", [True, False], ids=["link", "no-link"])
+
+
+@HARD_LINKS
 def test_export_never_replaces_a_file_created_after_the_check(tmp_path, monkeypatch, hard_links):
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
     target = root / "04_ROUGHCUT" / "timeline_ir.json"
-    if not hard_links:
-        # File systems without hard links fall back to an exclusive create.
-        def no_link(*_args, **_kwargs):
-            raise PermissionError("hard links unsupported")
-
-        monkeypatch.setattr(os, "link", no_link)
+    _without_hard_links(monkeypatch, hard_links)
     _race_after_check(monkeypatch, lambda: target.write_bytes(b"other writer"))
     assert main(["export-timeline-ir", str(root)]) == 1
     assert target.read_bytes() == b"other writer"
     assert _leftovers(target.parent) == []
 
 
-def test_overwrite_keeps_a_previous_export_changed_after_the_check(tmp_path, monkeypatch):
+@HARD_LINKS
+def test_default_export_never_replaces_a_valid_export_created_after_guarding(tmp_path, monkeypatch, hard_links):
+    # Without --overwrite the destination must still be empty at commit, even
+    # when what appeared there is itself a valid TimelineIR export.
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = root / "04_ROUGHCUT" / "timeline_ir.json"
-    assert main(["export-timeline-ir", str(root)]) == 0
-    changed = target.read_bytes().replace(b'"version"', b'"version" ', 1) + b"\n"
+    target = _exported(root)
+    racer = _other_valid_export(target)
+    target.unlink()
+    _without_hard_links(monkeypatch, hard_links)
+    _race_right_after_guard_outputs(monkeypatch, lambda: target.write_bytes(racer))
+    assert main(["export-timeline-ir", str(root)]) == 1
+    assert target.read_bytes() == racer
+    assert _leftovers(target.parent) == []
+
+
+@HARD_LINKS
+def test_overwrite_keeps_a_previous_export_changed_after_the_check(tmp_path, monkeypatch, hard_links):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = _exported(root)
+    changed = _other_valid_export(target)
+    _without_hard_links(monkeypatch, hard_links)
     _race_after_check(monkeypatch, lambda: target.write_bytes(changed))
     assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
     assert target.read_bytes() == changed
     assert _leftovers(target.parent) == []
 
 
-def test_overwrite_keeps_a_file_that_replaced_the_previous_export(tmp_path, monkeypatch):
+@HARD_LINKS
+def test_overwrite_keeps_a_file_that_replaced_the_previous_export(tmp_path, monkeypatch, hard_links):
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = root / "04_ROUGHCUT" / "timeline_ir.json"
-    assert main(["export-timeline-ir", str(root)]) == 0
+    target = _exported(root)
 
     def replace_with_other_file():
         target.unlink()
         target.write_bytes(b"not an export")
 
+    _without_hard_links(monkeypatch, hard_links)
     _race_after_check(monkeypatch, replace_with_other_file)
     assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
     assert target.read_bytes() == b"not an export"
     assert _leftovers(target.parent) == []
 
 
-def test_overwrite_still_replaces_an_unchanged_previous_export(tmp_path):
+@HARD_LINKS
+def test_restore_never_replaces_a_file_created_before_putting_back(tmp_path, monkeypatch, hard_links, capsys):
+    # The previous export changed after the check, so it must go back; but a
+    # third writer takes the name first. Restoring must not replace that file.
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = root / "04_ROUGHCUT" / "timeline_ir.json"
-    assert main(["export-timeline-ir", str(root)]) == 0
+    target = _exported(root)
+    changed = _other_valid_export(target)
+    _without_hard_links(monkeypatch, hard_links)
+    _race_after_check(monkeypatch, lambda: target.write_bytes(changed))
+    _race_before_placing(monkeypatch, lambda: target.write_bytes(b"third writer"))
+    capsys.readouterr()
+    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
+    assert target.read_bytes() == b"third writer"
+    _assert_kept_aside(capsys, target, changed)
+
+
+@HARD_LINKS
+def test_overwrite_keeps_both_files_when_the_name_is_taken_mid_replace(tmp_path, monkeypatch, hard_links, capsys):
+    # The previous export is unchanged and moved aside, then another writer
+    # takes the empty name before the new export lands.
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = _exported(root)
+    previous = target.read_bytes()
+    _without_hard_links(monkeypatch, hard_links)
+    _race_before_placing(monkeypatch, lambda: target.write_bytes(b"other writer"))
+    capsys.readouterr()
+    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
+    assert target.read_bytes() == b"other writer"
+    _assert_kept_aside(capsys, target, previous)
+
+
+@HARD_LINKS
+def test_overwrite_still_replaces_an_unchanged_previous_export(tmp_path, monkeypatch, hard_links):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = _exported(root)
     target.write_bytes(target.read_bytes() + b"\n")  # still an earlier export
+    _without_hard_links(monkeypatch, hard_links)
     assert main(["export-timeline-ir", str(root), "--overwrite"]) == 0
     vea_contracts.validate_contract("TimelineIR", json.loads(target.read_text(encoding="utf-8")))
+    assert not target.read_bytes().endswith(b"\n\n")
     assert _leftovers(target.parent) == []
 
 
