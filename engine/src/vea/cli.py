@@ -16,7 +16,7 @@ from .config import load_config as load_layered_config
 from .audio import build_voice_roughcut
 from .benchmark import benchmark_media, write_benchmark_report
 from .cfr import cfr_sidecar_path, create_cfr_proxy
-from .timeline_ir import export_timeline_ir
+from .timeline_ir import TimelineExportError, export_timeline_ir
 from .checkpoint import Checkpoint, atomic_write_json, atomic_write_text, canonical_hash, file_fingerprint
 from .disk_space import (
     disk_space_message,
@@ -2166,7 +2166,12 @@ def _command_report(args: argparse.Namespace) -> int:
 
 
 def _command_export_timeline_ir(args: argparse.Namespace) -> int:
-    target = export_timeline_ir(args.project_dir, args.output, overwrite=args.overwrite)
+    if args.overwrite:
+        raise TimelineExportError(
+            "export-timeline-ir --overwrite는 지원 중단됐습니다. TimelineIR는 같은 이름을 교체하지 않으니 "
+            "다른 이름이나 버전을 붙인 새 경로를 --output으로 지정하세요(예: 04_ROUGHCUT/timeline_ir_v2.json)."
+        )
+    target = export_timeline_ir(args.project_dir, args.output)
     print(f"TimelineIR v1: {target}")
     print("공통 계약 contracts-v1.schema.json#/$defs/TimelineIR 형식입니다. 원본 미디어와 러프컷 XML은 바꾸지 않았습니다.")
     return 0
@@ -2549,8 +2554,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     command = sub.add_parser("export-timeline-ir", help="러프컷 edit_map을 공통 TimelineIR v1 JSON으로 내보내기")
     command.add_argument("project_dir")
-    command.add_argument("--output", help="기본값: PROJECT/04_ROUGHCUT/timeline_ir.json")
-    command.add_argument("--overwrite", action="store_true", help="기존 TimelineIR JSON 교체 허용")
+    command.add_argument("--output", help="새로 만들 경로. 기본값: PROJECT/04_ROUGHCUT/timeline_ir.json (이미 있으면 거부)")
+    command.add_argument("--overwrite", action="store_true", help="지원 중단: 같은 이름은 교체하지 않습니다. 새 경로를 --output으로 지정하세요")
     command.set_defaults(handler=_command_export_timeline_ir)
     command = sub.add_parser("report", help="프로젝트 체크포인트와 결과 요약")
     command.add_argument("project_dir")

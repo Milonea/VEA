@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -72,20 +73,26 @@ def test_export_is_a_valid_shared_timeline_ir(tmp_path):
     assert "/local/only" not in json.dumps(document)
 
 
-def test_export_refuses_to_overwrite_without_flag(tmp_path):
+def test_export_never_replaces_an_existing_name(tmp_path):
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
     target = root / "04_ROUGHCUT" / "timeline_ir.json"
-    target.write_text("keep", encoding="utf-8")
-    assert main(["export-timeline-ir", str(root)]) == 1
-    assert target.read_text(encoding="utf-8") == "keep"
-    # --overwrite replaces only an earlier TimelineIR export, never other files.
-    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
-    assert target.read_text(encoding="utf-8") == "keep"
-    target.unlink()
     assert main(["export-timeline-ir", str(root)]) == 0
+    first = target.read_bytes()
+    # Even an earlier TimelineIR export is never replaced; a new name is used.
     assert main(["export-timeline-ir", str(root)]) == 1
-    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 0
-    vea_contracts.validate_contract("TimelineIR", json.loads(target.read_text(encoding="utf-8")))
+    assert target.read_bytes() == first
+    versioned = root / "04_ROUGHCUT" / "timeline_ir_v2.json"
+    assert main(["export-timeline-ir", str(root), "--output", str(versioned)]) == 0
+    vea_contracts.validate_contract("TimelineIR", json.loads(versioned.read_text(encoding="utf-8")))
+
+
+def test_overwrite_flag_is_refused_as_withdrawn(tmp_path, capsys):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = root / "04_ROUGHCUT" / "timeline_ir.json"
+    capsys.readouterr()
+    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
+    assert "지원 중단" in capsys.readouterr().err
+    assert not target.exists()
 
 
 def _resume_files(root: Path) -> dict[str, Path]:
@@ -144,7 +151,7 @@ def test_export_never_replaces_originals_or_resume_files(tmp_path, protected, al
         os.link(target_file, target)
     else:
         target = target_file.with_name(target_file.name.upper())
-    assert main(["export-timeline-ir", str(root), "--output", str(target), "--overwrite"]) == 1
+    assert main(["export-timeline-ir", str(root), "--output", str(target)]) == 1
     assert {name: path.read_bytes() for name, path in files.items()} == snapshot
 
 
@@ -173,7 +180,7 @@ def test_export_never_writes_over_its_inputs(tmp_path):
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
     edit_map = root / "04_ROUGHCUT" / "edit_map.json"
     before = edit_map.read_bytes()
-    assert main(["export-timeline-ir", str(root), "--output", str(edit_map), "--overwrite"]) == 1
+    assert main(["export-timeline-ir", str(root), "--output", str(edit_map)]) == 1
     assert edit_map.read_bytes() == before
 
 
@@ -204,8 +211,8 @@ def _race_right_after_guard_outputs(monkeypatch, racer):
     monkeypatch.setattr(timeline_ir, "guard_outputs", guard_then_race)
 
 
-def _race_before_placing(monkeypatch, racer, target: Path):
-    """Run ``racer`` once, just before the first placement at ``target``."""
+def _race_before_publishing(monkeypatch, racer, target: Path):
+    """Run ``racer`` once, just before the hard link that publishes ``target``."""
     import vea.timeline_ir as timeline_ir
 
     real_place = timeline_ir._place_no_clobber
@@ -242,40 +249,105 @@ def _fail_fsync(*_args, **_kwargs):
     raise OSError(errno.EIO, "fsync failed")
 
 
+class _FailingHandle(io.BufferedWriter):
+    def write(self, _data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
 def _fdopen_failing_writes(fd, mode="r", *args, **kwargs):
     if "w" in mode:
         return _FailingHandle(io.FileIO(fd, "w"))
     return os.fdopen(fd, mode, *args, **kwargs)
 
 
-class _FailingHandle(io.BufferedWriter):
-    def write(self, _data):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-
 def _leftovers(directory: Path) -> list[Path]:
     return sorted(path for path in directory.iterdir() if path.name.startswith("."))
 
 
-def _exported(root: Path) -> Path:
+def _run_with_time_limit(argv: list[str], seconds: float = 10.0) -> int:
+    """Run the CLI in a thread; a call that blocks (e.g. opening a FIFO) fails the test."""
+    result: list[int] = []
+    worker = threading.Thread(target=lambda: result.append(main(argv)), daemon=True)
+    worker.start()
+    worker.join(seconds)
+    assert not worker.is_alive(), f"export-timeline-ir did not return within {seconds}s"
+    return result[0]
+
+
+def _make_fifo(path: Path) -> None:
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFO는 POSIX 전용입니다")
+    os.mkfifo(path)
+
+
+def _make_symlink(path: Path, to: Path) -> None:
+    from test_output_guard import symlink_or_skip
+
+    symlink_or_skip(path, to)
+
+
+@pytest.mark.parametrize("flags", [[], ["--overwrite"]], ids=["default", "withdrawn-overwrite"])
+@pytest.mark.parametrize("kind", ["file", "fifo", "symlink-to-file", "dangling-symlink"])
+def test_occupied_destination_is_refused_without_opening_it(tmp_path, kind, flags):
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = root / "04_ROUGHCUT" / "timeline_ir.json"
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_bytes(b"pointed-to bytes")
+    if kind == "file":
+        target.write_bytes(b"existing bytes")
+    elif kind == "fifo":
+        _make_fifo(target)  # no writer: opening it for reading would block
+    elif kind == "symlink-to-file":
+        _make_symlink(target, elsewhere)
+    else:
+        _make_symlink(target, tmp_path / "missing.json")
+    before = os.lstat(target)
+    assert _run_with_time_limit(["export-timeline-ir", str(root), *flags]) == 1
+    after = os.lstat(target)
+    assert (after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_mode,
+        before.st_size,
+        before.st_mtime_ns,
+    )
+    if kind == "file":
+        assert target.read_bytes() == b"existing bytes"
+    assert elsewhere.read_bytes() == b"pointed-to bytes"
+    assert _leftovers(target.parent) == []
+
+
+@pytest.mark.parametrize("moment", ["after-check", "before-publish"])
+@pytest.mark.parametrize("flags", [[], ["--overwrite"]], ids=["default", "withdrawn-overwrite"])
+def test_bytes_written_through_an_open_handle_survive_an_export_attempt(tmp_path, monkeypatch, flags, moment):
+    # Another program keeps an earlier export open and writes through it while
+    # the export runs (before-publish is where the withdrawn same-name replace
+    # used to unlink it). The file keeps its name (link count 1) and every byte.
+    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
+    target = root / "04_ROUGHCUT" / "timeline_ir.json"
     assert main(["export-timeline-ir", str(root)]) == 0
-    return root / "04_ROUGHCUT" / "timeline_ir.json"
+    expected = target.read_bytes()
+    with open(target, "r+b") as handle:
 
+        def append(marker: bytes):
+            def write():
+                nonlocal expected
+                handle.seek(0, os.SEEK_END)
+                handle.write(marker)
+                handle.flush()
+                expected += marker
 
-def _other_valid_export(target: Path) -> bytes:
-    """A different, still valid TimelineIR export from another writer."""
-    document = json.loads(target.read_text(encoding="utf-8"))
-    document["metadata"]["other_writer"] = True
-    return json.dumps(document).encode("utf-8")
+            return write
 
-
-def _assert_kept_aside(err: str, target: Path, expected: bytes) -> None:
-    """The file taken off ``target`` is kept, and the error names its absolute path."""
-    (work,) = _leftovers(target.parent)
-    kept = (work / "previous.json").resolve()
-    assert sorted(path.name for path in work.iterdir()) == ["previous.json"]
-    assert kept.read_bytes() == expected
-    assert str(kept) in err and "원인:" in err
+        if moment == "after-check":
+            _race_after_check(monkeypatch, append(b" after-check"))
+        else:
+            _race_before_publishing(monkeypatch, append(b" before-publish"), target)
+        assert main(["export-timeline-ir", str(root), *flags]) == 1
+        append(b" after-export")()
+        os.fsync(handle.fileno())
+        assert os.fstat(handle.fileno()).st_nlink == 1
+    assert target.read_bytes() == expected
+    assert _leftovers(target.parent) == []
 
 
 def test_export_never_replaces_a_file_created_after_the_check(tmp_path, monkeypatch):
@@ -287,170 +359,56 @@ def test_export_never_replaces_a_file_created_after_the_check(tmp_path, monkeypa
     assert _leftovers(target.parent) == []
 
 
-@pytest.mark.parametrize("flags", [[], ["--overwrite"]], ids=["default", "overwrite-empty-at-check"])
-def test_new_file_export_never_replaces_a_valid_export_created_after_guarding(tmp_path, monkeypatch, flags):
-    # A destination that was empty at check time is a new-file export, with or
-    # without --overwrite: even a valid TimelineIR appearing there is kept.
+def test_export_never_replaces_a_valid_export_created_right_after_guarding(tmp_path, monkeypatch):
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = _exported(root)
-    racer = _other_valid_export(target)
-    target.unlink()
+    target = root / "04_ROUGHCUT" / "timeline_ir.json"
+    other = root / "04_ROUGHCUT" / "other.json"
+    assert main(["export-timeline-ir", str(root), "--output", str(other)]) == 0
+    racer = other.read_bytes().replace(b'"version"', b'"version" ', 1)
     _race_right_after_guard_outputs(monkeypatch, lambda: target.write_bytes(racer))
-    assert main(["export-timeline-ir", str(root), *flags]) == 1
+    assert main(["export-timeline-ir", str(root)]) == 1
     assert target.read_bytes() == racer
     assert _leftovers(target.parent) == []
 
 
-@pytest.mark.parametrize("flags", [[], ["--overwrite"]], ids=["default", "overwrite-empty-at-check"])
-def test_new_file_export_never_replaces_a_file_created_just_before_publishing(tmp_path, monkeypatch, flags):
+def test_export_never_replaces_a_file_created_just_before_publishing(tmp_path, monkeypatch):
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
     target = root / "04_ROUGHCUT" / "timeline_ir.json"
-    _race_before_placing(monkeypatch, lambda: target.write_bytes(b"other writer"), target)
-    assert main(["export-timeline-ir", str(root), *flags]) == 1
+    holder = {}
+
+    def racer():
+        target.write_bytes(b"other writer")
+        holder["inode"] = os.stat(target).st_ino
+
+    _race_before_publishing(monkeypatch, racer, target)
+    assert main(["export-timeline-ir", str(root)]) == 1
     assert target.read_bytes() == b"other writer"
+    assert os.stat(target).st_ino == holder["inode"]
     assert _leftovers(target.parent) == []
 
 
-def test_overwrite_keeps_a_previous_export_changed_after_the_check(tmp_path, monkeypatch):
-    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = _exported(root)
-    changed = _other_valid_export(target)
-    _race_after_check(monkeypatch, lambda: target.write_bytes(changed))
-    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
-    assert target.read_bytes() == changed
-    assert _leftovers(target.parent) == []
-
-
-def test_overwrite_refuses_a_different_file_with_the_same_bytes(tmp_path, monkeypatch):
-    # Same bytes but another file (new inode) is not the file that was checked.
-    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = _exported(root)
-    previous = target.read_bytes()
-    swapped = {}
-
-    def swap_for_identical_copy():
-        target.unlink()
-        target.write_bytes(previous)
-        swapped["inode"] = os.stat(target).st_ino
-
-    _race_after_check(monkeypatch, swap_for_identical_copy)
-    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
-    assert target.read_bytes() == previous
-    assert os.stat(target).st_ino == swapped["inode"]
-    assert _leftovers(target.parent) == []
-
-
-def test_overwrite_keeps_a_file_that_replaced_the_previous_export(tmp_path, monkeypatch):
-    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = _exported(root)
-
-    def replace_with_other_file():
-        target.unlink()
-        target.write_bytes(b"not an export")
-
-    _race_after_check(monkeypatch, replace_with_other_file)
-    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
-    assert target.read_bytes() == b"not an export"
-    assert _leftovers(target.parent) == []
-
-
-def test_restore_never_replaces_a_file_created_before_putting_back(tmp_path, monkeypatch, capsys):
-    # The previous export changed after the check, so it must go back; but a
-    # third writer takes the name first. Both files are kept.
-    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = _exported(root)
-    changed = _other_valid_export(target)
-    _race_after_check(monkeypatch, lambda: target.write_bytes(changed))
-    _race_before_placing(monkeypatch, lambda: target.write_bytes(b"third writer"), target)
-    capsys.readouterr()
-    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
-    assert target.read_bytes() == b"third writer"
-    _assert_kept_aside(capsys.readouterr().err, target, changed)
-
-
-def test_overwrite_keeps_both_files_when_the_name_is_taken_mid_replace(tmp_path, monkeypatch, capsys):
-    # The previous export is unchanged and moved aside, then another writer
-    # takes the empty name before the new export lands.
-    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = _exported(root)
-    previous = target.read_bytes()
-    _race_before_placing(monkeypatch, lambda: target.write_bytes(b"other writer"), target)
-    capsys.readouterr()
-    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
-    assert target.read_bytes() == b"other writer"
-    _assert_kept_aside(capsys.readouterr().err, target, previous)
-
-
-def test_overwrite_keeps_the_previous_file_when_putting_back_fails(tmp_path, monkeypatch, capsys):
-    # Publishing and putting back both fail for a reason other than a racer.
-    import vea.timeline_ir as timeline_ir
-
-    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = _exported(root)
-    previous = target.read_bytes()
-    real_place = timeline_ir._place_no_clobber
-
-    def place(source, destination):
-        if Path(destination) == target:
-            raise OSError(errno.EIO, "Input/output error")
-        return real_place(source, destination)
-
-    monkeypatch.setattr(timeline_ir, "_place_no_clobber", place)
-    capsys.readouterr()
-    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 1
-    assert not target.exists()
-    err = capsys.readouterr().err
-    _assert_kept_aside(err, target, previous)
-    assert "Input/output error" in err
-
-
-@pytest.mark.parametrize("existing", [False, True], ids=["new-file", "overwrite"])
-def test_volume_without_hard_links_is_refused_untouched(tmp_path, monkeypatch, capsys, existing):
+def test_volume_without_hard_links_is_refused(tmp_path, monkeypatch, capsys):
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
     target = root / "04_ROUGHCUT" / "timeline_ir.json"
-    if existing:
-        _exported(root)
-        before = (target.read_bytes(), os.stat(target).st_ino)
     _without_hard_links(monkeypatch)
     capsys.readouterr()
-    assert main(["export-timeline-ir", str(root), *(["--overwrite"] if existing else [])]) == 1
+    assert main(["export-timeline-ir", str(root)]) == 1
     err = capsys.readouterr().err
     assert "하드 링크" in err and "--output" in err
-    if existing:
-        assert (target.read_bytes(), os.stat(target).st_ino) == before
-    else:
-        assert not target.exists()
+    assert not target.exists()
     assert _leftovers(target.parent) == []
 
 
-@pytest.mark.parametrize("existing", [False, True], ids=["new-file", "overwrite"])
 @pytest.mark.parametrize("failure", ["write", "fsync"])
-def test_failed_work_file_write_leaves_the_destination_untouched(tmp_path, monkeypatch, existing, failure):
+def test_failed_work_file_write_publishes_nothing(tmp_path, monkeypatch, failure):
     import vea.timeline_ir as timeline_ir
 
     root = _project(tmp_path, [_clip(0, 30, 0, 1)])
     target = root / "04_ROUGHCUT" / "timeline_ir.json"
-    before = None
-    if existing:
-        _exported(root)
-        before = (target.read_bytes(), os.stat(target).st_ino)
     override = {"fsync": _fail_fsync} if failure == "fsync" else {"fdopen": _fdopen_failing_writes}
     monkeypatch.setattr(timeline_ir, "os", _PatchedOs(**override))
-    assert main(["export-timeline-ir", str(root), *(["--overwrite"] if existing else [])]) == 1
-    if existing:
-        assert (target.read_bytes(), os.stat(target).st_ino) == before
-    else:
-        assert not target.exists()
-    assert _leftovers(target.parent) == []
-
-
-def test_overwrite_still_replaces_an_unchanged_previous_export(tmp_path):
-    root = _project(tmp_path, [_clip(0, 30, 0, 1)])
-    target = _exported(root)
-    target.write_bytes(target.read_bytes() + b"\n")  # still an earlier export
-    assert main(["export-timeline-ir", str(root), "--overwrite"]) == 0
-    vea_contracts.validate_contract("TimelineIR", json.loads(target.read_text(encoding="utf-8")))
-    assert not target.read_bytes().endswith(b"\n\n")
+    assert main(["export-timeline-ir", str(root)]) == 1
+    assert not target.exists()
     assert _leftovers(target.parent) == []
 
 
