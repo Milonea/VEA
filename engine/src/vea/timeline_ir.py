@@ -9,10 +9,12 @@ It only reads project files and writes one new JSON file; media is untouched.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -201,11 +203,46 @@ def _protected_paths(project: Path) -> list[Path]:
     return protected
 
 
-def _guard_timeline_output(project: Path, target: Path, overwrite: bool) -> bytes | None:
-    """Check the destination and return the bytes of the export it may replace.
+@dataclass(frozen=True)
+class _CheckedFile:
+    """The regular file ``--overwrite`` may replace: its identity and bytes."""
 
-    ``None`` means the destination was empty at check time, so the commit must
-    find it still empty. Bytes mean ``--overwrite`` may replace exactly them.
+    device: int
+    inode: int
+    payload: bytes
+
+
+def _identity(info: os.stat_result) -> tuple[int, int]:
+    return info.st_dev, info.st_ino
+
+
+def _read_checked(path: Path) -> _CheckedFile | None:
+    """Read a regular file and its identity from one open handle.
+
+    ``None`` when nothing is at ``path``. A symlink or any non-regular entry
+    is refused rather than followed.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise TimelineExportError(f"출력 대상은 일반 파일이어야 합니다: {path} ({exc})") from exc
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise TimelineExportError(f"출력 대상은 일반 파일이어야 합니다: {path}")
+        device, inode = _identity(info)
+        return _CheckedFile(device, inode, handle.read())
+
+
+def _guard_timeline_output(project: Path, target: Path, overwrite: bool) -> _CheckedFile | None:
+    """Check the destination and return the file ``--overwrite`` may replace.
+
+    ``None`` fixes the export as a new file: without ``--overwrite``, and also
+    with it when nothing was at the destination at check time. The commit then
+    publishes only into an empty name.
     """
     if target.suffix.casefold() != ".json":
         raise TimelineExportError("TimelineIR 출력 확장자는 .json이어야 합니다.")
@@ -222,6 +259,9 @@ def _guard_timeline_output(project: Path, target: Path, overwrite: bool) -> byte
                 f"프로젝트 원본·재개 파일 자리에는 TimelineIR를 쓰지 않습니다: {target}. "
                 "프로젝트 안에서는 04_ROUGHCUT/timeline_ir.json 같은 새 JSON만 출력할 수 있습니다."
             )
+    # The first and only look at the destination decides the mode: empty now
+    # means a new-file export even with --overwrite, whatever appears later.
+    checked = _read_checked(target) if overwrite else None
     try:
         guard_outputs([target], _protected_paths(project), overwrite=overwrite)
     except FileExistsError as exc:
@@ -232,124 +272,161 @@ def _guard_timeline_output(project: Path, target: Path, overwrite: bool) -> byte
         # Without --overwrite the commit must find the destination empty, even
         # if a valid export appears there after the check above.
         return None
-    try:
-        previous = target.read_bytes()
-    except FileNotFoundError:
+    if checked is None:
         return None
-    if not _is_previous_export(previous):
+    if not _is_previous_export(checked.payload):
         # --overwrite replaces only an earlier TimelineIR export. This also
         # catches hard links to project files that no path comparison can see.
         raise TimelineExportError(f"이전 TimelineIR 내보내기가 아닌 파일은 --overwrite로도 교체하지 않습니다: {target}")
-    return previous
+    return checked
 
 
 def _write_new_file(path: Path, payload: bytes) -> None:
-    """Create ``path`` with O_EXCL; an existing file there is never opened."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except BaseException:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-        raise
+    """Write a work file inside the private work directory, then fsync it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+class HardLinkUnsupportedError(TimelineExportError):
+    """The output volume cannot publish a file only into an empty name."""
 
 
 def _place_no_clobber(source: Path, destination: Path) -> None:
-    """Give ``destination`` the bytes of ``source`` only if no entry is there.
+    """Give ``destination`` the finished file ``source`` only if the name is free.
 
     The single way this module puts a file at a user-visible path, for both a
-    new export and putting a previous file back. A hard link, or an O_EXCL
-    create where links are unsupported, fails with ``FileExistsError`` instead
-    of replacing whatever another writer created; nothing checks first and
-    then acts.
+    new export and putting a previous file back. A hard link never replaces an
+    existing entry and never exposes a half-written file. There is no fallback:
+    a volume without hard links is refused instead of written to directly.
     """
     try:
         os.link(source, destination)
-        return
     except FileExistsError:
         raise
-    except (AttributeError, NotImplementedError, OSError):
-        pass
-    # File systems without hard links (FAT/exFAT, some network shares).
-    _write_new_file(destination, source.read_bytes())
+    except (AttributeError, NotImplementedError, OSError) as exc:
+        if isinstance(exc, OSError) and not _means_no_hard_links(exc):
+            raise
+        raise HardLinkUnsupportedError(
+            f"출력 폴더의 볼륨이 하드 링크를 지원하지 않아 쓰지 않았습니다: {destination.parent} ({exc}). "
+            "빈 자리에만 완성된 파일을 놓을 수 없는 볼륨입니다. "
+            "NTFS·APFS·ext4 같은 볼륨의 다른 경로를 --output으로 지정하세요."
+        ) from exc
 
 
-def _raced(target: Path, kept: Path | None = None) -> FileExistsError:
-    message = (
-        f"확인 뒤 다른 작성자가 출력 파일을 만들었거나 바꿔서 쓰지 않았습니다: {target}. "
-        "그 자리의 파일은 그대로 두었습니다."
+_NO_LINK_ERRNOS = frozenset(
+    code
+    for code in (
+        getattr(errno, "EPERM", None),
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "ENOSYS", None),
+        getattr(errno, "EMLINK", None),
+        getattr(errno, "EXDEV", None),
+        getattr(errno, "EINVAL", None),
     )
-    if kept is not None:
-        message += f" 원래 있던 파일은 덮어쓰지 않고 {kept} 에 보존했습니다."
-    return FileExistsError(message + " 내용을 확인한 뒤 다시 실행하세요.")
+    if code is not None
+)
+# Windows: ERROR_INVALID_FUNCTION (FAT/exFAT), ERROR_NOT_SAME_DEVICE,
+# ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER.
+_NO_LINK_WINERRORS = frozenset({1, 17, 50, 87})
 
 
-def _regular_bytes(path: Path) -> bytes | None:
-    """Bytes of ``path`` if it is a regular file (never following a symlink)."""
+def _means_no_hard_links(exc: OSError) -> bool:
+    winerror = getattr(exc, "winerror", None)
+    if winerror is not None:
+        return winerror in _NO_LINK_WINERRORS
+    return exc.errno in _NO_LINK_ERRNOS
+
+
+def _raced(target: Path) -> FileExistsError:
+    return FileExistsError(
+        f"확인 뒤 다른 작성자가 출력 파일을 만들었거나 바꿔서 쓰지 않았습니다: {target}. "
+        "그 자리의 파일은 그대로 두었습니다. 내용을 확인한 뒤 다시 실행하세요."
+    )
+
+
+class PreservedPreviousError(FileExistsError):
+    """The previous file was moved aside and could not be put back safely."""
+
+
+def _matches(path: Path, checked: _CheckedFile) -> bool:
+    """True when ``path`` is the same regular file, with the same bytes, as checked."""
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            return None
-        return path.read_bytes()
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or _identity(info) != (checked.device, checked.inode):
+            return False
+        return path.read_bytes() == checked.payload
     except OSError:
-        return None
+        return False
 
 
-def _commit(target: Path, payload: bytes, expected: bytes | None) -> None:
-    """Publish ``payload`` at ``target`` only if it still holds ``expected``.
+def _commit(target: Path, payload: bytes, expected: _CheckedFile | None) -> None:
+    """Publish ``payload`` at ``target`` only into an empty name or over ``expected``.
 
-    ``expected`` is ``None`` when the destination must be empty. A file that
-    appears at ``target`` or changes there after the check keeps its bytes.
-    Work files live in a private directory from ``mkdtemp`` next to
-    ``target``, so the one rename below can never land on another file.
+    The finished, fsynced file is staged in a private ``mkdtemp`` directory
+    next to ``target`` and only ever reaches ``target`` by hard link. With
+    ``expected`` the previous file is first renamed into that private
+    directory (a name nobody else can hold) and compared by identity and
+    bytes. Nothing at ``target`` is ever written to, truncated or deleted.
     """
     prepare_write(target)
     work = Path(tempfile.mkdtemp(prefix=f".{target.name}.", suffix=".vea-tmp", dir=target.parent))
     prepare_write(work)
     staged = work / "new.json"
     previous = work / "previous.json"
-    keep_work = False
+    keep_previous = False
     try:
         _write_new_file(staged, payload)
+        # Learn that the volume links before anything at ``target`` moves.
+        _place_no_clobber(staged, work / "link-probe.json")
         if expected is None:
             try:
                 _place_no_clobber(staged, target)
             except FileExistsError:
                 raise _raced(target) from None
             return
-        # Take the name off the destination in one rename so nobody can change
-        # it under us, then compare what was taken with the checked bytes.
         try:
             os.rename(target, previous)
         except FileNotFoundError:
             raise _raced(target) from None
-        if _regular_bytes(previous) == expected:
+        # From here the moved file is kept unless it is safely replaced or put
+        # back, so even an unexpected error never loses it.
+        keep_previous = True
+        publish_error: BaseException | None = None
+        if _matches(previous, expected):
             try:
                 _place_no_clobber(staged, target)
+                keep_previous = False
                 return
-            except FileExistsError:
-                pass
-        # Changed after the check, or a new file took the name: put the old
-        # file back without replacing anything, or keep it and say where.
+            except (OSError, TimelineExportError) as exc:
+                publish_error = exc
+        # Changed, substituted, or a new file took the name in between: put
+        # the moved file back into the empty name, or keep both and say where.
         try:
             _place_no_clobber(previous, target)
-        except OSError:
-            keep_work = True
-            raise _raced(target, previous) from None
+        except (OSError, TimelineExportError) as exc:
+            cause = "출력 자리에 다른 작성자의 파일이 생겼습니다" if isinstance(exc, FileExistsError) else str(exc)
+            raise PreservedPreviousError(
+                f"출력 파일을 교체하지도 되돌리지도 못했습니다: {target}. 원인: {cause}. "
+                f"옮겨 둔 이전 파일은 {previous.resolve()} 에 그대로 보존했고, "
+                "출력 자리에 있는 파일도 건드리지 않았습니다."
+            ) from None
+        keep_previous = False
+        if publish_error is not None and not isinstance(publish_error, FileExistsError):
+            raise publish_error
         raise _raced(target)
     finally:
-        for leftover in (staged, previous):
-            if keep_work and leftover == previous:
+        for leftover in (staged, work / "link-probe.json", previous):
+            if keep_previous and leftover == previous:
                 continue
             try:
                 os.unlink(leftover)
             except FileNotFoundError:
                 pass
-        if not keep_work:
+        if not keep_previous:
             try:
                 os.rmdir(work)
             except OSError:
