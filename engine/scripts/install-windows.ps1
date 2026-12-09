@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$WithWhisper,
     [switch]$WithCuda,
     [switch]$WithDev
@@ -78,7 +78,7 @@ if ($WithCuda) {
 } else {
     Write-Host "가벼운 기본 설치를 완료했습니다. Whisper와 CUDA는 요청한 경우에만 설치됩니다."
 }
-& $VeaExe doctor
+& $VeaExe doctor --json
 if ($LASTEXITCODE -ne 0) {
     throw "vea doctor에서 오류가 발생했습니다."
 }
