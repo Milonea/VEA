@@ -75,6 +75,12 @@ function stageIsCompletedInsert(stage) {
   return isPlainObject(stage) && stage.ok === true && (stage.stage === "insert" || stage.name === "insert");
 }
 
+// Evidence that a clip which may have been inserted is gone: the rollback
+// completed, or a timeline readback confirmed it is absent (readback: "absent").
+function hasNoResidualEvidence(record) {
+  return isPlainObject(record) && (record.status === "completed" || record.readback === "absent");
+}
+
 /**
  * Decide what a failed host write may have left on the timeline.
  *
@@ -82,8 +88,9 @@ function stageIsCompletedInsert(stage) {
  * confirmed nothing was inserted) or null (unknown, e.g. the host threw). Only
  * inserted === false may claim residual_mutation "none" without a rollback
  * record. Once a clip may exist, a missing rollback record or one that only
- * says "not_needed" is not evidence that the clip is gone, so the state is
- * "unknown" and the user must inspect the timeline before retrying.
+ * says "not_needed" is not evidence that the clip is gone, and "none" is kept
+ * only with a completed rollback or a readback of "absent"; otherwise the state
+ * is "unknown" and the user must inspect the timeline before retrying.
  */
 function normalizeInsertFailure({ inserted, rollback, residualMutation, sourceMutations, diagnostic }) {
   const insertedState = inserted === true || inserted === false ? inserted : null;
@@ -103,6 +110,10 @@ function normalizeInsertFailure({ inserted, rollback, residualMutation, sourceMu
   if (!mayHaveInserted && residual !== "none" && !RECORDED_ROLLBACK_STATUSES.includes(record.status)) {
     record.status = "unavailable";
   }
+  // After a possible insert, "none" needs evidence: a completed rollback or an
+  // explicit readback that found no residual clip. A bare "none" next to a
+  // failed or unavailable rollback is only a claim, so it becomes "unknown".
+  if (mayHaveInserted && residual === "none" && !hasNoResidualEvidence(record)) residual = "unknown";
   record.residual_mutation = residual;
   return {
     inserted: insertedState,

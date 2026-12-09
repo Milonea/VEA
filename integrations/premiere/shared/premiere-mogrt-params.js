@@ -20,7 +20,10 @@
  * Fail-closed rules: a name or fallback that matches more than one parameter is
  * ambiguous and is not written; applyParamUpdates refuses to write while any
  * control is missing or ambiguous unless allowPartial is true; every written
- * value is read back and a mismatch throws.
+ * value is read back and a mismatch throws. Turning off time variation and
+ * writing values are two host transactions, so a failure after the first one
+ * reports in error.details what stayed changed (time_varying_changed), the
+ * residual_mutation ("present", "none" or "unknown") and user_action_required.
  */
 
 function paramError(code, message, details = {}) {
@@ -137,14 +140,51 @@ function createMogrtParamService({ zeroTime, runTransaction } = {}) {
 
     // createSetValueAction works only on parameters that are not time-varying,
     // so turn time variation off first in its own transaction.
-    const varying = prepared.updates.map(({ param }) => param).filter((param) => typeof param.isTimeVarying === "function" && param.isTimeVarying());
+    const varying = prepared.updates.filter(({ param }) => typeof param.isTimeVarying === "function" && param.isTimeVarying());
+    const fixedLabels = [];
     if (varying.length) {
-      const fixed = runTransaction(project, `${label}: fix time-varying parameters`, () => varying.map((param) => param.createSetTimeVaryingAction(false)));
-      if (fixed === false) throw paramError("MOGRT_TIME_VARYING_REJECTED", `${label}: Premiere rejected turning off time variation`);
+      let fixed;
+      try {
+        fixed = runTransaction(project, `${label}: fix time-varying parameters`, () => varying.map(({ param }) => param.createSetTimeVaryingAction(false)));
+      } catch (error) {
+        // The host may have applied part of the transaction before throwing.
+        throw paramError("MOGRT_TIME_VARYING_FAILED", `${label}: turning off time variation failed`, {
+          stage: "time_varying",
+          residual_mutation: "unknown",
+          time_varying_changed: varying.map((update) => update.label),
+          user_action_required: true
+        });
+      }
+      if (fixed === false) {
+        throw paramError("MOGRT_TIME_VARYING_REJECTED", `${label}: Premiere rejected turning off time variation`, {
+          stage: "time_varying",
+          residual_mutation: "none",
+          time_varying_changed: [],
+          user_action_required: false
+        });
+      }
+      fixedLabels.push(...varying.map((update) => update.label));
     }
 
-    const applied = runTransaction(project, label, () => prepared.updates.map(({ param, value }) => param.createSetValueAction(param.createKeyframe(value), true)));
-    if (applied === false) throw paramError("MOGRT_SET_VALUE_REJECTED", `${label}: Premiere rejected the parameter change`);
+    // The value write is a second transaction. If it fails, the time-variation
+    // change above stays applied; report it so the caller can tell the user.
+    let applied;
+    let threw = false;
+    try {
+      applied = runTransaction(project, label, () => prepared.updates.map(({ param, value }) => param.createSetValueAction(param.createKeyframe(value), true)));
+    } catch (error) {
+      threw = true;
+    }
+    if (threw || applied === false) {
+      const residual = threw ? "unknown" : fixedLabels.length ? "present" : "none";
+      throw paramError(threw ? "MOGRT_SET_VALUE_FAILED" : "MOGRT_SET_VALUE_REJECTED", `${label}: Premiere ${threw ? "failed while applying" : "rejected"} the parameter change`, {
+        stage: "set_value",
+        residual_mutation: residual,
+        time_varying_changed: fixedLabels,
+        values_written: threw ? "unknown" : "none",
+        user_action_required: residual !== "none"
+      });
+    }
 
     const mismatches = [];
     for (const update of prepared.updates) {
@@ -158,7 +198,7 @@ function createMogrtParamService({ zeroTime, runTransaction } = {}) {
       const same = update.type === "text" ? readTextValue(actual) === readTextValue(update.value) : String(actual) === String(update.value);
       if (!same) mismatches.push({ label: update.label, reason: "value differs after write" });
     }
-    if (mismatches.length) throw paramError("MOGRT_READBACK_MISMATCH", `${label}: ${mismatches.length} parameter(s) did not verify after the write`, { mismatches, residual_mutation: "present" });
+    if (mismatches.length) throw paramError("MOGRT_READBACK_MISMATCH", `${label}: ${mismatches.length} parameter(s) did not verify after the write`, { mismatches, residual_mutation: "present", time_varying_changed: fixedLabels, user_action_required: true });
     return { written: prepared.updates.length, skipped: unresolved };
   }
 

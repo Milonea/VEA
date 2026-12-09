@@ -83,14 +83,20 @@ for (const residual of ["present", "none", "unknown"]) {
     const diagnostic = residual === "none" ? "readback found no residual clip" : "inspect the timeline before retrying";
     for (const assetKind of ["media", "mogrt"]) {
       const operation = insertedThenFailed({
-        operation: { rollback: { status: "unavailable", residual_mutation: residual }, residual_mutation: residual, source_mutations: 0 },
+        // A "none" claim carries explicit readback evidence; the other states need none.
+        operation: {
+          rollback: { status: "unavailable", residual_mutation: residual, ...(residual === "none" ? { readback: "absent" } : {}) },
+          residual_mutation: residual,
+          source_mutations: 0
+        },
         failedStage: { details: { diagnostic } }
       });
       const method = assetKind === "media" ? "insertMedia" : "insertMogrt";
       const result = await runApproved({ [method]: async () => ({ operation }) }, { assetKind });
       assert.equal(result.status, "failed");
       assert.equal(result.residual_mutation, residual);
-      assert.deepEqual(result.rollback, { status: "unavailable", residual_mutation: residual });
+      assert.equal(result.rollback.status, "unavailable");
+      assert.equal(result.rollback.residual_mutation, residual);
       assert.equal(result.user_action_required, residual !== "none");
       assert.equal(result.diagnostic, diagnostic);
       assert.equal(result.stages.at(-1).diagnostic, diagnostic);
@@ -104,6 +110,25 @@ test("a completed rollback that confirms no residual clip reports none", async (
   assert.equal(result.residual_mutation, "none");
   assert.equal(result.rollback.status, "completed");
   assert.equal(result.user_action_required, false);
+});
+
+for (const status of ["failed", "unavailable"]) {
+  test(`a ${status} rollback that claims none without readback evidence after an insert reports unknown`, async () => {
+    const operation = insertedThenFailed({ operation: { rollback: { status, residual_mutation: "none" }, residual_mutation: "none" } });
+    const result = await runApproved({ insertMedia: async () => ({ operation }) });
+    assert.equal(result.inserted, true);
+    assert.equal(result.residual_mutation, "unknown");
+    assert.deepEqual(result.rollback, { status, residual_mutation: "unknown" });
+    assert.equal(result.user_action_required, true);
+    assert.equal(result.stages.at(-1).user_action_required, true);
+  });
+}
+
+test("a none claim is also refused when the host threw without saying whether it inserted", () => {
+  const value = normalizeInsertFailure({ inserted: null, rollback: { status: "failed", residual_mutation: "none" } });
+  assert.equal(value.residual_mutation, "unknown");
+  const evidenced = normalizeInsertFailure({ inserted: null, rollback: { status: "failed", residual_mutation: "none", readback: "absent" } });
+  assert.equal(evidenced.residual_mutation, "none");
 });
 
 test("an unrecognized residual value after an insert becomes unknown", async () => {

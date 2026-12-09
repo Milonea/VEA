@@ -108,6 +108,81 @@ test("a rejected transaction or a readback mismatch throws", async () => {
   );
 });
 
+test("a value write rejected after time variation was turned off reports what stayed changed", async () => {
+  const title = param("Title Text", "old", { timeVarying: true });
+  const item = trackItem([[title, param("Scale", 100)]]);
+  let calls = 0;
+  const api = createMogrtParamService({
+    zeroTime: () => ({ ticks: "0" }),
+    runTransaction: (project, label, build) => {
+      calls += 1;
+      if (calls === 2) return false;
+      for (const action of build()) action();
+      return true;
+    }
+  });
+  const prepared = await api.prepareParamUpdates({}, item, [
+    { label: "title", names: ["Title Text"], type: "value", value: "new" },
+    { label: "scale", names: ["Scale"], type: "value", value: 80 }
+  ]);
+  await assert.rejects(api.applyParamUpdates({}, prepared), (error) => {
+    assert.equal(error.code, "MOGRT_SET_VALUE_REJECTED");
+    assert.deepEqual(error.details, {
+      stage: "set_value",
+      residual_mutation: "present",
+      time_varying_changed: ["title"],
+      values_written: "none",
+      user_action_required: true
+    });
+    return true;
+  });
+  assert.equal(title.state.timeVarying, false);
+  assert.equal(title.state.value, "old");
+});
+
+test("a value write that throws after time variation was turned off reports an unknown state", async () => {
+  const item = trackItem([[param("Field", "a", { timeVarying: true })]]);
+  let calls = 0;
+  const api = createMogrtParamService({
+    zeroTime: () => ({ ticks: "0" }),
+    runTransaction: (project, label, build) => {
+      calls += 1;
+      if (calls === 2) throw new Error("host transaction failed");
+      for (const action of build()) action();
+      return true;
+    }
+  });
+  const prepared = await api.prepareParamUpdates({}, item, [{ label: "field", names: ["Field"], type: "value", value: "b" }]);
+  await assert.rejects(
+    api.applyParamUpdates({}, prepared),
+    (error) => error.code === "MOGRT_SET_VALUE_FAILED"
+      && error.details.residual_mutation === "unknown"
+      && error.details.values_written === "unknown"
+      && error.details.user_action_required === true
+      && error.details.time_varying_changed[0] === "field"
+  );
+});
+
+test("a rejected value write with no earlier change reports no residual mutation", async () => {
+  const item = trackItem([[param("Field", "a")]]);
+  const { api } = service({ reject: true });
+  const prepared = await api.prepareParamUpdates({}, item, [{ label: "field", names: ["Field"], type: "value", value: "b" }]);
+  await assert.rejects(
+    api.applyParamUpdates({}, prepared),
+    (error) => error.code === "MOGRT_SET_VALUE_REJECTED" && error.details.residual_mutation === "none" && error.details.user_action_required === false
+  );
+});
+
+test("a time-variation transaction that throws reports an unknown state", async () => {
+  const item = trackItem([[param("Field", "a", { timeVarying: true })]]);
+  const api = createMogrtParamService({ zeroTime: () => ({ ticks: "0" }), runTransaction: () => { throw new Error("host failed"); } });
+  const prepared = await api.prepareParamUpdates({}, item, [{ label: "field", names: ["Field"], type: "value", value: "b" }]);
+  await assert.rejects(
+    api.applyParamUpdates({}, prepared),
+    (error) => error.code === "MOGRT_TIME_VARYING_FAILED" && error.details.residual_mutation === "unknown" && error.details.user_action_required === true
+  );
+});
+
 test("plain and malformed text values fall back to plain text", () => {
   assert.equal(buildTextValue("plain", "next"), "next");
   assert.equal(buildTextValue("{not json", "next"), "next");
