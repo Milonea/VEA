@@ -191,7 +191,19 @@ def test_open_backend_requires_module_with_whisper_model(monkeypatch) -> None:
 # --------------------------------------------------------------------------
 
 PAYLOAD = {"model": "small", "chunk_index": 0, "start": 0, "duration": 60.0}
+REQUESTED = {"model": "small"}
 LEGACY_SIGNATURE = canonical_hash(PAYLOAD)
+
+
+def _chunk_result(stage) -> dict:
+    """A well-formed chunk result matching the stage's backend record."""
+    data = {"requested": REQUESTED, "segments": [VALID_SEGMENT]}
+    metadata = stage.get("metadata") if isinstance(stage, dict) else None
+    if isinstance(metadata, dict):
+        for key in ("backend", "backend_version"):
+            if key in metadata:
+                data[key] = metadata[key]
+    return data
 
 
 def _stage(signature, metadata=None, status="completed"):
@@ -245,11 +257,24 @@ def _signed(backend="faster-whisper", version="1.1.1", **metadata):
          True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
         ("missing_backend", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.0.0"),
                                    {"backend_version": "1.0.0"}),
-         True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "backend_record_missing")),
         ("missing_version", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.0.0"),
                                    {"backend": "faster-whisper"}),
-         True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "backend_record_missing")),
         ("metadata_not_dict", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.0.0"), "faster-whisper"),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "backend_record_missing")),
+        # Signature matches the current backend and version, but the stored
+        # record is broken: the record is checked first, never skipped.
+        ("current_sig_version_null", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.1.1"),
+                                            {"backend": "faster-whisper", "backend_version": None}),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "recorded_backend_version_invalid_type")),
+        ("current_sig_record_missing", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.1.1")),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "backend_record_missing")),
+        ("current_sig_backend_renamed", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.1.1"),
+                                               {"backend": "mlx-whisper", "backend_version": "1.1.1"}),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "recorded_backend_unsupported_backend")),
+        ("current_sig_version_edited", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.1.1"),
+                                              {"backend": "faster-whisper", "backend_version": "1.0.0"}),
          True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
         # Signature fields: type errors.
         ("backend_not_str", _signed(backend=7), True, "faster-whisper", "1.1.1",
@@ -282,19 +307,113 @@ def _signed(backend="faster-whisper", version="1.1.1", **metadata):
          True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
         # Request changed (model, language, ... are in the payload).
         ("other_request", _stage(canonical_hash({**PAYLOAD, "model": "medium"})), True, "faster-whisper", "1.1.1",
-         ChunkReuse(False, "signature_mismatch")),
+         ChunkReuse(False, "backend_record_missing")),
+        ("other_request_signed", _stage(chunk_signature({**PAYLOAD, "model": "medium"}, "faster-whisper", "1.1.1"),
+                                        {"backend": "faster-whisper", "backend_version": "1.1.1"}),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
     ],
 )
-def test_chunk_reuse_table(label, stage, outputs, current_backend, current_version, expected) -> None:
-    assert decide_chunk_reuse(stage, outputs, PAYLOAD, current_backend, current_version) == expected
+def test_chunk_reuse_table(tmp_path, label, stage, outputs, current_backend, current_version, expected) -> None:
+    chunk_json = tmp_path / "chunk_0000.json"
+    if outputs:
+        chunk_json.write_text(json.dumps(_chunk_result(stage)), encoding="utf-8")
+    assert decide_chunk_reuse(stage, chunk_json, PAYLOAD, current_backend, current_version, REQUESTED) == expected
 
 
-def test_legacy_and_other_backend_checkpoints_are_not_taken_for_another_backend() -> None:
+def test_legacy_and_other_backend_checkpoints_are_not_taken_for_another_backend(tmp_path) -> None:
     # Only reachable once a second backend exists; the rule is fixed now.
-    assert decide_chunk_reuse(_stage(LEGACY_SIGNATURE), True, PAYLOAD, "mlx-whisper", "0.4.0") == ChunkReuse(
+    chunk_json = tmp_path / "chunk_0000.json"
+    chunk_json.write_text(json.dumps(_chunk_result(_signed())), encoding="utf-8")
+    assert decide_chunk_reuse(_stage(LEGACY_SIGNATURE), chunk_json, PAYLOAD, "mlx-whisper", "0.4.0") == ChunkReuse(
         False, "legacy_checkpoint_other_backend"
     )
-    assert decide_chunk_reuse(_signed(), True, PAYLOAD, "mlx-whisper", "0.4.0") == ChunkReuse(False, "backend_changed")
+    assert decide_chunk_reuse(_signed(), chunk_json, PAYLOAD, "mlx-whisper", "0.4.0") == ChunkReuse(
+        False, "backend_changed"
+    )
+
+
+VALID_SEGMENT = {
+    "start": 0.5, "end": 2.25, "text": " 합성", "avg_logprob": -0.125, "no_speech_prob": 0.0625,
+    "words": [{"start": 0.5, "end": 1.0, "word": " 합성", "probability": 0.9}],
+}
+
+
+def _with_segment(**changes):
+    segment = {**VALID_SEGMENT, **changes}
+    return {key: value for key, value in segment.items() if value is not _DROP}
+
+
+_DROP = object()
+
+
+# Stored chunk result shape. Signature and stage record are valid in every
+# row; only the result file differs.
+@pytest.mark.parametrize(
+    ("label", "content", "expected"),
+    [
+        ("valid", {"segments": [VALID_SEGMENT]}, "checkpoint"),
+        ("valid_no_words", {"segments": [_with_segment(words=None)]}, "checkpoint"),
+        ("valid_empty", {"segments": []}, "checkpoint"),
+        ("truncated", '{"requested": {"model": "small"}, "segments": [{"start": 0.5, "end"', "chunk_result_unreadable"),
+        ("empty_file", "", "chunk_result_unreadable"),
+        ("not_utf8", b"\xff\xfe\x00", "chunk_result_unreadable"),
+        ("array", [], "chunk_result_not_object"),
+        ("segments_missing", {"segments": _DROP}, "chunk_result_segments_invalid"),
+        ("segments_not_list", {"segments": {"0": VALID_SEGMENT}}, "chunk_result_segments_invalid"),
+        ("segment_not_object", {"segments": ["text"]}, "chunk_result_segment_not_object"),
+        ("start_missing", {"segments": [_with_segment(start=_DROP)]}, "chunk_result_segment_time_invalid"),
+        ("start_str", {"segments": [_with_segment(start="0.5")]}, "chunk_result_segment_time_invalid"),
+        ("start_bool", {"segments": [_with_segment(start=True)]}, "chunk_result_segment_time_invalid"),
+        ("end_null", {"segments": [_with_segment(end=None)]}, "chunk_result_segment_time_invalid"),
+        ("end_nan", {"segments": [_with_segment(end=float("nan"))]}, "chunk_result_segment_time_invalid"),
+        ("end_inf", {"segments": [_with_segment(end=float("inf"))]}, "chunk_result_segment_time_invalid"),
+        ("text_missing", {"segments": [_with_segment(text=_DROP)]}, "chunk_result_segment_text_invalid"),
+        ("text_int", {"segments": [_with_segment(text=3)]}, "chunk_result_segment_text_invalid"),
+        ("logprob_str", {"segments": [_with_segment(avg_logprob="low")]}, "chunk_result_segment_avg_logprob_invalid"),
+        ("words_not_list", {"segments": [_with_segment(words="a b")]}, "chunk_result_segment_words_invalid"),
+        ("word_start_str", {"segments": [_with_segment(words=[{"start": "0", "end": 1.0}])]},
+         "chunk_result_segment_words_invalid"),
+        ("requested_missing", {"requested": _DROP}, "chunk_result_requested_invalid"),
+        ("requested_other", {"requested": {"model": "medium"}}, "chunk_result_request_mismatch"),
+        ("backend_renamed", {"backend": "mlx-whisper"}, "chunk_result_backend_mismatch"),
+        ("backend_missing", {"backend": _DROP}, "chunk_result_backend_mismatch"),
+        ("version_null", {"backend_version": None}, "chunk_result_backend_mismatch"),
+        ("version_other", {"backend_version": "1.0.0"}, "chunk_result_backend_mismatch"),
+    ],
+)
+def test_chunk_result_table(tmp_path, label, content, expected) -> None:
+    chunk_json = tmp_path / "chunk_0000.json"
+    if isinstance(content, dict):
+        data = {**_chunk_result(_signed()), **content}
+        data = {key: value for key, value in data.items() if value is not _DROP}
+        chunk_json.write_text(json.dumps(data), encoding="utf-8")
+    elif isinstance(content, bytes):
+        chunk_json.write_bytes(content)
+    elif isinstance(content, str):
+        chunk_json.write_text(content, encoding="utf-8")
+    else:
+        chunk_json.write_text(json.dumps(content), encoding="utf-8")
+    result = decide_chunk_reuse(_signed(), chunk_json, PAYLOAD, "faster-whisper", "1.1.1", REQUESTED)
+    assert result.source == expected
+    assert result.reuse is (expected == "checkpoint")
+
+
+@pytest.mark.parametrize(
+    ("chunk_backend", "expected"),
+    [
+        (_DROP, "legacy_checkpoint"),
+        ("faster-whisper", "legacy_checkpoint"),
+        ("mlx-whisper", "chunk_result_backend_mismatch"),
+    ],
+)
+def test_legacy_chunk_result_must_not_name_another_backend(tmp_path, chunk_backend, expected) -> None:
+    chunk_json = tmp_path / "chunk_0000.json"
+    data = {"requested": REQUESTED, "segments": [VALID_SEGMENT]}
+    if chunk_backend is not _DROP:
+        data["backend"] = chunk_backend
+    chunk_json.write_text(json.dumps(data), encoding="utf-8")
+    assert decide_chunk_reuse(_stage(LEGACY_SIGNATURE), chunk_json, PAYLOAD, "faster-whisper", "1.1.1",
+                              REQUESTED).source == expected
 
 
 @pytest.mark.parametrize(
@@ -696,3 +815,89 @@ def test_resolved_text_output_shows_backend(mac_host, capsys) -> None:
     output = capsys.readouterr().out
     assert "backend = 'faster-whisper' ← builtin_default" in output
     assert "전사 backend: faster-whisper (설치됨, 1.1.1)" in output
+
+
+# --------------------------------------------------------------------------
+# Review regression: signature untouched, only the stored record or result of
+# the second chunk is damaged. Chunk 0 is reused; chunk 1 alone runs again.
+# --------------------------------------------------------------------------
+
+
+def _damage_stage(field, value):
+    def apply(project: Path) -> None:
+        path = project / "checkpoint.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["stages"]["transcribe_chunk_0001"]["metadata"][field] = value
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    return apply
+
+
+def _damage_chunk(edit):
+    def apply(project: Path) -> None:
+        path = project / "07_TRANSCRIPTS" / ".chunks" / "chunk_0001.json"
+        text = path.read_text(encoding="utf-8")
+        if callable(edit):
+            data = json.loads(text)
+            edit(data)
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        else:
+            path.write_text(text[: len(text) // 2], encoding="utf-8")  # truncated
+
+    return apply
+
+
+DAMAGE = {
+    "stage_version_null": _damage_stage("backend_version", None),
+    "stage_backend_renamed": _damage_stage("backend", "mlx-whisper"),
+    "stage_backend_null": _damage_stage("backend", None),
+    "chunk_truncated": _damage_chunk("truncate"),
+    "chunk_segments_missing": _damage_chunk(lambda data: data.pop("segments")),
+    "chunk_requested_missing": _damage_chunk(lambda data: data.pop("requested")),
+    "chunk_start_str": _damage_chunk(lambda data: data["segments"][0].update(start="0.5")),
+    "chunk_text_int": _damage_chunk(lambda data: data["segments"][0].update(text=1)),
+    "chunk_words_not_list": _damage_chunk(lambda data: data["segments"][0].update(words="a")),
+    "chunk_backend_renamed": _damage_chunk(lambda data: data.update(backend="mlx-whisper")),
+    "chunk_version_null": _damage_chunk(lambda data: data.update(backend_version=None)),
+    "chunk_version_other": _damage_chunk(lambda data: data.update(backend_version="1.0.0")),
+}
+
+
+# Legacy (pre-PCC-02) stages and results carry no backend record, so only
+# result damage applies to them; naming another backend still counts.
+LEGACY_DAMAGE = sorted(name for name in DAMAGE if name.startswith("chunk_") and "version" not in name)
+DAMAGE_CASES = [(name, False) for name in sorted(DAMAGE)] + [(name, True) for name in LEGACY_DAMAGE]
+
+
+@pytest.mark.parametrize(
+    ("damage", "legacy"),
+    DAMAGE_CASES,
+    ids=[f"{name}-{'legacy' if legacy else 'new'}" for name, legacy in DAMAGE_CASES],
+)
+def test_damaged_second_chunk_is_transcribed_again_alone(tmp_path, monkeypatch, damage, legacy) -> None:
+    _, _, project = run_scenario(tmp_path, monkeypatch, "cpu_two_chunks_words", transcriber.transcribe_project)
+    golden_srt = (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes()
+    if legacy:
+        _make_legacy(project)
+    signatures = {
+        name: stage["signature"]
+        for name, stage in json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))["stages"].items()
+    }
+    DAMAGE[damage](project)
+    assert {
+        name: stage["signature"]
+        for name, stage in json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))["stages"].items()
+    } == signatures
+
+    result, factory = _rerun(project, monkeypatch, "cpu_two_chunks_words")
+
+    assert [call[0] for call in factory.calls] == ["load", "transcribe"]
+    assert factory.calls[1][4] == "chunk_0001.wav"
+    assert result["metadata"]["chunk_cache_hits"] == 1
+    assert [(item["chunk_index"], item["source"]) for item in result["metadata"]["chunk_backends"]] == [
+        (0, "legacy_checkpoint" if legacy else "checkpoint"),
+        (1, "computed"),
+    ]
+    assert (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes() == golden_srt
+    stage = json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))["stages"]["transcribe_chunk_0001"]
+    assert (stage["metadata"]["backend"], stage["metadata"]["backend_version"]) == ("faster-whisper", "1.1.1")

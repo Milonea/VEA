@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .checkpoint import Checkpoint, atomic_write_json, canonical_hash, file_fingerprint
@@ -403,10 +403,9 @@ def _segment_to_dict(segment: Any) -> dict[str, Any]:
     }
 
 
-def _load_cached_segments(path: Path, offset: float) -> list[dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+def _offset_segments(segments: list[dict[str, Any]], offset: float) -> list[dict[str, Any]]:
     result = []
-    for item in data["segments"]:
+    for item in segments:
         adjusted = dict(item)
         adjusted["start"] += offset
         adjusted["end"] += offset
@@ -419,6 +418,50 @@ def _load_cached_segments(path: Path, offset: float) -> list[dict[str, Any]]:
     return result
 
 
+def _load_cached_segments(path: Path, offset: float) -> list[dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return _offset_segments(data["segments"], offset)
+
+
+def _is_number(value: Any) -> bool:
+    # bool is an int subclass; inf and nan would poison subtitle timing.
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def chunk_result_problem(data: Any) -> str | None:
+    """Check the shape of a stored chunk result before any of it is used.
+
+    Returns ``None`` when every key the merge step reads is present with a
+    usable type, otherwise a short reason code.
+    """
+    if not isinstance(data, dict):
+        return "not_object"
+    if not isinstance(data.get("requested"), dict):
+        return "requested_invalid"
+    segments = data.get("segments")
+    if not isinstance(segments, list):
+        return "segments_invalid"
+    for segment in segments:
+        if not isinstance(segment, dict):
+            return "segment_not_object"
+        if not _is_number(segment.get("start")) or not _is_number(segment.get("end")):
+            return "segment_time_invalid"
+        if not isinstance(segment.get("text"), str):
+            return "segment_text_invalid"
+        for key in ("avg_logprob", "no_speech_prob"):
+            if segment.get(key) is not None and not _is_number(segment[key]):
+                return f"segment_{key}_invalid"
+        words = segment.get("words")
+        if words is None:
+            continue
+        if not isinstance(words, list):
+            return "segment_words_invalid"
+        for word in words:
+            if not isinstance(word, dict) or not _is_number(word.get("start")) or not _is_number(word.get("end")):
+                return "segment_words_invalid"
+    return None
+
+
 @dataclass(frozen=True)
 class ChunkReuse:
     """Whether a completed chunk checkpoint may be reused, and whose output it is.
@@ -427,13 +470,15 @@ class ChunkReuse:
     ``legacy_checkpoint`` (written before PCC-02, no backend recorded; taken
     as faster-whisper output), ``checkpoint_backend_version_changed`` (same
     backend and request, other library version) or, when ``reuse`` is false,
-    the reason the chunk has to be transcribed again.
+    the reason the chunk has to be transcribed again. ``segments`` holds the
+    validated stored segments (chunk-relative times) when ``reuse`` is true.
     """
 
     reuse: bool
     source: str
     backend: str | None = None
     backend_version: str | None = None
+    segments: list[dict[str, Any]] | None = field(default=None, compare=False, repr=False)
 
 
 def chunk_signature(payload: dict[str, Any], backend: str, backend_version: str) -> str:
@@ -441,58 +486,88 @@ def chunk_signature(payload: dict[str, Any], backend: str, backend_version: str)
     return canonical_hash({**payload, "backend": backend, "backend_version": backend_version})
 
 
+def _stage_backend_record(stage: dict[str, Any]) -> tuple[str, str] | str:
+    """The backend name and version a new-style stage recorded, or a reason."""
+    recorded = stage.get("metadata")
+    if not isinstance(recorded, dict) or "backend" not in recorded or "backend_version" not in recorded:
+        return "backend_record_missing"
+    problem = check_backend_name(recorded["backend"])
+    if problem is not None:
+        return f"recorded_backend_{problem.code}"
+    problem = check_backend_version(recorded["backend_version"])
+    if problem is not None:
+        return f"recorded_backend_version_{problem.code}"
+    return recorded["backend"], recorded["backend_version"]
+
+
 def decide_chunk_reuse(
     stage: Any,
-    outputs_present: bool,
+    chunk_json: Path,
     payload: dict[str, Any],
     backend: str,
     backend_version: str,
+    requested: dict[str, Any] | None = None,
 ) -> ChunkReuse:
     """Decide whether a stored chunk can be reused instead of transcribed again.
 
-    Compatibility rules (A-D3):
+    Nothing stored is trusted because a signature matches: the stage's backend
+    record and the chunk result file are validated first, and the signature is
+    recomputed from the validated record. Compatibility rules (A-D3):
 
-    1. Same request, backend and version: reuse.
-    2. Signature equal to the pre-PCC-02 signature (no backend in it): the
+    1. Signature equal to the pre-PCC-02 signature (no backend in it): the
        chunk came from faster-whisper, the only backend VEA ran before, so it
        is reused while the current backend is faster-whisper. Completed
        transcription is never run again just because VEA was upgraded.
-    3. Same request and backend, other library version: reuse, and record the
-       stored version per chunk in the metadata. Rule 2 already reuses chunks
-       of unknown version, so refusing a known older version would be
-       inconsistent; everything that shapes the text (model, compute type,
-       language, beam size, glossary, audio) must still match.
-    4. Anything else, including a malformed, missing or unknown backend record,
-       is transcribed again. A bad record never stops the run and is never
-       trusted.
+    2. Otherwise the stage must record a valid backend name and version, the
+       backend must be the current one, and the signature recomputed from that
+       record must equal the stored one. Same version: ``checkpoint``. Other
+       version: ``checkpoint_backend_version_changed``, reused because rule 1
+       already reuses chunks of unknown version and everything that shapes the
+       text (model, compute type, language, beam size, glossary, audio) is
+       still in the signature.
+    3. The chunk result must parse, have the shape the merge step reads, carry
+       the same request, and (new style) name the same backend and version as
+       the stage. A legacy result must not name another backend.
+    4. Anything else is transcribed again, for that chunk only. A bad record
+       never stops the run and is never trusted.
     """
     if not isinstance(stage, dict) or stage.get("status") != "completed":
         return ChunkReuse(False, "not_completed")
-    if not outputs_present:
+    if not chunk_json.is_file():
         return ChunkReuse(False, "outputs_missing")
     signature = stage.get("signature")
-    if signature == chunk_signature(payload, backend, backend_version):
-        return ChunkReuse(True, "checkpoint", backend, backend_version)
+    if not isinstance(signature, str):
+        return ChunkReuse(False, "signature_mismatch")
     if signature == canonical_hash(payload):
-        if backend == LEGACY_CHECKPOINT_BACKEND:
-            return ChunkReuse(True, "legacy_checkpoint", LEGACY_CHECKPOINT_BACKEND, None)
-        return ChunkReuse(False, "legacy_checkpoint_other_backend")
-    recorded = stage.get("metadata")
-    if not isinstance(recorded, dict) or "backend" not in recorded or "backend_version" not in recorded:
-        return ChunkReuse(False, "signature_mismatch")
-    recorded_backend = recorded["backend"]
-    recorded_version = recorded["backend_version"]
-    problem = check_backend_name(recorded_backend)
+        if backend != LEGACY_CHECKPOINT_BACKEND:
+            return ChunkReuse(False, "legacy_checkpoint_other_backend")
+        source, used_backend, used_version = "legacy_checkpoint", LEGACY_CHECKPOINT_BACKEND, None
+    else:
+        record = _stage_backend_record(stage)
+        if isinstance(record, str):
+            return ChunkReuse(False, record)
+        used_backend, used_version = record
+        if used_backend != backend:
+            return ChunkReuse(False, "backend_changed")
+        if signature != chunk_signature(payload, used_backend, used_version):
+            return ChunkReuse(False, "signature_mismatch")
+        source = "checkpoint" if used_version == backend_version else "checkpoint_backend_version_changed"
+    try:
+        data = json.loads(chunk_json.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return ChunkReuse(False, "chunk_result_unreadable")
+    problem = chunk_result_problem(data)
     if problem is not None:
-        return ChunkReuse(False, f"recorded_backend_{problem.code}")
-    if recorded_backend != backend:
-        return ChunkReuse(False, "backend_changed")
-    problem = check_backend_version(recorded_version)
-    if problem is not None:
-        return ChunkReuse(False, f"recorded_backend_version_{problem.code}")
-    if signature != chunk_signature(payload, recorded_backend, recorded_version):
-        return ChunkReuse(False, "signature_mismatch")
-    return ChunkReuse(True, "checkpoint_backend_version_changed", recorded_backend, recorded_version)
+        return ChunkReuse(False, f"chunk_result_{problem}")
+    if requested is not None and data["requested"] != json.loads(json.dumps(requested)):
+        return ChunkReuse(False, "chunk_result_request_mismatch")
+    if used_version is None:
+        # Pre-PCC-02 results carry no backend; one that names another is not legacy.
+        if data.get("backend", LEGACY_CHECKPOINT_BACKEND) != LEGACY_CHECKPOINT_BACKEND:
+            return ChunkReuse(False, "chunk_result_backend_mismatch")
+    elif data.get("backend") != used_backend or data.get("backend_version") != used_version:
+        return ChunkReuse(False, "chunk_result_backend_mismatch")
+    return ChunkReuse(True, source, used_backend, used_version, segments=data["segments"])
 
 
 def transcribe_project(
@@ -622,13 +697,14 @@ def transcribe_project(
             stage_name = f"{stage_prefix}_chunk_{index:04d}"
             reuse = decide_chunk_reuse(
                 checkpoint.data.get("stages", {}).get(stage_name),
-                chunk_json.is_file(),
+                chunk_json,
                 signature_payload,
                 engine.name,
                 engine.version,
+                requested,
             )
-            if reuse.reuse:
-                segments_all.extend(_load_cached_segments(chunk_json, start))
+            if reuse.reuse and reuse.segments is not None:
+                segments_all.extend(_offset_segments(reuse.segments, start))
                 chunk_cache_hits += 1
                 chunk_backends.append(
                     {
