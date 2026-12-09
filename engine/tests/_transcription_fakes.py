@@ -113,6 +113,9 @@ def normalized_transcript_outputs(project: Path, transcript_name: str = "transcr
     metadata = dict(payload["metadata"])
     for key in (*VOLATILE_METADATA_KEYS, *BACKEND_METADATA_KEYS):
         metadata.pop(key, None)
+    # Depends on the OS running the test, not on the backend split; the golden
+    # files were made on macOS. test_hardware_check_by_platform covers it.
+    metadata["hardware_check"] = "<host dependent>"
     requested = dict(metadata["requested"])
     requested["source"] = "<source fingerprint>"
     metadata["requested"] = requested

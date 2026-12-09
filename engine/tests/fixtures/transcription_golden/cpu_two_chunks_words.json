@@ -210,7 +210,7 @@
       "compute_type": "int8",
       "device": "cpu",
       "duration_seconds": 90.0,
-      "hardware_check": "macOS CPU runtime; MLX execution is not implemented",
+      "hardware_check": "<host dependent>",
       "model": "small",
       "requested": {
         "audio_stream_index": null,

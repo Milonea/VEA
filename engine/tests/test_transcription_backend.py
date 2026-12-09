@@ -67,6 +67,22 @@ def test_outputs_match_pre_split_golden_byte_for_byte(tmp_path, monkeypatch, sce
     assert _calls(factory) == golden["calls"]
 
 
+@pytest.mark.parametrize(
+    ("platform", "expected"),
+    [
+        ("win32", "Windows runtime"),
+        ("darwin", "macOS CPU runtime; MLX execution is not implemented"),
+        ("linux", "non-production runtime; manual validation required"),
+    ],
+)
+def test_hardware_check_by_platform(tmp_path, monkeypatch, platform, expected) -> None:
+    monkeypatch.setattr(
+        transcriber, "sys", SimpleNamespace(platform=platform, stdout=sys.stdout, stderr=sys.stderr)
+    )
+    result, _, _ = run_scenario(tmp_path, monkeypatch, "single_chunk", transcriber.transcribe_project)
+    assert result["metadata"]["hardware_check"] == expected
+
+
 def test_metadata_records_backend_that_ran(tmp_path, monkeypatch) -> None:
     result, _, project = run_scenario(tmp_path, monkeypatch, "cpu_two_chunks_words", transcriber.transcribe_project)
     metadata = result["metadata"]
