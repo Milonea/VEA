@@ -2,6 +2,10 @@
 
 이 문서는 공개 저장소에서 실제 구현·검증된 변경만 기록합니다. 아직 릴리스 태그는 만들지 않았습니다.
 
+## Unreleased — 2026-12-09
+
+- Windows 설치 스크립트(`engine/scripts/install-windows.ps1`)를 UTF-8 BOM으로 저장하고 마지막 점검을 ASCII 안전한 `vea doctor --json`으로 바꿨습니다(CP949 콘솔 출력 오류 방지, Video-Edit-Agent PR #2에서 이식). 인계 보고서(`10_REPORTS/codex_handoff.md`) 문구의 Codex·Notion 이름을 "담당 에이전트"·"작업 기록"으로 바꿨습니다. 파일 이름과 함수 이름은 그대로입니다.
+
 ## Unreleased — 2026-12-08
 
 - 남은 개발 감사 결과와 처리 상태를 `docs/IMPLEMENTATION_STATUS.md`에, Windows + Premiere Pro 27.0 통합 실기 절차(자동/수동 단계, 기대 결과, 기록표)를 `docs/INTEGRATION_TEST_CHECKLIST.md`에 추가했습니다. 실기 결과는 아직 없습니다(검증 대기).
