@@ -33,6 +33,27 @@ TRANSCRIPTION_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Accepted integer range for every numeric transcription field. Values are
+# never coerced: floats (including inf, -inf, nan), booleans and numeric
+# strings are type errors, and anything outside the range is out of range.
+#
+# beam_size 1..20: 0 or less has no meaning for beam search. faster-whisper
+#   defaults to 5 and each extra beam adds decoder state and time roughly
+#   linearly, with no measurable accuracy gain far beyond 10. 20 leaves room for
+#   experiments while catching typos such as 500.
+# chunk_seconds 60..3600: transcribe_project rejects chunks under 60 s. Each
+#   chunk is cut to a 16 kHz mono WAV and decoded whole in memory (3600 s is
+#   about 115 MB int16, 230 MB float32), and a failed chunk is redone from its
+#   start, so one hour is the largest chunk that keeps memory and resume cost
+#   bounded. Production uses 600.
+TRANSCRIPTION_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "beam_size": (1, 20),
+    "chunk_seconds": (MIN_TRANSCRIPTION_CHUNK_SECONDS, 3600),
+}
+TRANSCRIPTION_STRING_KEYS: frozenset[str] = frozenset({"model", "device", "compute_type", "language", "glossary_file"})
+TRANSCRIPTION_BOOL_KEYS: frozenset[str] = frozenset({"word_timestamps", "cpu_fallback"})
+TRANSCRIPTION_STRING_LIST_KEYS: frozenset[str] = frozenset({"fallback_models"})
+
 # Relative memory footprint of known Whisper model names. Unknown names (for
 # example a local model directory) cannot be ranked; they are reported rather
 # than silently accepted or replaced.
@@ -64,6 +85,41 @@ _CONSTRAINT_MATCH_KEYS = frozenset({"hosts", "below_total_memory_gib", "apply_wh
 
 class ConfigError(ValueError):
     """Raised when a configured TOML layer cannot be loaded safely."""
+
+
+@dataclass(frozen=True)
+class FieldProblem:
+    """Why a ``[transcription]`` value cannot be used. ``code`` is
+    ``invalid_type`` or ``out_of_range``; ``message`` names the expectation."""
+
+    code: str
+    message: str
+
+
+def check_transcription_value(key: str, value: Any) -> FieldProblem | None:
+    """Validate one ``[transcription]`` value without converting it.
+
+    The host constraint step and the transcription resolver both call this, so
+    a value is either usable everywhere or reported everywhere. Unknown keys
+    return ``None``; the resolver reports those separately.
+    """
+    if key in TRANSCRIPTION_INT_BOUNDS:
+        low, high = TRANSCRIPTION_INT_BOUNDS[key]
+        # bool is a subclass of int, and float covers inf, -inf and nan.
+        if isinstance(value, bool) or not isinstance(value, int):
+            return FieldProblem("invalid_type", f"{low}~{high} 범위의 정수여야 합니다")
+        if not low <= value <= high:
+            return FieldProblem("out_of_range", f"{low}~{high} 범위의 정수여야 합니다")
+        return None
+    if key in TRANSCRIPTION_STRING_KEYS:
+        return None if isinstance(value, str) else FieldProblem("invalid_type", "문자열이어야 합니다")
+    if key in TRANSCRIPTION_BOOL_KEYS:
+        return None if isinstance(value, bool) else FieldProblem("invalid_type", "true 또는 false여야 합니다")
+    if key in TRANSCRIPTION_STRING_LIST_KEYS:
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            return None
+        return FieldProblem("invalid_type", "문자열 목록이어야 합니다")
+    return None
 
 
 @dataclass(frozen=True)
@@ -266,11 +322,11 @@ def _apply_transcription_limits(
 
         model = section.get("model")
         raw_fallbacks = section.get("fallback_models", [])
-        fallbacks_valid = isinstance(raw_fallbacks, list) and all(isinstance(item, str) for item in raw_fallbacks)
-        # Only a list of names is walked; any other shape is left untouched
-        # and reported by the resolver as an invalid type.
+        # Only valid values are compared; any other shape is left untouched
+        # and reported by the resolver through the same check.
+        fallbacks_valid = check_transcription_value("fallback_models", raw_fallbacks) is None
         fallbacks = list(raw_fallbacks) if fallbacks_valid else []
-        if not isinstance(model, (str, type(None))):
+        if model is not None and check_transcription_value("model", model) is not None:
             warnings.append(
                 f"transcription.model={model!r}이 문자열이 아니라 호스트 제약 {name}(max_model={max_model})을 "
                 "확인하지 못했습니다"
@@ -308,14 +364,19 @@ def _apply_transcription_limits(
         limit = limits.get(limit_key)
         if limit is None or key not in section:
             continue
-        try:
-            current = int(section[key])
-        except (TypeError, ValueError):
+        current = section[key]
+        problem = check_transcription_value(key, current)
+        if problem is not None:
+            # Never compare or convert a malformed value (inf, nan, bool, text...).
+            warnings.append(
+                f"transcription.{key}={current!r}({origins.get(f'transcription.{key}')})이 {problem.message}. "
+                f"호스트 제약 {name}({limit_key}={limit})을 확인하지 못했습니다"
+            )
             continue
-        if current <= int(limit):
+        if current <= limit:
             continue
         if _is_default_or_profile_layer(origins.get(f"transcription.{key}")):
-            lower(key, int(limit))
+            lower(key, limit)
         else:
             keep_with_warning(key, f"{limit_key}={limit}")
     return adjustments, warnings
@@ -339,6 +400,18 @@ def _load_host_constraints(
         unknown_keys = sorted((set(match) - _CONSTRAINT_MATCH_KEYS) | (set(limits) - _CONSTRAINT_LIMIT_KEYS))
         if unknown_keys:
             raise ConfigError(f"호스트 제약 {path.name}에 지원하지 않는 키가 있습니다: {', '.join(unknown_keys)}")
+        for limit_key, field_key in (
+            ("max_model", "model"),
+            ("fallback_model", "model"),
+            ("max_beam_size", "beam_size"),
+            ("max_chunk_seconds", "chunk_seconds"),
+        ):
+            if limit_key in limits:
+                problem = check_transcription_value(field_key, limits[limit_key])
+                if problem is not None:
+                    raise ConfigError(
+                        f"호스트 제약 {path.name}의 {limit_key}={limits[limit_key]!r}: {problem.message}"
+                    )
         name = path.stem
         active, reason = _constraint_applies(match, host, memory_bytes)
         if not active:

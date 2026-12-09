@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .config import (
-    MIN_TRANSCRIPTION_CHUNK_SECONDS,
     TRANSCRIPTION_KEYS,
     ConfigResult,
+    check_transcription_value,
     model_size_rank,
 )
 from .environment import select_transcription_device
@@ -110,8 +110,9 @@ def resolve_transcription_settings(
 ) -> ResolvedTranscription:
     """Merge command-line overrides onto the layered config and validate them.
 
-    ``overrides`` uses the ``[transcription]`` key names. Falsy override values
-    mean "not given", matching the historical ``args.x or config`` behavior.
+    ``overrides`` uses the ``[transcription]`` key names. ``None`` and ``False``
+    mean "not given" (argparse defaults); any other value, including ``0``, is
+    validated like a config value instead of being silently ignored.
     Problems are collected into ``errors`` and ``warnings`` (plain messages)
     and ``diagnostics`` (severity, code, key, message) instead of being
     dropped, so a caller can refuse to start or show them to a person.
@@ -144,7 +145,7 @@ def resolve_transcription_settings(
             f"transcription({source})은 TOML 표([transcription])여야 합니다: {options_raw!r}. "
             "이 상태로는 설정도 호스트 제약도 적용할 수 없습니다",
         )
-    given = {key: value for key, value in (overrides or {}).items() if value}
+    given = {key: value for key, value in (overrides or {}).items() if value is not None and value is not False}
 
     for key in sorted(set(options) - TRANSCRIPTION_KEYS):
         source = config.origins.get(f"transcription.{key}", "unknown")
@@ -161,59 +162,46 @@ def resolve_transcription_settings(
         default = _BUILTIN_DEFAULTS[key]
         return list(default) if isinstance(default, list) else default
 
-    def invalid_type(key: str, expected: str, value: Any) -> None:
-        error(
-            "invalid_type",
-            f"transcription.{key}",
-            f"transcription.{key}({origins[key]})은 {expected}이어야 합니다: {value!r}",
-        )
-
-    def int_value(key: str) -> int:
+    def checked(key: str) -> tuple[Any, bool]:
+        """Return ``(value, ok)``; every field goes through the shared check."""
         value = pick(key)
-        if isinstance(value, bool):
-            invalid_type(key, "정수", value)
-            return 0
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            invalid_type(key, "정수", value)
-            return 0
+        if key == "fallback_models" and origins[key] == "cli" and isinstance(value, str):
+            value = [item.strip() for item in value.split(",") if item.strip()]
+        if key == "glossary_file" and value is None:
+            return None, True
+        problem = check_transcription_value(key, value)
+        if problem is not None:
+            error(
+                problem.code,
+                f"transcription.{key}",
+                f"transcription.{key}={value!r}({origins[key]})은 {problem.message}",
+            )
+            return None, False
+        return value, True
 
-    model_raw = pick("model")
-    if not isinstance(model_raw, str):
-        invalid_type("model", "문자열", model_raw)
-        model = ""
-    else:
-        model = model_raw.strip()
-        if not model:
-            error("empty_value", "transcription.model", "transcription.model이 비어 있습니다")
-    fallback_raw = pick("fallback_models")
-    if isinstance(fallback_raw, str) and origins["fallback_models"] == "cli":
-        fallback_models = [item.strip() for item in fallback_raw.split(",") if item.strip()]
-    elif isinstance(fallback_raw, list) and all(isinstance(item, str) for item in fallback_raw):
-        fallback_models = list(fallback_raw)
-    else:
-        invalid_type("fallback_models", "문자열 목록", fallback_raw)
-        fallback_models = []
-    requested_device = str(pick("device") or "auto")
-    requested_compute = str(pick("compute_type") or "auto")
-    language = str(pick("language") or "ko")
-    beam_size = int_value("beam_size")
-    chunk_seconds = int_value("chunk_seconds")
-    word_timestamps = bool(pick("word_timestamps"))
-    glossary = pick("glossary_file")
-    cpu_fallback = bool(pick("cpu_fallback"))
-
-    invalid_keys = {item["key"] for item in diagnostics if item["severity"] == "error"}
-    if beam_size < 1 and "transcription.beam_size" not in invalid_keys:
-        error("out_of_range", "transcription.beam_size", f"transcription.beam_size는 1 이상이어야 합니다: {beam_size}")
-    if chunk_seconds < MIN_TRANSCRIPTION_CHUNK_SECONDS and "transcription.chunk_seconds" not in invalid_keys:
-        error(
-            "out_of_range",
-            "transcription.chunk_seconds",
-            f"transcription.chunk_seconds={chunk_seconds}({origins['chunk_seconds']})는 "
-            f"전사 단계가 거부합니다. {MIN_TRANSCRIPTION_CHUNK_SECONDS}초 이상이어야 합니다",
-        )
+    model_value, model_ok = checked("model")
+    model = model_value.strip() if model_ok else ""
+    if model_ok and not model:
+        error("empty_value", "transcription.model", "transcription.model이 비어 있습니다")
+    fallback_value, fallback_ok = checked("fallback_models")
+    fallback_models = list(fallback_value) if fallback_ok else []
+    # Empty device/compute_type/language strings keep their historical meaning
+    # (auto, auto, ko).
+    device_value, device_ok = checked("device")
+    requested_device = (device_value or "auto") if device_ok else "auto"
+    compute_value, compute_ok = checked("compute_type")
+    requested_compute = (compute_value or "auto") if compute_ok else "auto"
+    language_value, language_ok = checked("language")
+    language = (language_value or "ko") if language_ok else "ko"
+    beam_value, beam_ok = checked("beam_size")
+    beam_size = beam_value if beam_ok else 0
+    chunk_value, chunk_ok = checked("chunk_seconds")
+    chunk_seconds = chunk_value if chunk_ok else 0
+    word_value, _ = checked("word_timestamps")
+    word_timestamps = bool(word_value)
+    glossary, _ = checked("glossary_file")
+    cpu_value, _ = checked("cpu_fallback")
+    cpu_fallback = bool(cpu_value)
 
     # Command-line values are explicit choices: keep them, but say when they
     # exceed an active host constraint.
@@ -243,7 +231,7 @@ def resolve_transcription_settings(
             ("chunk_seconds", chunk_seconds, "max_chunk_seconds"),
         ):
             limit = limits.get(limit_key)
-            if limit is not None and origins[key] == "cli" and value > int(limit):
+            if limit is not None and origins[key] == "cli" and value > limit:
                 warn(
                     "exceeds_host_constraint",
                     f"transcription.{key}",
@@ -253,15 +241,18 @@ def resolve_transcription_settings(
 
     device: str | None
     device_note: str | None = None
-    try:
-        device, device_note = select_device(requested_device)
-    except ValueError as exc:
+    if not device_ok:
         device = None
-        error("unsupported_device", "transcription.device", str(exc))
+    else:
+        try:
+            device, device_note = select_device(requested_device)
+        except ValueError as exc:
+            device = None
+            error("unsupported_device", "transcription.device", str(exc))
 
     compute_type: str | None
     effective_compute: str | None
-    if device is None:
+    if device is None or not compute_ok:
         compute_type = effective_compute = None
     else:
         compute_type = requested_compute
@@ -295,3 +286,36 @@ def resolve_transcription_settings(
         errors=errors,
         diagnostics=diagnostics,
     )
+
+
+def transcription_value_diagnostics(config: ConfigResult) -> list[dict[str, Any]]:
+    """Check merged ``[transcription]`` values only: no device probe, no CLI.
+
+    Plain ``vea config status`` uses this to report malformed values on stderr
+    while keeping its historical JSON on stdout.
+    """
+    diagnostics = [_diagnostic("warning", "host_constraint", None, message) for message in config.warnings]
+    section = config.values.get("transcription")
+    if section is None:
+        return diagnostics
+    if not isinstance(section, Mapping):
+        source = config.origins.get("transcription", "unknown")
+        diagnostics.append(
+            _diagnostic("error", "invalid_section", "transcription", f"transcription({source})은 TOML 표여야 합니다: {section!r}")
+        )
+        return diagnostics
+    for key in sorted(section):
+        if key not in TRANSCRIPTION_KEYS:
+            continue
+        problem = check_transcription_value(key, section[key])
+        if problem is not None:
+            source = config.origins.get(f"transcription.{key}", "unknown")
+            diagnostics.append(
+                _diagnostic(
+                    "error",
+                    problem.code,
+                    f"transcription.{key}",
+                    f"transcription.{key}={section[key]!r}({source})은 {problem.message}",
+                )
+            )
+    return diagnostics

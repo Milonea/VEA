@@ -45,7 +45,12 @@ from .subtitles import (
 )
 from .timecode import format_srt_timestamp, frames_to_seconds
 from .timeline import TimelineError, build_timeline, make_edit_map
-from .runtime_settings import ResolvedTranscription, resolve_transcription_settings, transcription_backend_status
+from .runtime_settings import (
+    ResolvedTranscription,
+    resolve_transcription_settings,
+    transcription_backend_status,
+    transcription_value_diagnostics,
+)
 from .transcriber import transcribe_project
 from .validation import ValidationIssue, validate_manifest_assets, validate_project, write_validation_report
 from .workspace import (
@@ -117,6 +122,11 @@ def _command_config_status(args: argparse.Namespace) -> int:
             print("설정 섹션: " + (", ".join(report["sections"]) if report["sections"] else "없음"))
             for constraint in result.active_constraints:
                 print(f"호스트 제약 적용: {constraint.name} ({constraint.reason}). 자세한 값은 --resolved")
+        # stdout keeps its historical shape; problems go to stderr so they are
+        # never silently dropped. --resolved turns errors into exit code 2.
+        for item in transcription_value_diagnostics(result):
+            label = "오류" if item["severity"] == "error" else "경고"
+            print(f"{label}[{item['code']}]: {item['message']}", file=sys.stderr)
         return 0
 
     resolved = resolve_transcription_settings(result, select_device=select_transcription_device)
