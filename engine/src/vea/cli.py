@@ -12,6 +12,7 @@ from typing import Any
 
 from . import __version__
 from .output_guard import guard_output_suffix, guard_outputs, snapshot_roughcut, transcript_sources
+from .config import SUPPORTED_PROFILES, ConfigResult
 from .config import load_config as load_layered_config
 from .audio import build_voice_roughcut
 from .benchmark import benchmark_media, write_benchmark_report
@@ -44,6 +45,12 @@ from .subtitles import (
 )
 from .timecode import format_srt_timestamp, frames_to_seconds
 from .timeline import TimelineError, build_timeline, make_edit_map
+from .runtime_settings import (
+    ResolvedTranscription,
+    resolve_transcription_settings,
+    transcription_backend_status,
+    transcription_value_diagnostics,
+)
 from .transcriber import transcribe_project
 from .validation import ValidationIssue, validate_manifest_assets, validate_project, write_validation_report
 from .workspace import (
@@ -67,13 +74,36 @@ def _json_read(path: str | Path) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def _load_config_result(
+    config_path: str | Path | None,
+    project_dir: Path | None = None,
+    profile: str | None = None,
+) -> ConfigResult:
+    project_config = project_dir / "config.toml" if project_dir and (project_dir / "config.toml").is_file() else None
+    return load_layered_config(project_config_path=project_config, explicit_path=config_path, profile=profile)
+
+
 def _load_config(
     config_path: str | Path | None,
     project_dir: Path | None = None,
     profile: str | None = None,
 ) -> dict[str, Any]:
-    project_config = project_dir / "config.toml" if project_dir and (project_dir / "config.toml").is_file() else None
-    return load_layered_config(project_config_path=project_config, explicit_path=config_path, profile=profile).values
+    return _load_config_result(config_path, project_dir, profile).values
+
+
+def _constraint_adjustment_lines(result: ConfigResult) -> list[str]:
+    lines: list[str] = []
+    for constraint in result.active_constraints:
+        for item in constraint.adjustments:
+            lines.append(
+                f"호스트 제약 {constraint.name} 적용: {item['key']} {item['before']!r} → {item['after']!r} "
+                f"({item['replaced_origin'] or '기본값'} 값을 낮춤)"
+            )
+    return lines
+
+
+def _format_memory(value: Any) -> str:
+    return f"{int(value) / 1024**3:.1f} GiB" if isinstance(value, int) else "확인 불가"
 
 
 def _code_root() -> Path:
@@ -81,14 +111,85 @@ def _code_root() -> Path:
 
 
 def _command_config_status(args: argparse.Namespace) -> int:
-    result = load_layered_config(explicit_path=args.config, profile=getattr(args, "profile", None))
-    report = {"status": "valid", "sources": list(result.sources), "sections": sorted(result.values)}
+    project_dir = Path(args.project_dir).expanduser().resolve() if getattr(args, "project_dir", None) else None
+    result = _load_config_result(args.config, project_dir, getattr(args, "profile", None))
+    report: dict[str, Any] = {"status": "valid", "sources": list(result.sources), "sections": sorted(result.values)}
+    if not getattr(args, "resolved", False):
+        if args.json:
+            print(json.dumps(report, ensure_ascii=True, indent=2))
+        else:
+            print("VEA 설정 레이어: " + (" → ".join(result.sources) if result.sources else "기본값만 적용"))
+            print("설정 섹션: " + (", ".join(report["sections"]) if report["sections"] else "없음"))
+            for constraint in result.active_constraints:
+                print(f"호스트 제약 적용: {constraint.name} ({constraint.reason}). 자세한 값은 --resolved")
+        # stdout keeps its historical shape; problems go to stderr so they are
+        # never silently dropped. --resolved turns errors into exit code 2.
+        for item in transcription_value_diagnostics(result):
+            label = "오류" if item["severity"] == "error" else "경고"
+            print(f"{label}[{item['code']}]: {item['message']}", file=sys.stderr)
+        return 0
+
+    resolved = resolve_transcription_settings(result, select_device=select_transcription_device)
+    selected_profile = next((item.split(":", 1)[1] for item in result.sources if item.startswith("profile:")), None)
+    report.update(
+        {
+            "status": "invalid" if resolved.errors else "valid",
+            "profile": selected_profile,
+            "host": dict(result.host),
+            "host_constraints": [item.to_dict() for item in result.host_constraints],
+            "transcription": resolved.to_dict(),
+            "backend": transcription_backend_status(),
+            "warnings": list(resolved.warnings),
+            "errors": list(resolved.errors),
+            "diagnostics": [dict(item) for item in resolved.diagnostics],
+        }
+    )
+    if not report["backend"]["installed"]:
+        message = "faster-whisper가 설치되지 않아 이 호스트에서는 전사를 실행할 수 없습니다"
+        report["warnings"].append(message)
+        report["diagnostics"].append(
+            {"severity": "warning", "code": "backend_not_installed", "key": None, "message": message}
+        )
     if args.json:
         print(json.dumps(report, ensure_ascii=True, indent=2))
     else:
-        print("VEA 설정 레이어: " + (" → ".join(result.sources) if result.sources else "기본값만 적용"))
-        print("설정 섹션: " + (", ".join(report["sections"]) if report["sections"] else "없음"))
-    return 0
+        _print_resolved_status(report, resolved)
+    return 2 if resolved.errors else 0
+
+
+def _print_resolved_status(report: dict[str, Any], resolved: ResolvedTranscription) -> None:
+    print("VEA 설정 레이어: " + (" → ".join(report["sources"]) if report["sources"] else "기본값만 적용"))
+    print(f"실행 프로필: {report['profile'] or '없음'}")
+    host = report["host"]
+    print(f"호스트: {host.get('config')} | 전체 메모리 {_format_memory(host.get('total_memory_bytes'))}")
+    for constraint in report["host_constraints"]:
+        state = "적용" if constraint["active"] else "미적용"
+        print(f"호스트 제약 {constraint['name']}: {state} ({constraint['reason']})")
+        for item in constraint["adjustments"]:
+            print(
+                f"  {item['key']}: {item['before']!r} → {item['after']!r} "
+                f"({item['replaced_origin'] or '기본값'} 값을 낮춤)"
+            )
+    values = resolved.to_dict()
+    origins = values.pop("origins")
+    print("전사 설정 (값 ← 출처):")
+    for key in ("model", "fallback_models", "language", "beam_size", "chunk_seconds", "word_timestamps", "cpu_fallback", "glossary_file"):
+        print(f"  {key} = {values[key]!r} ← {origins.get(key)}")
+    device = values["device"] or "선택 실패"
+    print(f"  device = {values['requested_device']} → {device} ← {origins.get('device')}")
+    if values["compute_type"] is None:
+        print(f"  compute_type = {values['requested_compute_type']} → 결정 불가 ← {origins.get('compute_type')}")
+    else:
+        compute = values["compute_type"]
+        if values["effective_compute_type"] != compute:
+            compute = f"{compute} (실행 시 {values['effective_compute_type']})"
+        print(f"  compute_type = {values['requested_compute_type']} → {compute} ← {origins.get('compute_type')}")
+    backend = report["backend"]
+    print(f"전사 backend: {backend['name']} ({'설치됨' if backend['installed'] else '설치되지 않음'}). {backend['note']}")
+    for message in report["warnings"]:
+        print(f"경고: {message}")
+    for message in report["errors"]:
+        print(f"오류: {message}")
 
 
 def _command_workspace_resolve(args: argparse.Namespace) -> int:
@@ -1173,23 +1274,42 @@ def _command_relink(args: argparse.Namespace) -> int:
 
 def _command_transcribe(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
-    config = _load_config(args.config, root, getattr(args, "profile", None))
-    options = config.get("transcription", {})
-    model = args.model or options.get("model", "large-v3")
-    fallback_models = args.fallback_models.split(",") if args.fallback_models else options.get("fallback_models", ["large-v3-turbo", "medium"])
-    requested_device = args.device or options.get("device", "auto")
-    device, device_note = select_transcription_device(requested_device)
-    if device_note:
-        print(device_note)
-    compute_type = args.compute_type or options.get("compute_type", "auto")
-    if str(compute_type).casefold() in {"", "auto", "automatic"}:
-        compute_type = "int8_float16" if device == "cuda" else "int8"
-    language = args.language or options.get("language", "ko")
-    beam_size = args.beam_size or int(options.get("beam_size", 5))
-    chunk_seconds = args.chunk_seconds or int(options.get("chunk_seconds", 600))
-    word_timestamps = bool(args.word_timestamps or options.get("word_timestamps", False))
-    glossary = args.glossary or options.get("glossary_file")
-    cpu_fallback = bool(args.cpu_fallback or options.get("cpu_fallback", False))
+    config_result = _load_config_result(args.config, root, getattr(args, "profile", None))
+    settings = resolve_transcription_settings(
+        config_result,
+        {
+            "model": args.model,
+            "fallback_models": args.fallback_models,
+            "device": args.device,
+            "compute_type": args.compute_type,
+            "language": args.language,
+            "beam_size": args.beam_size,
+            "chunk_seconds": args.chunk_seconds,
+            "word_timestamps": args.word_timestamps,
+            "glossary_file": args.glossary,
+            "cpu_fallback": args.cpu_fallback,
+        },
+        select_device=select_transcription_device,
+    )
+    for line in _constraint_adjustment_lines(config_result):
+        print(line)
+    for message in settings.warnings:
+        print(f"경고: {message}")
+    if settings.errors:
+        # Refuse before the disk preflight report or any model work.
+        raise ValueError(" / ".join(settings.errors))
+    if settings.device_note:
+        print(settings.device_note)
+    model = settings.model
+    fallback_models = settings.fallback_models
+    device = str(settings.device)
+    compute_type = str(settings.compute_type)
+    language = settings.language
+    beam_size = settings.beam_size
+    chunk_seconds = settings.chunk_seconds
+    word_timestamps = settings.word_timestamps
+    glossary = settings.glossary_file
+    cpu_fallback = settings.cpu_fallback
     full_source = bool(getattr(args, "full_source", False))
     requested_stream_index = getattr(args, "audio_stream_index", None)
     if requested_stream_index is not None and not full_source:
@@ -2352,8 +2472,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     command = sub.add_parser("config", help="공통·OS·로컬·프로젝트 설정 레이어 검사")
     config_sub = command.add_subparsers(dest="config_action", required=True)
-    child = config_sub.add_parser("status", help="적용된 레이어와 설정 섹션 이름만 표시")
+    child = config_sub.add_parser("status", help="적용된 레이어와 설정 섹션 표시 (--resolved: 최종 값과 출처)")
     child.add_argument("--config", help="명시적 작업 설정 파일")
+    child.add_argument("--project-dir", help="프로젝트 폴더의 config.toml 레이어도 포함")
+    child.add_argument(
+        "--resolved",
+        action="store_true",
+        help="최종 전사 설정, 호스트 제약, 장치, compute type, backend를 값의 출처와 함께 표시 (오류가 있으면 종료 코드 2)",
+    )
     child.add_argument("--json", action="store_true")
     child.set_defaults(handler=_command_config_status)
 
@@ -2470,7 +2596,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     command.set_defaults(handler=_command_relink)
 
-    command = sub.add_parser("transcribe", help="Windows faster-whisper 청크 전사 및 재개")
+    command = sub.add_parser("transcribe", help="faster-whisper 청크 전사 및 재개 (Windows CUDA/CPU, macOS CPU)")
     command.add_argument("project_dir")
     source_group = command.add_mutually_exclusive_group()
     source_group.add_argument("--audio", help="전사할 오디오 파일(기본: cut-aligned roughcut_voice.wav)")
@@ -2599,8 +2725,8 @@ def build_parser() -> argparse.ArgumentParser:
         if "--profile" not in command_parser._option_string_actions:
             command_parser.add_argument(
                 "--profile",
-                choices=("development", "lightweight", "production", "validation"),
-                help="실행 프로필 (공통·OS 설정 뒤, 로컬·프로젝트·명시 설정 앞에 적용)",
+                choices=SUPPORTED_PROFILES,
+                help="실행 프로필 (공통·OS 설정 뒤, 로컬·프로젝트·명시 설정 앞에 적용. 호스트 제약은 그 뒤에 다시 적용)",
             )
         for action in command_parser._actions:
             if isinstance(action, argparse._SubParsersAction):

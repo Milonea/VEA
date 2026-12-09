@@ -491,7 +491,9 @@ def transcribe_project(
     }
     if chunk_seconds < 60:
         raise ValueError("chunk_seconds는 60초 이상이어야 합니다.")
-    chunk_count = max(1, math.ceil(info.duration / chunk_seconds))
+    # chunk_seconds has no upper bound; compare before dividing so an int too
+    # large for a float (possible from the command line) cannot overflow.
+    chunk_count = 1 if chunk_seconds >= info.duration else max(1, math.ceil(info.duration / chunk_seconds))
     requested_models = list(dict.fromkeys([model_name, *(fallback_models or ["large-v3-turbo", "medium"])]))
     model_instance = None
     actual_model = None
@@ -525,7 +527,8 @@ def transcribe_project(
     with ResourceSampler() as sampler:
         for index in range(chunk_count):
             start = index * chunk_seconds
-            duration = min(float(chunk_seconds), info.duration - start)
+            remaining = info.duration - start
+            duration = remaining if chunk_seconds >= remaining else float(chunk_seconds)
             chunk_suffix = f"_{transcript_name}" if transcript_name != "transcript" else ""
             chunk_path = chunk_dir / f"chunk{chunk_suffix}_{index:04d}.wav"
             chunk_json = chunk_dir / f"chunk{chunk_suffix}_{index:04d}.json"

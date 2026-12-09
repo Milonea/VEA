@@ -56,7 +56,8 @@ def estimate_prepare_space(
 def estimate_transcription_scratch(duration_seconds: float, chunk_seconds: int = 600) -> dict[str, int]:
     if duration_seconds < 0 or chunk_seconds <= 0:
         raise ValueError("전사 길이는 음수가 될 수 없고 chunk_seconds는 양수여야 합니다.")
-    chunk_duration = min(float(chunk_seconds), duration_seconds)
+    # Compare before converting: chunk_seconds has no upper bound and may not fit a float.
+    chunk_duration = float(duration_seconds) if chunk_seconds >= duration_seconds else float(chunk_seconds)
     # 16 kHz mono signed 16-bit PCM, plus a small JSON/checkpoint allowance.
     return {"transcription_chunk_and_metadata": int(chunk_duration * 16_000 * 2) + 8 * MIB}
 
