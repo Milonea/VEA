@@ -63,6 +63,7 @@ class ResolvedTranscription:
     origins: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    diagnostics: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -97,12 +98,8 @@ def transcription_backend_status() -> dict[str, Any]:
     }
 
 
-def _int_value(name: str, value: Any, errors: list[str]) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        errors.append(f"transcription.{name}은 정수여야 합니다: {value!r}")
-        return 0
+def _diagnostic(severity: str, code: str, key: str | None, message: str) -> dict[str, Any]:
+    return {"severity": severity, "code": code, "key": key, "message": message}
 
 
 def resolve_transcription_settings(
@@ -115,19 +112,43 @@ def resolve_transcription_settings(
 
     ``overrides`` uses the ``[transcription]`` key names. Falsy override values
     mean "not given", matching the historical ``args.x or config`` behavior.
-    Problems are collected into ``errors`` and ``warnings`` instead of being
+    Problems are collected into ``errors`` and ``warnings`` (plain messages)
+    and ``diagnostics`` (severity, code, key, message) instead of being
     dropped, so a caller can refuse to start or show them to a person.
     """
-    options_raw = config.values.get("transcription", {})
-    options: Mapping[str, Any] = options_raw if isinstance(options_raw, Mapping) else {}
-    given = {key: value for key, value in (overrides or {}).items() if value}
-    warnings: list[str] = list(config.warnings)
+    warnings: list[str] = []
     errors: list[str] = []
+    diagnostics: list[dict[str, Any]] = []
     origins: dict[str, str] = {}
+
+    def warn(code: str, key: str | None, message: str) -> None:
+        warnings.append(message)
+        diagnostics.append(_diagnostic("warning", code, key, message))
+
+    def error(code: str, key: str | None, message: str) -> None:
+        errors.append(message)
+        diagnostics.append(_diagnostic("error", code, key, message))
+
+    for message in config.warnings:
+        warn("host_constraint", None, message)
+
+    options_raw = config.values.get("transcription", {})
+    if isinstance(options_raw, Mapping):
+        options: Mapping[str, Any] = options_raw
+    else:
+        options = {}
+        source = config.origins.get("transcription", "unknown")
+        error(
+            "invalid_section",
+            "transcription",
+            f"transcription({source})은 TOML 표([transcription])여야 합니다: {options_raw!r}. "
+            "이 상태로는 설정도 호스트 제약도 적용할 수 없습니다",
+        )
+    given = {key: value for key, value in (overrides or {}).items() if value}
 
     for key in sorted(set(options) - TRANSCRIPTION_KEYS):
         source = config.origins.get(f"transcription.{key}", "unknown")
-        warnings.append(f"transcription.{key}({source})은 VEA가 읽지 않는 키라 적용되지 않습니다")
+        warn("unknown_key", f"transcription.{key}", f"transcription.{key}({source})은 VEA가 읽지 않는 키라 적용되지 않습니다")
 
     def pick(key: str) -> Any:
         if key in given:
@@ -140,31 +161,58 @@ def resolve_transcription_settings(
         default = _BUILTIN_DEFAULTS[key]
         return list(default) if isinstance(default, list) else default
 
-    model = str(pick("model") or "")
-    if not model:
-        errors.append("transcription.model이 비어 있습니다")
-    fallback_raw = pick("fallback_models")
-    if isinstance(fallback_raw, str):
-        fallback_models = [item.strip() for item in fallback_raw.split(",") if item.strip()]
-        if origins["fallback_models"] != "cli":
-            errors.append("transcription.fallback_models는 TOML 목록이어야 합니다")
+    def invalid_type(key: str, expected: str, value: Any) -> None:
+        error(
+            "invalid_type",
+            f"transcription.{key}",
+            f"transcription.{key}({origins[key]})은 {expected}이어야 합니다: {value!r}",
+        )
+
+    def int_value(key: str) -> int:
+        value = pick(key)
+        if isinstance(value, bool):
+            invalid_type(key, "정수", value)
+            return 0
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            invalid_type(key, "정수", value)
+            return 0
+
+    model_raw = pick("model")
+    if not isinstance(model_raw, str):
+        invalid_type("model", "문자열", model_raw)
+        model = ""
     else:
-        fallback_models = [str(item) for item in (fallback_raw or [])]
+        model = model_raw.strip()
+        if not model:
+            error("empty_value", "transcription.model", "transcription.model이 비어 있습니다")
+    fallback_raw = pick("fallback_models")
+    if isinstance(fallback_raw, str) and origins["fallback_models"] == "cli":
+        fallback_models = [item.strip() for item in fallback_raw.split(",") if item.strip()]
+    elif isinstance(fallback_raw, list) and all(isinstance(item, str) for item in fallback_raw):
+        fallback_models = list(fallback_raw)
+    else:
+        invalid_type("fallback_models", "문자열 목록", fallback_raw)
+        fallback_models = []
     requested_device = str(pick("device") or "auto")
     requested_compute = str(pick("compute_type") or "auto")
     language = str(pick("language") or "ko")
-    beam_size = _int_value("beam_size", pick("beam_size"), errors)
-    chunk_seconds = _int_value("chunk_seconds", pick("chunk_seconds"), errors)
+    beam_size = int_value("beam_size")
+    chunk_seconds = int_value("chunk_seconds")
     word_timestamps = bool(pick("word_timestamps"))
     glossary = pick("glossary_file")
     cpu_fallback = bool(pick("cpu_fallback"))
 
-    if beam_size < 1 and not any("beam_size" in item for item in errors):
-        errors.append(f"transcription.beam_size는 1 이상이어야 합니다: {beam_size}")
-    if chunk_seconds < MIN_TRANSCRIPTION_CHUNK_SECONDS and not any("chunk_seconds" in item for item in errors):
-        errors.append(
+    invalid_keys = {item["key"] for item in diagnostics if item["severity"] == "error"}
+    if beam_size < 1 and "transcription.beam_size" not in invalid_keys:
+        error("out_of_range", "transcription.beam_size", f"transcription.beam_size는 1 이상이어야 합니다: {beam_size}")
+    if chunk_seconds < MIN_TRANSCRIPTION_CHUNK_SECONDS and "transcription.chunk_seconds" not in invalid_keys:
+        error(
+            "out_of_range",
+            "transcription.chunk_seconds",
             f"transcription.chunk_seconds={chunk_seconds}({origins['chunk_seconds']})는 "
-            f"전사 단계가 거부합니다. {MIN_TRANSCRIPTION_CHUNK_SECONDS}초 이상이어야 합니다"
+            f"전사 단계가 거부합니다. {MIN_TRANSCRIPTION_CHUNK_SECONDS}초 이상이어야 합니다",
         )
 
     # Command-line values are explicit choices: keep them, but say when they
@@ -175,9 +223,20 @@ def resolve_transcription_settings(
         if max_rank is not None and origins["model"] == "cli":
             rank = model_size_rank(model)
             if rank is not None and rank > max_rank:
-                warnings.append(
+                warn(
+                    "exceeds_host_constraint",
+                    "transcription.model",
                     f"--model {model}은 호스트 제약 {constraint.name}(max_model={limits['max_model']})을 넘지만 "
-                    "명령줄에서 직접 지정했으므로 그대로 사용합니다"
+                    "명령줄에서 직접 지정했으므로 그대로 사용합니다",
+                )
+        if max_rank is not None and origins["fallback_models"] == "cli":
+            over = [item for item in fallback_models if (model_size_rank(item) or 0) > max_rank]
+            if over:
+                warn(
+                    "exceeds_host_constraint",
+                    "transcription.fallback_models",
+                    f"--fallback-models의 {', '.join(over)}은 호스트 제약 {constraint.name}"
+                    f"(max_model={limits['max_model']})을 넘지만 명령줄에서 직접 지정했으므로 그대로 사용합니다",
                 )
         for key, value, limit_key in (
             ("beam_size", beam_size, "max_beam_size"),
@@ -185,9 +244,11 @@ def resolve_transcription_settings(
         ):
             limit = limits.get(limit_key)
             if limit is not None and origins[key] == "cli" and value > int(limit):
-                warnings.append(
+                warn(
+                    "exceeds_host_constraint",
+                    f"transcription.{key}",
                     f"--{key.replace('_', '-')} {value}은 호스트 제약 {constraint.name}({limit_key}={limit})을 넘지만 "
-                    "명령줄에서 직접 지정했으므로 그대로 사용합니다"
+                    "명령줄에서 직접 지정했으므로 그대로 사용합니다",
                 )
 
     device: str | None
@@ -196,7 +257,7 @@ def resolve_transcription_settings(
         device, device_note = select_device(requested_device)
     except ValueError as exc:
         device = None
-        errors.append(str(exc))
+        error("unsupported_device", "transcription.device", str(exc))
 
     compute_type: str | None
     effective_compute: str | None
@@ -208,8 +269,10 @@ def resolve_transcription_settings(
             compute_type = "int8_float16" if device == "cuda" else "int8"
         effective_compute = "int8" if device == "cpu" and compute_type == "int8_float16" else compute_type
         if effective_compute != compute_type:
-            warnings.append(
-                f"compute_type={compute_type}은 CUDA 전용이라 CPU 전사에서는 {effective_compute}로 실행됩니다"
+            warn(
+                "compute_type_substituted",
+                "transcription.compute_type",
+                f"compute_type={compute_type}은 CUDA 전용이라 CPU 전사에서는 {effective_compute}로 실행됩니다",
             )
 
     return ResolvedTranscription(
@@ -230,4 +293,5 @@ def resolve_transcription_settings(
         origins=origins,
         warnings=warnings,
         errors=errors,
+        diagnostics=diagnostics,
     )

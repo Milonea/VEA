@@ -226,8 +226,15 @@ def _apply_transcription_limits(
     origins: dict[str, str],
 ) -> tuple[list[dict[str, Any]], list[str]]:
     section = values.get("transcription")
-    if not isinstance(section, dict):
+    if section is None:
         return [], []
+    if not isinstance(section, dict):
+        # Never guess at a malformed section. Report it; the resolver turns the
+        # same condition into an error before any transcription work starts.
+        return [], [
+            f"transcription 섹션이 TOML 표가 아니라({type(section).__name__}, {origins.get('transcription')}) "
+            f"호스트 제약 {name}을 적용하지 못했습니다"
+        ]
     adjustments: list[dict[str, Any]] = []
     warnings: list[str] = []
     constraint_label = f"constraint:{name}"
@@ -258,7 +265,17 @@ def _apply_transcription_limits(
             return rank is not None and rank <= max_rank
 
         model = section.get("model")
-        fallbacks = [str(item) for item in section.get("fallback_models", []) or []]
+        raw_fallbacks = section.get("fallback_models", [])
+        fallbacks_valid = isinstance(raw_fallbacks, list) and all(isinstance(item, str) for item in raw_fallbacks)
+        # Only a list of names is walked; any other shape is left untouched
+        # and reported by the resolver as an invalid type.
+        fallbacks = list(raw_fallbacks) if fallbacks_valid else []
+        if not isinstance(model, (str, type(None))):
+            warnings.append(
+                f"transcription.model={model!r}이 문자열이 아니라 호스트 제약 {name}(max_model={max_model})을 "
+                "확인하지 못했습니다"
+            )
+            model = None
         if model is not None and model_size_rank(model) is None:
             warnings.append(
                 f"transcription.model={model!r}의 크기를 알 수 없어 호스트 제약 {name}"
@@ -270,7 +287,12 @@ def _apply_transcription_limits(
                 lower("model", candidates[0] if candidates else str(max_model))
             else:
                 keep_with_warning("model", f"max_model={max_model}")
-        if "fallback_models" in section:
+        if "fallback_models" in section and not fallbacks_valid:
+            warnings.append(
+                f"transcription.fallback_models={raw_fallbacks!r}이 문자열 목록이 아니라 호스트 제약 {name}"
+                f"(max_model={max_model})을 확인하지 못했습니다"
+            )
+        elif "fallback_models" in section:
             allowed = [item for item in fallbacks if within(item)]
             if _is_default_or_profile_layer(origins.get("transcription.fallback_models")):
                 allowed = [item for item in allowed if item != section.get("model")]

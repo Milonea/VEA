@@ -131,10 +131,15 @@ def _command_config_status(args: argparse.Namespace) -> int:
             "backend": transcription_backend_status(),
             "warnings": list(resolved.warnings),
             "errors": list(resolved.errors),
+            "diagnostics": [dict(item) for item in resolved.diagnostics],
         }
     )
     if not report["backend"]["installed"]:
-        report["warnings"].append("faster-whisper가 설치되지 않아 이 호스트에서는 전사를 실행할 수 없습니다")
+        message = "faster-whisper가 설치되지 않아 이 호스트에서는 전사를 실행할 수 없습니다"
+        report["warnings"].append(message)
+        report["diagnostics"].append(
+            {"severity": "warning", "code": "backend_not_installed", "key": None, "message": message}
+        )
     if args.json:
         print(json.dumps(report, ensure_ascii=True, indent=2))
     else:

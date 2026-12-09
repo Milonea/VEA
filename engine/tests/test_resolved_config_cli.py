@@ -179,3 +179,98 @@ def test_explicit_cli_model_above_the_limit_is_used_and_reported(mac_8gb, fake_w
 
     assert fake_whisper[0] == ("large-v3", "cpu", "int8")
     assert "--model large-v3은 호스트 제약 macos-low-memory" in capsys.readouterr().out
+
+
+# --- Review follow-ups: malformed values and explicit fallback models -------------------
+
+
+def _errors(report: dict) -> list[dict]:
+    return [item for item in report["diagnostics"] if item["severity"] == "error"]
+
+
+def test_non_table_transcription_section_is_an_error_not_unconstrained_defaults(mac_8gb, capsys, tmp_path):
+    explicit = tmp_path / "task.toml"
+    explicit.write_text("transcription = false\n", encoding="utf-8")
+
+    code, report = _status_json(capsys, "--config", str(explicit))
+
+    assert code == 2
+    assert report["status"] == "invalid"
+    (error,) = _errors(report)
+    assert error["code"] == "invalid_section"
+    assert error["key"] == "transcription"
+    assert "explicit:task.toml" in error["message"]
+    # The constraint could not run, and that is said out loud too.
+    assert any("호스트 제약 macos-low-memory을 적용하지 못했습니다" in item for item in report["warnings"])
+
+
+def test_transcribe_with_non_table_section_fails_before_disk_preflight(mac_8gb, fake_whisper, tmp_path, capsys):
+    project = tmp_path / "project"
+    _write_audio(project / "05_AUDIO" / "roughcut_voice.wav")
+    explicit = tmp_path / "task.toml"
+    explicit.write_text("transcription = false\n", encoding="utf-8")
+
+    assert cli.main(["transcribe", str(project), "--config", str(explicit)]) == 1
+
+    assert "TOML 표" in capsys.readouterr().err
+    assert not (project / "10_REPORTS" / "transcription-disk-preflight.json").exists()
+    assert fake_whisper == []
+
+
+def test_non_list_fallback_models_keeps_plain_status_json_and_is_diagnosed(mac_8gb, capsys, tmp_path):
+    explicit = tmp_path / "task.toml"
+    explicit.write_text("[transcription]\nfallback_models = true\n", encoding="utf-8")
+
+    # Compatibility: plain status still returns its JSON (it crashed with TypeError at 7b21f1e).
+    assert cli.main(["config", "status", "--json", "--config", str(explicit)]) == 0
+    plain = json.loads(capsys.readouterr().out)
+    assert plain["status"] == "valid"
+    assert set(plain) == {"status", "sources", "sections"}
+
+    code, report = _status_json(capsys, "--config", str(explicit))
+    assert code == 2
+    (error,) = _errors(report)
+    assert error == {
+        "severity": "error",
+        "code": "invalid_type",
+        "key": "transcription.fallback_models",
+        "message": error["message"],
+    }
+    assert "explicit:task.toml" in error["message"]
+
+
+def test_transcribe_with_non_list_fallback_models_fails_before_disk_preflight(mac_8gb, fake_whisper, tmp_path):
+    project = tmp_path / "project"
+    _write_audio(project / "05_AUDIO" / "roughcut_voice.wav")
+    explicit = tmp_path / "task.toml"
+    explicit.write_text("[transcription]\nfallback_models = true\n", encoding="utf-8")
+
+    assert cli.main(["transcribe", str(project), "--config", str(explicit)]) == 1
+    assert not (project / "10_REPORTS" / "transcription-disk-preflight.json").exists()
+
+
+def test_explicit_cli_fallback_model_above_the_limit_is_used_and_reported(mac_8gb, fake_whisper, tmp_path, capsys):
+    project = tmp_path / "project"
+    _write_audio(project / "05_AUDIO" / "roughcut_voice.wav")
+
+    assert cli.main(["transcribe", str(project), "--fallback-models", "large-v3"]) == 0
+
+    output = capsys.readouterr().out
+    assert "--fallback-models의 large-v3은 호스트 제약 macos-low-memory(max_model=medium)" in output
+    # The primary model is fine and loads first, so the fallback list is kept as given.
+    assert fake_whisper[0] == ("medium", "cpu", "int8")
+
+
+def test_resolver_keeps_explicit_fallback_and_reports_it_structured(mac_8gb):
+    from vea.runtime_settings import resolve_transcription_settings
+
+    result = config_module.load_config(system="Darwin", host_memory_bytes=8 * GIB)
+    settings = resolve_transcription_settings(
+        result, {"fallback_models": "small,large-v3"}, select_device=_cpu_only
+    )
+
+    assert settings.fallback_models == ["small", "large-v3"]
+    assert settings.errors == []
+    (warning,) = [item for item in settings.diagnostics if item["code"] == "exceeds_host_constraint"]
+    assert warning["key"] == "transcription.fallback_models"
+    assert "large-v3" in warning["message"] and "small," not in warning["message"]

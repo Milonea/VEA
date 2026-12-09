@@ -132,3 +132,21 @@ def test_cli_profile_choices_come_from_the_single_profile_list():
         assert parser.parse_args(["config", "status", "--profile", profile]).profile == profile
     with pytest.raises(SystemExit):
         parser.parse_args(["config", "status", "--profile", "macos-production"])
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["transcription = false\n", "[transcription]\nfallback_models = true\n", "[transcription]\nmodel = 5\n"],
+)
+def test_constraint_never_walks_malformed_values(tmp_path: Path, body: str):
+    explicit = tmp_path / "task.toml"
+    explicit.write_text(body, encoding="utf-8")
+
+    # Must not raise (TypeError at 7b21f1e for fallback_models = true).
+    result = load_config(
+        system="Darwin", explicit_path=explicit, local_config_path=tmp_path / "absent.toml", host_memory_bytes=8 * GIB
+    )
+
+    (constraint,) = result.active_constraints
+    assert constraint.adjustments == ()
+    assert any("확인하지 못했습니다" in item or "적용하지 못했습니다" in item for item in result.warnings)
