@@ -1,4 +1,5 @@
 # Host and hardware checks must still report their actual runtime capabilities.
+# chunk_seconds must be at least 60: transcription rejects shorter chunks.
 [validation]
 profile = "host-validation"
 
@@ -8,7 +9,7 @@ fallback_models = []
 device = "cpu"
 compute_type = "int8"
 beam_size = 1
-chunk_seconds = 30
+chunk_seconds = 60
 
 [runtime]
 ffmpeg_threads = 1

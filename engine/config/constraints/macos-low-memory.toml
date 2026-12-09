@@ -1,0 +1,21 @@
+# Host constraint, not a profile. It runs after every configuration layer has
+# merged, so a profile such as `production` states its purpose without raising
+# a low-memory Mac back to large models. Values that came from repository
+# defaults or a profile are lowered to these limits. Values a person sets in a
+# local, project or explicit config are kept and reported as warnings by
+# `vea config status --resolved`.
+
+[match]
+hosts = ["macos"]
+# 8 GB Macs report just under or exactly 8 GiB; 16 GB and larger are not matched.
+below_total_memory_gib = 12
+# If total memory cannot be read on macOS, apply the limits rather than risk
+# loading a large model on a small machine.
+apply_when_memory_unknown = true
+
+[transcription]
+max_model = "medium"
+# Used only when no configured fallback model fits under max_model.
+fallback_model = "small"
+max_beam_size = 3
+max_chunk_seconds = 300

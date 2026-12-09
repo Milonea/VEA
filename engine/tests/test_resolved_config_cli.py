@@ -1,0 +1,181 @@
+"""`vea config status --resolved` and the transcribe settings it mirrors.
+
+Host facts, CTranslate2 device detection and faster-whisper are all synthetic.
+No model is downloaded.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import types
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import vea.config as config_module
+from vea import cli, transcriber
+
+GIB = 1024**3
+
+
+@pytest.fixture
+def mac_8gb(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(config_module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(config_module, "_detect_total_memory_bytes", lambda: 8 * GIB)
+    monkeypatch.setenv("VEA_CONFIG_FILE", str(tmp_path / "absent-local.toml"))
+    monkeypatch.delenv("VEA_PROFILE", raising=False)
+    # A Mac has no CUDA: CTranslate2 reports no device, so `auto` becomes CPU.
+    monkeypatch.setattr(cli, "select_transcription_device", lambda value: _cpu_only(value))
+
+
+def _cpu_only(value: str | None) -> tuple[str, str | None]:
+    requested = (value or "auto").casefold()
+    if requested in {"auto", "cpu"}:
+        return "cpu", None
+    if requested == "mlx":
+        raise ValueError("MLX는 감지 기능만 제공하며 현재 VEA 전사 실행 backend로 구현되지 않았습니다.")
+    raise ValueError(f"CUDA 장치를 확인하지 못했습니다: {value}")
+
+
+def _status_json(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict]:
+    code = cli.main(["config", "status", "--resolved", "--json", *argv])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_resolved_status_reports_constrained_production_settings(mac_8gb, capsys):
+    code, report = _status_json(capsys, "--profile", "production")
+
+    assert code == 0
+    assert report["status"] == "valid"
+    assert report["profile"] == "production"
+    assert report["host"] == {"config": "macos", "total_memory_bytes": 8 * GIB}
+    transcription = report["transcription"]
+    assert transcription["model"] == "medium"
+    assert transcription["requested_device"] == "auto"
+    assert transcription["device"] == "cpu"
+    assert transcription["compute_type"] == "int8"
+    assert transcription["origins"]["model"] == "constraint:macos-low-memory"
+    assert transcription["origins"]["device"] == "profile:production"
+    (constraint,) = [item for item in report["host_constraints"] if item["active"]]
+    assert constraint["name"] == "macos-low-memory"
+    assert report["backend"]["name"] == "faster-whisper"
+    assert report["backend"]["implemented_backends"] == ["faster-whisper"]
+
+
+def test_resolved_status_does_not_claim_a_missing_backend(mac_8gb, capsys, monkeypatch):
+    import vea.runtime_settings as runtime_settings
+
+    monkeypatch.setattr(runtime_settings.importlib.util, "find_spec", lambda _name: None)
+    _, report = _status_json(capsys)
+
+    assert report["backend"]["installed"] is False
+    assert any("faster-whisper가 설치되지 않아" in item for item in report["warnings"])
+
+
+def test_resolved_status_surfaces_unsupported_settings(mac_8gb, capsys, tmp_path: Path):
+    explicit = tmp_path / "task.toml"
+    explicit.write_text(
+        "[transcription]\ndevice = 'mlx'\nchunk_seconds = 30\nbeam_szie = 2\n",
+        encoding="utf-8",
+    )
+
+    code, report = _status_json(capsys, "--config", str(explicit))
+
+    assert code == 2
+    assert report["status"] == "invalid"
+    assert report["transcription"]["device"] is None
+    assert any("MLX" in item for item in report["errors"])
+    assert any("chunk_seconds=30" in item for item in report["errors"])
+    assert any("beam_szie" in item and "적용되지 않습니다" in item for item in report["warnings"])
+
+
+def test_plain_config_status_json_shape_is_unchanged(mac_8gb, capsys):
+    assert cli.main(["config", "status", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert set(report) == {"status", "sources", "sections"}
+
+
+def test_resolved_text_output_lists_values_and_origins(mac_8gb, capsys):
+    assert cli.main(["config", "status", "--resolved", "--profile", "production"]) == 0
+    output = capsys.readouterr().out
+    assert "transcription.model: 'large-v3' → 'medium' (profile:production 값을 낮춤)" in output
+    assert "device = auto → cpu ← profile:production" in output
+
+
+def _write_audio(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(16_000)
+        output.writeframes(b"\0\0" * 16_000)
+
+
+@pytest.fixture
+def fake_whisper(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
+    loads: list[tuple[str, str, str]] = []
+
+    class FakeWhisperModel:
+        def __init__(self, name: str, *, device: str, compute_type: str):
+            loads.append((name, device, compute_type))
+
+        def transcribe(self, _path: str, **_kwargs: object):
+            segment = SimpleNamespace(start=0.0, end=0.8, text="synthetic", avg_logprob=-0.1, no_speech_prob=0.0)
+            return iter([segment]), SimpleNamespace(language="ko", language_probability=0.99)
+
+    monkeypatch.setattr(transcriber, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=FakeWhisperModel))
+    return loads
+
+
+def test_transcribe_with_production_profile_loads_the_constrained_model(mac_8gb, fake_whisper, tmp_path, capsys):
+    project = tmp_path / "project"
+    _write_audio(project / "05_AUDIO" / "roughcut_voice.wav")
+
+    assert cli.main(["transcribe", str(project), "--profile", "production"]) == 0
+
+    assert fake_whisper == [("medium", "cpu", "int8")]
+    output = capsys.readouterr().out
+    assert "호스트 제약 macos-low-memory 적용: transcription.model 'large-v3' → 'medium'" in output
+
+
+def test_transcribe_with_validation_profile_is_accepted(mac_8gb, fake_whisper, tmp_path):
+    project = tmp_path / "project"
+    _write_audio(project / "05_AUDIO" / "roughcut_voice.wav")
+
+    # Before the fix this raised "chunk_seconds는 60초 이상이어야 합니다."
+    assert cli.main(["transcribe", str(project), "--profile", "validation"]) == 0
+    assert fake_whisper == [("tiny", "cpu", "int8")]
+
+
+def test_transcriber_itself_still_rejects_short_chunks_after_disk_preflight(mac_8gb, fake_whisper, tmp_path):
+    project = tmp_path / "project"
+    _write_audio(project / "05_AUDIO" / "roughcut_voice.wav")
+
+    with pytest.raises(ValueError, match="60초 이상"):
+        transcriber.transcribe_project(project, model_name="tiny", device="cpu", compute_type="int8", chunk_seconds=30)
+    # This is the ordering the audit described: the report exists, then it fails.
+    assert (project / "10_REPORTS" / "transcription-disk-preflight.json").is_file()
+
+
+def test_transcribe_rejects_short_chunks_before_disk_preflight(mac_8gb, fake_whisper, tmp_path, capsys):
+    project = tmp_path / "project"
+    _write_audio(project / "05_AUDIO" / "roughcut_voice.wav")
+
+    assert cli.main(["transcribe", str(project), "--chunk-seconds", "30"]) == 1
+    assert "chunk_seconds=30" in capsys.readouterr().err
+    assert not (project / "10_REPORTS" / "transcription-disk-preflight.json").exists()
+    assert fake_whisper == []
+
+
+def test_explicit_cli_model_above_the_limit_is_used_and_reported(mac_8gb, fake_whisper, tmp_path, capsys):
+    project = tmp_path / "project"
+    _write_audio(project / "05_AUDIO" / "roughcut_voice.wav")
+
+    assert cli.main(["transcribe", str(project), "--model", "large-v3"]) == 0
+
+    assert fake_whisper[0] == ("large-v3", "cpu", "int8")
+    assert "--model large-v3은 호스트 제약 macos-low-memory" in capsys.readouterr().out

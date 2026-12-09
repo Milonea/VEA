@@ -4,6 +4,7 @@
 
 ## Unreleased — 2026-12-09
 
+- 실행 프로필과 호스트 제약을 분리했습니다(`engine/config/constraints/macos-low-memory.toml`): 12 GiB 미만 Mac에서 `--profile production`이 더는 `large-v3`·beam 5·600초 청크로 되돌리지 않고, `validation` 프로필 청크를 60초로 고쳤으며, `vea config status --resolved [--json]`이 최종 전사 설정과 출처·장치·backend를 보여 줍니다.
 - Windows 설치 스크립트(`engine/scripts/install-windows.ps1`)를 UTF-8 BOM으로 저장하고 마지막 점검을 ASCII 안전한 `vea doctor --json`으로 바꿨습니다(CP949 콘솔 출력 오류 방지, Video-Edit-Agent PR #2에서 이식). 인계 보고서(`10_REPORTS/codex_handoff.md`) 문구의 Codex·Notion 이름을 "담당 에이전트"·"작업 기록"으로 바꿨습니다. 파일 이름과 함수 이름은 그대로입니다.
 
 ## Unreleased — 2026-12-08
