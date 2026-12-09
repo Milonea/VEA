@@ -1,6 +1,6 @@
 "use strict";
 
-const { sanitizeErrorMessage } = require("./error-sanitizer");
+const { sanitizeErrorMessage, sanitizeText } = require("./error-sanitizer");
 const { approvalBinding, approvalBindingDigest, sha256Fingerprint } = require("./approval-binding");
 
 /**
@@ -62,28 +62,82 @@ function errorMessage(error) {
   return sanitizeErrorMessage(error);
 }
 
+const RESIDUAL_STATES = Object.freeze(["present", "none", "unknown"]);
+// Rollback statuses that describe an attempt or a readback. "not_needed" is the
+// default for an untouched timeline, so after an insert it proves nothing.
+const RECORDED_ROLLBACK_STATUSES = Object.freeze(["unavailable", "failed", "completed"]);
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function stageIsCompletedInsert(stage) {
+  return isPlainObject(stage) && stage.ok === true && (stage.stage === "insert" || stage.name === "insert");
+}
+
+/**
+ * Decide what a failed host write may have left on the timeline.
+ *
+ * inserted is true (the host confirmed the clip went in), false (the host
+ * confirmed nothing was inserted) or null (unknown, e.g. the host threw). Only
+ * inserted === false may claim residual_mutation "none" without a rollback
+ * record. Once a clip may exist, a missing rollback record or one that only
+ * says "not_needed" is not evidence that the clip is gone, so the state is
+ * "unknown" and the user must inspect the timeline before retrying.
+ */
+function normalizeInsertFailure({ inserted, rollback, residualMutation, sourceMutations, diagnostic }) {
+  const insertedState = inserted === true || inserted === false ? inserted : null;
+  const mayHaveInserted = insertedState !== false;
+  const fallback = mayHaveInserted
+    ? { status: "unavailable", residual_mutation: "unknown" }
+    : { status: "not_needed", residual_mutation: "none" };
+  let record = isPlainObject(rollback) ? clone(rollback) : null;
+  let residual = residualMutation !== undefined && residualMutation !== null
+    ? residualMutation
+    : record && record.residual_mutation;
+  if (!record || (mayHaveInserted && !RECORDED_ROLLBACK_STATUSES.includes(record.status))) {
+    record = clone(fallback);
+    residual = fallback.residual_mutation;
+  }
+  if (!RESIDUAL_STATES.includes(residual)) residual = fallback.residual_mutation;
+  if (!mayHaveInserted && residual !== "none" && !RECORDED_ROLLBACK_STATUSES.includes(record.status)) {
+    record.status = "unavailable";
+  }
+  record.residual_mutation = residual;
+  return {
+    inserted: insertedState,
+    rollback: record,
+    residual_mutation: residual,
+    source_mutations: Number.isInteger(sourceMutations) && sourceMutations >= 0 ? sourceMutations : 0,
+    diagnostic: typeof diagnostic === "string" && diagnostic ? sanitizeText(diagnostic) : null
+  };
+}
+
 function operationFailure(result) {
   const operation = result && result.operation;
   if (!operation || operation.status === "success") return null;
   const stages = Array.isArray(operation.stages) ? operation.stages : [];
+  let failedStage = null;
   for (let index = stages.length - 1; index >= 0; index -= 1) {
     const stage = stages[index];
     if (stage && stage.ok === false) {
-      return Object.assign(new Error(stage.message || stage.code || "video operation failed"), {
-        code: stage.code || "video_operation_failed",
-        rollback: clone(operation.rollback),
-        residual_mutation: operation.rollback && operation.rollback.residual_mutation
-          ? operation.rollback.residual_mutation
-          : "unknown"
-      });
+      failedStage = stage;
+      break;
     }
   }
-  return Object.assign(new Error("video operation did not finish successfully"), {
-    rollback: clone(operation.rollback),
-    residual_mutation: operation.rollback && operation.rollback.residual_mutation
-      ? operation.rollback.residual_mutation
-      : "unknown"
-  });
+  const failureDetails = failedStage && isPlainObject(failedStage.details) ? failedStage.details : failedStage;
+  const error = new Error((failedStage && (failedStage.message || failedStage.code)) || "video operation did not finish successfully");
+  error.code = (failedStage && failedStage.code) || "video_operation_failed";
+  // A completed insert stage proves the clip went in. Only an explicit
+  // inserted === false proves it did not; anything else stays unknown (null).
+  if (operation.inserted === true || stages.some(stageIsCompletedInsert)) error.inserted = true;
+  else if (operation.inserted === false) error.inserted = false;
+  else error.inserted = null;
+  error.rollback = operation.rollback;
+  error.residual_mutation = operation.residual_mutation;
+  error.source_mutations = operation.source_mutations;
+  error.diagnostic = failureDetails && failureDetails.diagnostic;
+  return error;
 }
 
 function isPreflightCheck(check) {
@@ -429,15 +483,26 @@ async function runInsertionFlow(input = {}) {
     addStage(result, "insert", true, "VIDEO_INSERTED", "video/MOGRT insertion completed");
   } catch (error) {
     result.stage = "insert";
-    const rollback = clone(error.rollback || {
-      status: "unavailable",
-      residual_mutation: error.residual_mutation || "unknown"
+    const failure = normalizeInsertFailure({
+      inserted: error && error.inserted,
+      rollback: error && error.rollback,
+      residualMutation: error && error.residual_mutation,
+      sourceMutations: error && error.source_mutations,
+      diagnostic: error && error.diagnostic
     });
-    result.rollback = rollback;
-    result.residual_mutation = error.residual_mutation || rollback.residual_mutation || "unknown";
-    return addStage(result, "insert", false, error.code || "video_insert_error", errorMessage(error), {
-      rollback,
-      residual_mutation: result.residual_mutation
+    result.inserted = failure.inserted;
+    result.rollback = failure.rollback;
+    result.residual_mutation = failure.residual_mutation;
+    result.source_mutations = failure.source_mutations;
+    result.user_action_required = failure.residual_mutation !== "none";
+    if (failure.diagnostic) result.diagnostic = failure.diagnostic;
+    return addStage(result, "insert", false, (error && error.code) || "video_insert_error", errorMessage(error), {
+      inserted: failure.inserted,
+      rollback: failure.rollback,
+      residual_mutation: failure.residual_mutation,
+      source_mutations: failure.source_mutations,
+      user_action_required: result.user_action_required,
+      ...(failure.diagnostic ? { diagnostic: failure.diagnostic } : {})
     });
   }
 
@@ -487,5 +552,5 @@ async function runInsertionFlow(input = {}) {
   return result;
 }
 
-module.exports = { STAGES, addStage, createExecutionPlan, operationDescriptor, RESERVED_PREFLIGHT_KEYS, isPreflightCheck, isPreflightResponse, preflightIsSafe, runInsertionFlow, stageResult };
+module.exports = { STAGES, addStage, createExecutionPlan, normalizeInsertFailure, operationDescriptor, RESERVED_PREFLIGHT_KEYS, isPreflightCheck, isPreflightResponse, preflightIsSafe, runInsertionFlow, stageResult };
 
