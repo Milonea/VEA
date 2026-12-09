@@ -18,15 +18,21 @@ import pytest
 
 import vea.config as config_module
 from vea import cli, transcriber
-from vea.config import TRANSCRIPTION_INT_BOUNDS, check_transcription_value
+from vea.config import TRANSCRIPTION_INT_MINIMUMS, check_transcription_value
+from vea.disk_space import estimate_transcription_scratch
 
 GIB = 1024**3
 HUGE = "9223372036854775807"  # Largest TOML integer.
+# Values above the 2026 draft's caps (beam_size 20, chunk_seconds 3600). main
+# always passed them to the engine, so they stay accepted with no upper bound;
+# only an active host constraint adds a warning.
+ABOVE_OLD_CAP = {"beam_size": "21", "chunk_seconds": "3601"}
+HOST_LIMIT_KEY = {"beam_size": "max_beam_size", "chunk_seconds": "max_chunk_seconds"}
 
 
 def _numeric_cases() -> list[tuple[str, str, str]]:
     cases: list[tuple[str, str, str]] = []
-    for field, (low, high) in TRANSCRIPTION_INT_BOUNDS.items():
+    for field, low in TRANSCRIPTION_INT_MINIMUMS.items():
         for literal, code in (
             ("inf", "invalid_type"),
             ("-inf", "invalid_type"),
@@ -37,8 +43,6 @@ def _numeric_cases() -> list[tuple[str, str, str]]:
             (f"{low}.0", "invalid_type"),  # float, even when integral
             ("0", "out_of_range"),
             ("-1", "out_of_range"),
-            (str(high + 1), "out_of_range"),
-            (HUGE, "out_of_range"),
         ):
             cases.append((field, literal, code))
     return cases
@@ -64,6 +68,7 @@ OTHER_CASES: list[tuple[str, str, str]] = [
 ]
 
 CASES = _numeric_cases() + OTHER_CASES
+ACCEPTED = [(field, literal) for field in TRANSCRIPTION_INT_MINIMUMS for literal in (ABOVE_OLD_CAP[field], HUGE)]
 HOSTS = {"constrained-8gib": 8 * GIB, "unconstrained-32gib": 32 * GIB}
 
 
@@ -150,9 +155,9 @@ def test_transcribe_stops_before_disk_preflight(host, tmp_path, capsys, monkeypa
 
 
 @pytest.mark.parametrize(
-    "flag,value", [("--chunk-seconds", "0"), ("--chunk-seconds", "-60"), ("--beam-size", "0"), ("--beam-size", "21")]
+    "flag,value", [("--chunk-seconds", "0"), ("--chunk-seconds", "-60"), ("--beam-size", "0"), ("--beam-size", "-1")]
 )
-def test_cli_zero_or_out_of_range_numbers_are_rejected_not_ignored(host, tmp_path, capsys, flag, value):
+def test_cli_zero_or_below_minimum_numbers_are_rejected_not_ignored(host, tmp_path, capsys, flag, value):
     project = tmp_path / "project"
     project.mkdir()
     # Before, 0 was treated as "not given" and the config value was used silently.
@@ -162,13 +167,93 @@ def test_cli_zero_or_out_of_range_numbers_are_rejected_not_ignored(host, tmp_pat
     assert not (project / "10_REPORTS").exists()
 
 
-@pytest.mark.parametrize("field", list(TRANSCRIPTION_INT_BOUNDS))
-def test_bounds_are_inclusive(field):
-    low, high = TRANSCRIPTION_INT_BOUNDS[field]
+@pytest.mark.parametrize("field", list(TRANSCRIPTION_INT_MINIMUMS))
+def test_minimum_is_inclusive_and_there_is_no_upper_bound(field):
+    low = TRANSCRIPTION_INT_MINIMUMS[field]
     assert check_transcription_value(field, low) is None
-    assert check_transcription_value(field, high) is None
     assert check_transcription_value(field, low - 1).code == "out_of_range"
-    assert check_transcription_value(field, high + 1).code == "out_of_range"
+    for value in (int(ABOVE_OLD_CAP[field]), int(HUGE), 10**400):
+        assert check_transcription_value(field, value) is None
+
+
+def _assert_host_warning(host: str, field: str, text: str) -> None:
+    mentions = f"transcription.{field}=" in text and HOST_LIMIT_KEY[field] in text
+    assert mentions is (host == "constrained-8gib"), text
+
+
+@pytest.mark.parametrize("field,literal", ACCEPTED, ids=[f"{f}={v}" for f, v in ACCEPTED])
+def test_plain_status_accepts_large_values(host, tmp_path, capsys, field, literal):
+    explicit = _explicit(tmp_path, field, literal)
+
+    assert cli.main(["config", "status", "--json", "--config", str(explicit)]) == 0
+
+    captured = capsys.readouterr()
+    assert set(json.loads(captured.out)) == {"status", "sources", "sections"}
+    assert "오류[" not in captured.err
+    _assert_host_warning(host, field, captured.err)
+
+
+@pytest.mark.parametrize("field,literal", ACCEPTED, ids=[f"{f}={v}" for f, v in ACCEPTED])
+def test_resolved_status_keeps_large_values(host, tmp_path, capsys, field, literal):
+    explicit = _explicit(tmp_path, field, literal)
+
+    assert cli.main(["config", "status", "--resolved", "--json", "--config", str(explicit)]) == 0
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "valid"
+    assert [item for item in report["diagnostics"] if item["severity"] == "error"] == []
+    assert report["transcription"][field] == int(literal)
+    assert report["transcription"]["origins"][field] == "explicit:task.toml"
+    # Host constraint warnings carry no key; match them by message.
+    warnings = [item for item in report["diagnostics"] if f"transcription.{field}=" in item["message"]]
+    assert all(item["severity"] == "warning" for item in warnings)
+    _assert_host_warning(host, field, json.dumps(warnings, ensure_ascii=False))
+
+
+def _capture_engine_call(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    calls: list[dict] = []
+
+    def fake_transcribe(root, **kwargs):
+        calls.append(kwargs)
+        return {"segment_count": 0, "artifacts": {}, "metadata": {}}
+
+    monkeypatch.setattr(cli, "transcribe_project", fake_transcribe)
+    return calls
+
+
+@pytest.mark.parametrize("field,literal", ACCEPTED, ids=[f"{f}={v}" for f, v in ACCEPTED])
+def test_transcribe_passes_large_toml_values_to_the_engine(host, tmp_path, capsys, monkeypatch, field, literal):
+    project = tmp_path / "project"
+    project.mkdir()
+    calls = _capture_engine_call(monkeypatch)
+    explicit = _explicit(tmp_path, field, literal)
+
+    assert cli.main(["transcribe", str(project), "--device", "cpu", "--config", str(explicit)]) == 0
+
+    assert len(calls) == 1 and calls[0][field] == int(literal)
+    _assert_host_warning(host, field, capsys.readouterr().out)
+
+
+def test_transcribe_passes_large_cli_values_to_the_engine(host, tmp_path, capsys, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    calls = _capture_engine_call(monkeypatch)
+
+    argv = ["transcribe", str(project), "--device", "cpu", "--chunk-seconds", "3601", "--beam-size", "21"]
+    assert cli.main(argv) == 0
+
+    assert len(calls) == 1
+    assert (calls[0]["chunk_seconds"], calls[0]["beam_size"]) == (3601, 21)
+    out = capsys.readouterr().out
+    for flag, limit_key in (("--chunk-seconds 3601", "max_chunk_seconds"), ("--beam-size 21", "max_beam_size")):
+        warned = f"경고: {flag}" in out and limit_key in out
+        assert warned is (host == "constrained-8gib"), out
+
+
+@pytest.mark.parametrize("chunk_seconds", [3601, int(HUGE), 10**400])
+def test_scratch_estimate_does_not_overflow_on_large_chunks(chunk_seconds):
+    estimate = estimate_transcription_scratch(120.0, chunk_seconds)
+    assert estimate == estimate_transcription_scratch(120.0, 120)
 
 
 def test_every_profile_and_host_default_passes_the_shared_check(tmp_path):

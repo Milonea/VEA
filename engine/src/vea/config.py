@@ -33,22 +33,19 @@ TRANSCRIPTION_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# Accepted integer range for every numeric transcription field. Values are
+# Smallest accepted integer for every numeric transcription field. Values are
 # never coerced: floats (including inf, -inf, nan), booleans and numeric
-# strings are type errors, and anything outside the range is out of range.
+# strings are type errors, and anything below the minimum is out of range.
+# There is deliberately no upper bound: earlier releases passed any large
+# value (for example --chunk-seconds 3601 --beam-size 21) straight to the
+# engine, and Python ints compare without overflow, so a huge value such as
+# the largest TOML integer is accepted and only checked against host limits.
 #
-# beam_size 1..20: 0 or less has no meaning for beam search. faster-whisper
-#   defaults to 5 and each extra beam adds decoder state and time roughly
-#   linearly, with no measurable accuracy gain far beyond 10. 20 leaves room for
-#   experiments while catching typos such as 500.
-# chunk_seconds 60..3600: transcribe_project rejects chunks under 60 s. Each
-#   chunk is cut to a 16 kHz mono WAV and decoded whole in memory (3600 s is
-#   about 115 MB int16, 230 MB float32), and a failed chunk is redone from its
-#   start, so one hour is the largest chunk that keeps memory and resume cost
-#   bounded. Production uses 600.
-TRANSCRIPTION_INT_BOUNDS: dict[str, tuple[int, int]] = {
-    "beam_size": (1, 20),
-    "chunk_seconds": (MIN_TRANSCRIPTION_CHUNK_SECONDS, 3600),
+# beam_size >= 1: 0 or less has no meaning for beam search.
+# chunk_seconds >= 60: transcribe_project rejects shorter chunks.
+TRANSCRIPTION_INT_MINIMUMS: dict[str, int] = {
+    "beam_size": 1,
+    "chunk_seconds": MIN_TRANSCRIPTION_CHUNK_SECONDS,
 }
 TRANSCRIPTION_STRING_KEYS: frozenset[str] = frozenset({"model", "device", "compute_type", "language", "glossary_file"})
 TRANSCRIPTION_BOOL_KEYS: frozenset[str] = frozenset({"word_timestamps", "cpu_fallback"})
@@ -103,13 +100,13 @@ def check_transcription_value(key: str, value: Any) -> FieldProblem | None:
     a value is either usable everywhere or reported everywhere. Unknown keys
     return ``None``; the resolver reports those separately.
     """
-    if key in TRANSCRIPTION_INT_BOUNDS:
-        low, high = TRANSCRIPTION_INT_BOUNDS[key]
+    if key in TRANSCRIPTION_INT_MINIMUMS:
+        low = TRANSCRIPTION_INT_MINIMUMS[key]
         # bool is a subclass of int, and float covers inf, -inf and nan.
         if isinstance(value, bool) or not isinstance(value, int):
-            return FieldProblem("invalid_type", f"{low}~{high} 범위의 정수여야 합니다")
-        if not low <= value <= high:
-            return FieldProblem("out_of_range", f"{low}~{high} 범위의 정수여야 합니다")
+            return FieldProblem("invalid_type", f"{low} 이상의 정수여야 합니다")
+        if value < low:
+            return FieldProblem("out_of_range", f"{low} 이상의 정수여야 합니다")
         return None
     if key in TRANSCRIPTION_STRING_KEYS:
         return None if isinstance(value, str) else FieldProblem("invalid_type", "문자열이어야 합니다")
