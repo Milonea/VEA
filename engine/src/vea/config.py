@@ -20,6 +20,7 @@ MIN_TRANSCRIPTION_CHUNK_SECONDS = 60
 
 TRANSCRIPTION_KEYS: frozenset[str] = frozenset(
     {
+        "backend",
         "model",
         "fallback_models",
         "device",
@@ -47,7 +48,11 @@ TRANSCRIPTION_INT_MINIMUMS: dict[str, int] = {
     "beam_size": 1,
     "chunk_seconds": MIN_TRANSCRIPTION_CHUNK_SECONDS,
 }
-TRANSCRIPTION_STRING_KEYS: frozenset[str] = frozenset({"model", "device", "compute_type", "language", "glossary_file"})
+# ``backend`` is type-checked here like every other value; whether the name is
+# a backend VEA implements is checked by the resolver.
+TRANSCRIPTION_STRING_KEYS: frozenset[str] = frozenset(
+    {"backend", "model", "device", "compute_type", "language", "glossary_file"}
+)
 TRANSCRIPTION_BOOL_KEYS: frozenset[str] = frozenset({"word_timestamps", "cpu_fallback"})
 TRANSCRIPTION_STRING_LIST_KEYS: frozenset[str] = frozenset({"fallback_models"})
 

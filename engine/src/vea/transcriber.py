@@ -10,12 +10,21 @@ import sys
 import threading
 import time
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
 from .checkpoint import Checkpoint, atomic_write_json, canonical_hash, file_fingerprint
 from .disk_space import disk_space_message, disk_space_report, estimate_transcription_scratch
 from .media import MediaToolError, probe_media, require_binary
 from .subtitles import SubtitleSegment, safe_transcript_name, write_transcript_artifacts
+from .transcription_backends import (
+    DEFAULT_TRANSCRIPTION_BACKEND,
+    LEGACY_CHECKPOINT_BACKEND,
+    TranscriptionBackend,
+    check_backend_name,
+    check_backend_version,
+    open_backend,
+)
 
 
 OOM_MARKERS = (
@@ -410,6 +419,82 @@ def _load_cached_segments(path: Path, offset: float) -> list[dict[str, Any]]:
     return result
 
 
+@dataclass(frozen=True)
+class ChunkReuse:
+    """Whether a completed chunk checkpoint may be reused, and whose output it is.
+
+    ``source`` is ``checkpoint`` (same backend and version),
+    ``legacy_checkpoint`` (written before PCC-02, no backend recorded; taken
+    as faster-whisper output), ``checkpoint_backend_version_changed`` (same
+    backend and request, other library version) or, when ``reuse`` is false,
+    the reason the chunk has to be transcribed again.
+    """
+
+    reuse: bool
+    source: str
+    backend: str | None = None
+    backend_version: str | None = None
+
+
+def chunk_signature(payload: dict[str, Any], backend: str, backend_version: str) -> str:
+    """Signature of one chunk request. ``payload`` is the pre-PCC-02 content."""
+    return canonical_hash({**payload, "backend": backend, "backend_version": backend_version})
+
+
+def decide_chunk_reuse(
+    stage: Any,
+    outputs_present: bool,
+    payload: dict[str, Any],
+    backend: str,
+    backend_version: str,
+) -> ChunkReuse:
+    """Decide whether a stored chunk can be reused instead of transcribed again.
+
+    Compatibility rules (A-D3):
+
+    1. Same request, backend and version: reuse.
+    2. Signature equal to the pre-PCC-02 signature (no backend in it): the
+       chunk came from faster-whisper, the only backend VEA ran before, so it
+       is reused while the current backend is faster-whisper. Completed
+       transcription is never run again just because VEA was upgraded.
+    3. Same request and backend, other library version: reuse, and record the
+       stored version per chunk in the metadata. Rule 2 already reuses chunks
+       of unknown version, so refusing a known older version would be
+       inconsistent; everything that shapes the text (model, compute type,
+       language, beam size, glossary, audio) must still match.
+    4. Anything else, including a malformed, missing or unknown backend record,
+       is transcribed again. A bad record never stops the run and is never
+       trusted.
+    """
+    if not isinstance(stage, dict) or stage.get("status") != "completed":
+        return ChunkReuse(False, "not_completed")
+    if not outputs_present:
+        return ChunkReuse(False, "outputs_missing")
+    signature = stage.get("signature")
+    if signature == chunk_signature(payload, backend, backend_version):
+        return ChunkReuse(True, "checkpoint", backend, backend_version)
+    if signature == canonical_hash(payload):
+        if backend == LEGACY_CHECKPOINT_BACKEND:
+            return ChunkReuse(True, "legacy_checkpoint", LEGACY_CHECKPOINT_BACKEND, None)
+        return ChunkReuse(False, "legacy_checkpoint_other_backend")
+    recorded = stage.get("metadata")
+    if not isinstance(recorded, dict) or "backend" not in recorded or "backend_version" not in recorded:
+        return ChunkReuse(False, "signature_mismatch")
+    recorded_backend = recorded["backend"]
+    recorded_version = recorded["backend_version"]
+    problem = check_backend_name(recorded_backend)
+    if problem is not None:
+        return ChunkReuse(False, f"recorded_backend_{problem.code}")
+    if recorded_backend != backend:
+        return ChunkReuse(False, "backend_changed")
+    problem = check_backend_version(recorded_version)
+    if problem is not None:
+        return ChunkReuse(False, f"recorded_backend_version_{problem.code}")
+    if signature != chunk_signature(payload, recorded_backend, recorded_version):
+        return ChunkReuse(False, "signature_mismatch")
+    return ChunkReuse(True, "checkpoint_backend_version_changed", recorded_backend, recorded_version)
+
+
 def transcribe_project(
     project_dir: str | Path,
     audio_file: str | Path | None = None,
@@ -426,17 +511,22 @@ def transcribe_project(
     allow_non_windows: bool = False,
     output_stem: str | None = None,
     audio_stream_index: int | None = None,
+    backend: str = DEFAULT_TRANSCRIPTION_BACKEND,
 ) -> dict[str, Any]:
-    """Transcribe in resumable chunks on supported Windows and macOS hosts."""
+    """Transcribe in resumable chunks on supported Windows and macOS hosts.
+
+    This function is the backend-independent layer: chunking, checkpoints,
+    progress records, subtitle output and the fallback order. Model loading,
+    devices, compute types and inference belong to ``backend``.
+    """
     if sys.platform not in {"win32", "darwin"} and not allow_non_windows:
         raise RuntimeError(
             "VEA 전사는 Windows 또는 macOS에서 실행하도록 설정되어 있습니다. "
             "다른 OS는 --allow-non-windows로 테스트/수동 진단할 때만 허용합니다."
         )
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError as exc:
-        raise RuntimeError("faster-whisper가 설치되지 않았습니다. 현재 OS의 VEA 설치 스크립트를 실행하세요.") from exc
+    # Raises for an unknown name or a backend that is not installed; another
+    # backend is never substituted.
+    engine: TranscriptionBackend = open_backend(backend)
     root = Path(project_dir).expanduser().resolve()
     audio = Path(audio_file).expanduser().resolve() if audio_file else root / "05_AUDIO" / "roughcut_voice.wav"
     if not audio.is_file():
@@ -498,24 +588,18 @@ def transcribe_project(
     model_instance = None
     actual_model = None
     actual_device = device
-    # int8_float16 is CUDA-specific. If CPU was explicitly selected, prefer
-    # the supported low-memory CPU mode instead of failing during model load.
-    primary_compute = "int8" if device == "cpu" and compute_type == "int8_float16" else compute_type
+    primary_compute = engine.primary_compute_type(device, compute_type)
     actual_compute = primary_compute
     segments_all: list[dict[str, Any]] = []
     chunk_cache_hits = 0
     started = time.perf_counter()
     attempts: list[dict[str, str]] = []
-
-    def load_model(name: str, selected_device: str, selected_compute: str) -> Any:
-        return WhisperModel(name, device=selected_device, compute_type=selected_compute)
+    chunk_backends: list[dict[str, Any]] = []
+    cpu_compute = engine.cpu_fallback_compute_type()
 
     def model_plan(selected_device: str) -> list[tuple[str, str]]:
-        primary = primary_compute if selected_device == device else "int8"
-        if selected_device == "cuda":
-            alternatives = [value for value in ("int8", "float16", "int8_float16") if value != primary]
-        else:
-            alternatives = [value for value in ("int8", "int8_float32", "float32") if value != primary]
+        primary = primary_compute if selected_device == device else cpu_compute
+        alternatives = engine.alternate_compute_types(selected_device, primary)
         # Preserve the preferred precision while stepping down model size
         # first; try alternate supported compute types only after all configured
         # models have failed with the preferred type.
@@ -532,12 +616,33 @@ def transcribe_project(
             chunk_suffix = f"_{transcript_name}" if transcript_name != "transcript" else ""
             chunk_path = chunk_dir / f"chunk{chunk_suffix}_{index:04d}.wav"
             chunk_json = chunk_dir / f"chunk{chunk_suffix}_{index:04d}.json"
-            signature = canonical_hash({**requested, "chunk_index": index, "start": start, "duration": duration})
+            signature_payload = {**requested, "chunk_index": index, "start": start, "duration": duration}
+            signature = chunk_signature(signature_payload, engine.name, engine.version)
             stage_prefix = "transcribe" if transcript_name == "transcript" else f"transcribe_{transcript_name}"
             stage_name = f"{stage_prefix}_chunk_{index:04d}"
-            if checkpoint.cached(stage_name, signature, [chunk_json]):
+            reuse = decide_chunk_reuse(
+                checkpoint.data.get("stages", {}).get(stage_name),
+                chunk_json.is_file(),
+                signature_payload,
+                engine.name,
+                engine.version,
+            )
+            if reuse.reuse:
                 segments_all.extend(_load_cached_segments(chunk_json, start))
                 chunk_cache_hits += 1
+                chunk_backends.append(
+                    {
+                        "chunk_index": index,
+                        "backend": reuse.backend,
+                        "backend_version": reuse.backend_version,
+                        "source": reuse.source,
+                    }
+                )
+                if reuse.source == "checkpoint_backend_version_changed":
+                    print(
+                        f"경고: 전사 청크 {index}는 {reuse.backend} {reuse.backend_version}로 만든 결과를 재사용합니다 "
+                        f"(현재 {engine.version}). 다시 전사하려면 해당 청크 결과를 지우고 재실행하세요."
+                    )
                 continue
             _split_chunk(audio, chunk_path, start, duration, ffmpeg, audio_stream_index)
             progress = ChunkProgress(progress_path, requested, index, start, duration)
@@ -554,7 +659,7 @@ def transcribe_project(
                     if not model_names:
                         if device == "cuda" and cpu_fallback and actual_device != "cpu":
                             actual_device = "cpu"
-                            actual_compute = "int8"
+                            actual_compute = cpu_compute
                             model_names = model_plan(actual_device)
                             continue
                         details = "; ".join(
@@ -571,7 +676,7 @@ def transcribe_project(
                     actual_compute = candidate_compute
                     progress.model_load_started(candidate, actual_device, actual_compute)
                     try:
-                        model_instance = load_model(candidate, actual_device, actual_compute)
+                        model_instance = engine.load_model(candidate, actual_device, actual_compute)
                         actual_model = candidate
                         progress.model_load_finished(candidate, actual_device, actual_compute)
                     except KeyboardInterrupt as exc:
@@ -598,7 +703,7 @@ def transcribe_project(
                             continue
                         if device == "cuda" and cpu_fallback and actual_device != "cpu":
                             actual_device = "cpu"
-                            actual_compute = "int8"
+                            actual_compute = cpu_compute
                             model_names = model_plan(actual_device)
                             continue
                         error = RuntimeError(
@@ -608,16 +713,15 @@ def transcribe_project(
                         raise error from exc
                 checkpoint.start(stage_name, signature, [chunk_json])
                 try:
-                    kwargs: dict[str, Any] = {
-                        "language": language,
-                        "beam_size": beam_size,
-                        "word_timestamps": word_timestamps,
-                        "condition_on_previous_text": True,
-                    }
-                    if glossary:
-                        kwargs["initial_prompt"] = glossary
                     progress.inference_started(actual_model or model_name, actual_device, actual_compute)
-                    generated, transcription_info = model_instance.transcribe(str(chunk_path), **kwargs)
+                    generated, transcription_info = engine.transcribe(
+                        model_instance,
+                        str(chunk_path),
+                        language=language,
+                        beam_size=beam_size,
+                        word_timestamps=word_timestamps,
+                        initial_prompt=glossary or None,
+                    )
                     chunk_segments = []
                     for segment in generated:
                         progress.segment_yielded(segment)
@@ -626,6 +730,8 @@ def transcribe_project(
                         chunk_json,
                         {
                             "requested": requested,
+                            "backend": engine.name,
+                            "backend_version": engine.version,
                             "model": actual_model,
                             "device": actual_device,
                             "compute_type": actual_compute,
@@ -641,7 +747,17 @@ def transcribe_project(
                             "model": actual_model,
                             "device": actual_device,
                             "segment_count": len(chunk_segments),
+                            "backend": engine.name,
+                            "backend_version": engine.version,
                         },
+                    )
+                    chunk_backends.append(
+                        {
+                            "chunk_index": index,
+                            "backend": engine.name,
+                            "backend_version": engine.version,
+                            "source": "computed",
+                        }
                     )
                     progress.finish("completed")
                 except KeyboardInterrupt as exc:
@@ -680,7 +796,7 @@ def transcribe_project(
                         model_instance = None
                         actual_model = None
                         actual_device = "cpu"
-                        actual_compute = "int8"
+                        actual_compute = cpu_compute
                         model_names = model_plan(actual_device)
                         gc.collect()
                         continue
@@ -730,6 +846,9 @@ def transcribe_project(
     elapsed = time.perf_counter() - started
     metadata = {
         "requested": requested,
+        "backend": engine.name,
+        "backend_version": engine.version,
+        "chunk_backends": chunk_backends,
         "model": actual_model or model_name,
         "device": actual_device,
         "compute_type": actual_compute,

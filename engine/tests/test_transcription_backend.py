@@ -1,0 +1,682 @@
+"""PCC-02: transcription backend boundary, checkpoint compatibility and CLI.
+
+All tests use a fake faster-whisper module; no model is downloaded or run.
+The golden files under ``fixtures/transcription_golden`` were produced by the
+code before the backend split (origin/main 25fb9e5) with the same fakes.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from _transcription_fakes import (
+    SCENARIOS,
+    FakeWhisperFactory,
+    normalized_transcript_outputs,
+    run_scenario,
+    write_silent_wav,
+)
+from vea import cli, transcriber
+from vea.checkpoint import canonical_hash
+from vea.transcription_backends import (
+    IMPLEMENTED_TRANSCRIPTION_BACKENDS,
+    BackendUnavailableError,
+    FasterWhisperBackend,
+    all_backend_availability,
+    check_backend_name,
+    check_backend_version,
+    open_backend,
+)
+from vea.transcriber import ChunkReuse, chunk_signature, decide_chunk_reuse
+
+GOLDEN = Path(__file__).parent / "fixtures" / "transcription_golden"
+
+
+def _calls(factory: FakeWhisperFactory) -> list[list]:
+    return [
+        list(call[:4]) + ([call[4], [list(item) for item in call[5]]] if len(call) > 4 else [])
+        for call in factory.calls
+    ]
+
+
+# --------------------------------------------------------------------------
+# Output is unchanged byte for byte
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("scenario", sorted(SCENARIOS))
+def test_outputs_match_pre_split_golden_byte_for_byte(tmp_path, monkeypatch, scenario) -> None:
+    _, factory, project = run_scenario(tmp_path, monkeypatch, scenario, transcriber.transcribe_project)
+    golden = json.loads((GOLDEN / f"{scenario}.json").read_text(encoding="utf-8"))
+    actual = normalized_transcript_outputs(project)
+    # SRT, text and review files: exact bytes.
+    output_dir = project / "07_TRANSCRIPTS"
+    assert (output_dir / "transcript.srt").read_bytes() == golden["srt"].encode("utf-8")
+    assert (output_dir / "transcript.txt").read_bytes() == golden["text"].encode("utf-8")
+    assert (output_dir / "transcript_review.md").read_bytes() == golden["review"].encode("utf-8")
+    # JSON outputs: equal after removing run-specific values and PCC-02 keys.
+    assert actual["json"] == golden["json"]
+    assert actual["chunks"] == golden["chunks"]
+    assert actual["progress_events"] == golden["progress_events"]
+    # Same model loads, inference calls and arguments, in the same order.
+    assert _calls(factory) == golden["calls"]
+
+
+def test_metadata_records_backend_that_ran(tmp_path, monkeypatch) -> None:
+    result, _, project = run_scenario(tmp_path, monkeypatch, "cpu_two_chunks_words", transcriber.transcribe_project)
+    metadata = result["metadata"]
+    assert metadata["backend"] == "faster-whisper"
+    assert metadata["backend_version"] == "1.1.1"
+    assert metadata["chunk_backends"] == [
+        {"chunk_index": 0, "backend": "faster-whisper", "backend_version": "1.1.1", "source": "computed"},
+        {"chunk_index": 1, "backend": "faster-whisper", "backend_version": "1.1.1", "source": "computed"},
+    ]
+    checkpoint = json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))
+    stage = checkpoint["stages"]["transcribe_chunk_0000"]["metadata"]
+    assert (stage["backend"], stage["backend_version"]) == ("faster-whisper", "1.1.1")
+    chunk = json.loads((project / "07_TRANSCRIPTS" / ".chunks" / "chunk_0000.json").read_text(encoding="utf-8"))
+    assert (chunk["backend"], chunk["backend_version"]) == ("faster-whisper", "1.1.1")
+
+
+@pytest.mark.parametrize(
+    ("module_version", "expected"),
+    [
+        ("1.1.1", "1.1.1"),
+        ("1.2.0rc1", "1.2.0rc1"),
+        ("1.2.1+cu121", "1.2.1+cu121"),
+        (None, "unknown"),  # attribute missing, distribution not installed
+        ("", "unknown"),
+        ("v1", "unknown"),  # bad format is never written into a signature
+        ("1 2", "unknown"),
+    ],
+)
+def test_backend_version_is_normalized_before_signing(monkeypatch, module_version, expected) -> None:
+    FakeWhisperFactory(version=module_version).install(monkeypatch)
+    monkeypatch.setattr(
+        "vea.transcription_backends.importlib.metadata.version",
+        lambda _name: (_ for _ in ()).throw(__import__("importlib.metadata").metadata.PackageNotFoundError()),
+    )
+    assert FasterWhisperBackend().version == expected
+
+
+# --------------------------------------------------------------------------
+# Backend names: invalid input
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "code"),
+    [
+        ("faster-whisper", None),
+        ("mlx-whisper", "unsupported_backend"),
+        ("whisper.cpp", "unsupported_backend"),
+        ("Faster-Whisper", "unsupported_backend"),
+        ("faster_whisper", "unsupported_backend"),
+        (" faster-whisper", "unsupported_backend"),
+        ("", "empty_value"),
+        ("   ", "empty_value"),
+        (None, "invalid_type"),
+        (1, "invalid_type"),
+        (True, "invalid_type"),
+        (float("nan"), "invalid_type"),
+        (["faster-whisper"], "invalid_type"),
+        ({"name": "faster-whisper"}, "invalid_type"),
+    ],
+)
+def test_backend_name_table(value, code) -> None:
+    problem = check_backend_name(value)
+    assert (problem.code if problem else None) == code
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        ("mlx-whisper", ValueError),
+        ("", ValueError),
+        (None, TypeError),
+        (5, TypeError),
+    ],
+)
+def test_transcribe_project_refuses_bad_backend_before_any_work(tmp_path, monkeypatch, value, error) -> None:
+    factory = FakeWhisperFactory().install(monkeypatch)
+    project = tmp_path / "project"
+    write_silent_wav(project / "05_AUDIO" / "roughcut_voice.wav", 2.0)
+    with pytest.raises(error):
+        transcriber.transcribe_project(project, device="cpu", compute_type="int8", allow_non_windows=True, backend=value)
+    assert factory.calls == []
+    assert not (project / "10_REPORTS").exists()
+    assert not (project / "checkpoint.json").exists()
+
+
+def test_missing_backend_fails_and_is_not_replaced(tmp_path, monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)  # import raises ImportError
+    project = tmp_path / "project"
+    write_silent_wav(project / "05_AUDIO" / "roughcut_voice.wav", 2.0)
+    with pytest.raises(BackendUnavailableError, match="faster-whisper가 설치되지 않았습니다"):
+        transcriber.transcribe_project(project, device="cpu", compute_type="int8", allow_non_windows=True)
+    # Still a RuntimeError, as before PCC-02, so the CLI exit code stays 1.
+    assert issubclass(BackendUnavailableError, RuntimeError)
+    assert not (project / "10_REPORTS").exists()
+
+
+def test_open_backend_requires_module_with_whisper_model(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(__version__="1.0.0"))
+    with pytest.raises(BackendUnavailableError):
+        open_backend("faster-whisper")
+
+
+# --------------------------------------------------------------------------
+# Checkpoint signature compatibility
+# --------------------------------------------------------------------------
+
+PAYLOAD = {"model": "small", "chunk_index": 0, "start": 0, "duration": 60.0}
+LEGACY_SIGNATURE = canonical_hash(PAYLOAD)
+
+
+def _stage(signature, metadata=None, status="completed"):
+    stage = {"status": status, "signature": signature}
+    if metadata is not None:
+        stage["metadata"] = metadata
+    return stage
+
+
+def _signed(backend="faster-whisper", version="1.1.1", **metadata):
+    return _stage(
+        chunk_signature(PAYLOAD, backend, version),
+        {"backend": backend, "backend_version": version, **metadata},
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "stage", "outputs", "current_backend", "current_version", "expected"),
+    [
+        # Boundary: new signature, same version.
+        ("new_same_version", _signed(), True, "faster-whisper", "1.1.1",
+         ChunkReuse(True, "checkpoint", "faster-whisper", "1.1.1")),
+        ("new_same_unknown_version", _signed(version="unknown"), True, "faster-whisper", "unknown",
+         ChunkReuse(True, "checkpoint", "faster-whisper", "unknown")),
+        # Boundary: new signature, other version -> reuse, stored version kept.
+        ("new_upgraded_version", _signed(version="1.0.3"), True, "faster-whisper", "1.1.1",
+         ChunkReuse(True, "checkpoint_backend_version_changed", "faster-whisper", "1.0.3")),
+        ("new_downgraded_version", _signed(version="1.2.0"), True, "faster-whisper", "1.1.1",
+         ChunkReuse(True, "checkpoint_backend_version_changed", "faster-whisper", "1.2.0")),
+        ("new_version_was_unknown", _signed(version="unknown"), True, "faster-whisper", "1.1.1",
+         ChunkReuse(True, "checkpoint_backend_version_changed", "faster-whisper", "unknown")),
+        # Boundary: legacy signature (no backend) is faster-whisper output.
+        ("legacy_no_metadata", _stage(LEGACY_SIGNATURE), True, "faster-whisper", "1.1.1",
+         ChunkReuse(True, "legacy_checkpoint", "faster-whisper", None)),
+        ("legacy_old_metadata", _stage(LEGACY_SIGNATURE, {"chunk_index": 0, "model": "small", "device": "cpu",
+                                                          "segment_count": 2}),
+         True, "faster-whisper", "unknown", ChunkReuse(True, "legacy_checkpoint", "faster-whisper", None)),
+        # Partially complete or unusable records are transcribed again.
+        ("running", _stage(LEGACY_SIGNATURE, status="running"), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "not_completed")),
+        ("failed", _signed() | {"status": "failed"}, True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "not_completed")),
+        ("no_stage", None, True, "faster-whisper", "1.1.1", ChunkReuse(False, "not_completed")),
+        ("stage_not_dict", ["completed"], True, "faster-whisper", "1.1.1", ChunkReuse(False, "not_completed")),
+        ("output_missing", _signed(), False, "faster-whisper", "1.1.1", ChunkReuse(False, "outputs_missing")),
+        ("legacy_output_missing", _stage(LEGACY_SIGNATURE), False, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "outputs_missing")),
+        # Signature fields: missing.
+        ("missing_signature", {"status": "completed", "metadata": {"backend": "faster-whisper",
+                                                                   "backend_version": "1.1.1"}},
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
+        ("missing_backend", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.0.0"),
+                                   {"backend_version": "1.0.0"}),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
+        ("missing_version", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.0.0"),
+                                   {"backend": "faster-whisper"}),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
+        ("metadata_not_dict", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.0.0"), "faster-whisper"),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
+        # Signature fields: type errors.
+        ("backend_not_str", _signed(backend=7), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_invalid_type")),
+        ("backend_null", _signed(backend=None), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_invalid_type")),
+        ("backend_empty", _signed(backend=""), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_empty_value")),
+        ("version_not_str", _signed(version=1.1), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_version_invalid_type")),
+        ("version_null", _signed(version=None), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_version_invalid_type")),
+        ("version_huge_int", _signed(version=10**400), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_version_invalid_type")),
+        ("signature_not_str", _stage(12345, {"backend": "faster-whisper", "backend_version": "1.0.0"}),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
+        # Signature fields: unknown backend.
+        ("unknown_backend", _signed(backend="mlx-whisper"), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_unsupported_backend")),
+        # Signature fields: bad version format.
+        ("version_bad_format", _signed(version="latest"), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_version_invalid_version")),
+        ("version_empty", _signed(version=""), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_version_invalid_version")),
+        ("version_too_long", _signed(version="1" * 65), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "recorded_backend_version_invalid_version")),
+        # Record edited after signing: the signature no longer proves it.
+        ("tampered_version", _stage(chunk_signature(PAYLOAD, "faster-whisper", "1.0.0"),
+                                    {"backend": "faster-whisper", "backend_version": "1.0.1"}),
+         True, "faster-whisper", "1.1.1", ChunkReuse(False, "signature_mismatch")),
+        # Request changed (model, language, ... are in the payload).
+        ("other_request", _stage(canonical_hash({**PAYLOAD, "model": "medium"})), True, "faster-whisper", "1.1.1",
+         ChunkReuse(False, "signature_mismatch")),
+    ],
+)
+def test_chunk_reuse_table(label, stage, outputs, current_backend, current_version, expected) -> None:
+    assert decide_chunk_reuse(stage, outputs, PAYLOAD, current_backend, current_version) == expected
+
+
+def test_legacy_and_other_backend_checkpoints_are_not_taken_for_another_backend() -> None:
+    # Only reachable once a second backend exists; the rule is fixed now.
+    assert decide_chunk_reuse(_stage(LEGACY_SIGNATURE), True, PAYLOAD, "mlx-whisper", "0.4.0") == ChunkReuse(
+        False, "legacy_checkpoint_other_backend"
+    )
+    assert decide_chunk_reuse(_signed(), True, PAYLOAD, "mlx-whisper", "0.4.0") == ChunkReuse(False, "backend_changed")
+
+
+@pytest.mark.parametrize(
+    ("value", "code"),
+    [
+        ("1.1.1", None),
+        ("unknown", None),
+        ("1.2.0rc1", None),
+        ("1.2.1+cu121", None),
+        ("1!2.0", None),
+        ("", "invalid_version"),
+        ("v1.0", "invalid_version"),
+        ("1.0 beta", "invalid_version"),
+        ("1/2", "invalid_version"),
+        ("1" * 65, "invalid_version"),
+        (None, "invalid_type"),
+        (1, "invalid_type"),
+        (1.1, "invalid_type"),
+        (float("inf"), "invalid_type"),
+        (["1.1.1"], "invalid_type"),
+    ],
+)
+def test_backend_version_format_table(value, code) -> None:
+    problem = check_backend_version(value)
+    assert (problem.code if problem else None) == code
+
+
+def _make_legacy(project: Path) -> None:
+    """Rewrite a finished run into exactly what pre-PCC-02 code left behind."""
+    checkpoint_path = project / "checkpoint.json"
+    data = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    for name, stage in data["stages"].items():
+        if not name.startswith("transcribe_chunk_"):
+            continue
+        chunk_json = Path(stage["outputs"][0])
+        chunk = json.loads(chunk_json.read_text(encoding="utf-8"))
+        chunk.pop("backend")
+        chunk.pop("backend_version")
+        chunk_json.write_text(json.dumps(chunk, ensure_ascii=False, indent=2), encoding="utf-8")
+        stage["metadata"].pop("backend")
+        stage["metadata"].pop("backend_version")
+        index = stage["metadata"]["chunk_index"]
+        # Old signature formula: requested + chunk position, no backend.
+        start = index * chunk["requested"]["chunk_seconds"]
+        transcript = json.loads((project / "07_TRANSCRIPTS" / "transcript.json").read_text(encoding="utf-8"))
+        remaining = transcript["duration_seconds"] - start
+        seconds = chunk["requested"]["chunk_seconds"]
+        duration = remaining if seconds >= remaining else float(seconds)
+        stage["signature"] = canonical_hash(
+            {**chunk["requested"], "chunk_index": index, "start": start, "duration": duration}
+        )
+    checkpoint_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _rerun(project: Path, monkeypatch, scenario: str, version: str | None = "1.1.1"):
+    factory = FakeWhisperFactory(version=version, **SCENARIOS[scenario]["factory"]).install(monkeypatch)
+    kwargs = dict(SCENARIOS[scenario]["kwargs"])
+    glossary = kwargs.pop("glossary", None)
+    if glossary:
+        kwargs["glossary_file"] = project.parent / "glossary.txt"
+    result = transcriber.transcribe_project(project, allow_non_windows=True, **kwargs)
+    return result, factory
+
+
+@pytest.mark.parametrize("scenario", ["single_chunk", "cpu_two_chunks_words"])
+def test_legacy_checkpoint_is_reused_without_transcribing_again(tmp_path, monkeypatch, scenario) -> None:
+    _, _, project = run_scenario(tmp_path, monkeypatch, scenario, transcriber.transcribe_project)
+    before = (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes()
+    _make_legacy(project)
+    result, factory = _rerun(project, monkeypatch, scenario)
+    assert factory.calls == []  # no model load, no inference
+    assert result["metadata"]["chunk_cache_hits"] == result["metadata"]["chunk_count"]
+    assert {item["source"] for item in result["metadata"]["chunk_backends"]} == {"legacy_checkpoint"}
+    assert {item["backend"] for item in result["metadata"]["chunk_backends"]} == {"faster-whisper"}
+    assert (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes() == before
+
+
+def test_version_change_reuses_chunks_and_records_stored_version(tmp_path, monkeypatch, capsys) -> None:
+    _, _, project = run_scenario(tmp_path, monkeypatch, "cpu_two_chunks_words", transcriber.transcribe_project)
+    result, factory = _rerun(project, monkeypatch, "cpu_two_chunks_words", version="1.2.0")
+    assert factory.calls == []
+    assert result["metadata"]["backend_version"] == "1.2.0"
+    assert [(item["backend_version"], item["source"]) for item in result["metadata"]["chunk_backends"]] == [
+        ("1.1.1", "checkpoint_backend_version_changed"),
+        ("1.1.1", "checkpoint_backend_version_changed"),
+    ]
+    assert "1.1.1로 만든 결과를 재사용합니다" in capsys.readouterr().out
+
+
+def test_same_version_rerun_is_plain_cache_hit(tmp_path, monkeypatch) -> None:
+    _, _, project = run_scenario(tmp_path, monkeypatch, "single_chunk", transcriber.transcribe_project)
+    result, factory = _rerun(project, monkeypatch, "single_chunk")
+    assert factory.calls == []
+    assert result["metadata"]["chunk_backends"] == [
+        {"chunk_index": 0, "backend": "faster-whisper", "backend_version": "1.1.1", "source": "checkpoint"}
+    ]
+
+
+def test_partially_completed_legacy_checkpoint_resumes_only_missing_chunk(tmp_path, monkeypatch) -> None:
+    _, _, project = run_scenario(tmp_path, monkeypatch, "cpu_two_chunks_words", transcriber.transcribe_project)
+    golden_srt = (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes()
+    _make_legacy(project)
+    checkpoint_path = project / "checkpoint.json"
+    data = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    data["stages"]["transcribe_chunk_0001"]["status"] = "running"  # interrupted mid-chunk
+    checkpoint_path.write_text(json.dumps(data), encoding="utf-8")
+    result, factory = _rerun(project, monkeypatch, "cpu_two_chunks_words")
+    assert [call[0] for call in factory.calls] == ["load", "transcribe"]
+    assert factory.calls[1][4] == "chunk_0001.wav"
+    assert [(item["chunk_index"], item["source"]) for item in result["metadata"]["chunk_backends"]] == [
+        (0, "legacy_checkpoint"),
+        (1, "computed"),
+    ]
+    assert (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes() == golden_srt
+    stage = json.loads(checkpoint_path.read_text(encoding="utf-8"))["stages"]["transcribe_chunk_0001"]
+    assert stage["status"] == "completed"
+    assert stage["metadata"]["backend"] == "faster-whisper"
+    assert stage["signature"] == chunk_signature(
+        {**result["metadata"]["requested"], "chunk_index": 1, "start": 60, "duration": 30.0},
+        "faster-whisper",
+        "1.1.1",
+    )
+
+
+@pytest.mark.parametrize("field", ["backend", "backend_version"])
+@pytest.mark.parametrize("bad", ["mlx-whisper", "", None, 3])
+def test_corrupt_backend_record_transcribes_chunk_again(tmp_path, monkeypatch, field, bad) -> None:
+    _, _, project = run_scenario(tmp_path, monkeypatch, "single_chunk", transcriber.transcribe_project)
+    checkpoint_path = project / "checkpoint.json"
+    data = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    data["stages"]["transcribe_chunk_0000"]["metadata"][field] = bad
+    # Make the stored signature disagree with the current one, as after an upgrade.
+    data["stages"]["transcribe_chunk_0000"]["signature"] = "stale"
+    checkpoint_path.write_text(json.dumps(data), encoding="utf-8")
+    result, factory = _rerun(project, monkeypatch, "single_chunk")
+    assert [call[0] for call in factory.calls] == ["load", "transcribe"]
+    assert result["metadata"]["chunk_backends"][0]["source"] == "computed"
+
+
+# --------------------------------------------------------------------------
+# Availability report and doctor
+# --------------------------------------------------------------------------
+
+
+def test_backend_availability_reports_every_implemented_backend(monkeypatch) -> None:
+    FakeWhisperFactory(version="1.1.1").install(monkeypatch)
+    report = all_backend_availability()
+    assert [item["name"] for item in report] == list(IMPLEMENTED_TRANSCRIPTION_BACKENDS)
+    assert report[0] == {"name": "faster-whisper", "installed": True, "version": "1.1.1"}
+
+
+def test_backend_availability_without_module(monkeypatch) -> None:
+    monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+    monkeypatch.setattr("vea.transcription_backends.importlib.util.find_spec", lambda _name: None)
+    assert all_backend_availability()[0] == {"name": "faster-whisper", "installed": False, "version": None}
+
+
+def _quiet_doctor(monkeypatch) -> None:
+    monkeypatch.setattr(cli, "require_binary", lambda name: f"/fake/{name}")
+    monkeypatch.setattr(
+        cli.subprocess, "run", lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="", stderr="none")
+    )
+    monkeypatch.setitem(sys.modules, "ctranslate2", None)
+
+
+@pytest.mark.parametrize(
+    ("installed", "argv", "exit_code", "needle"),
+    [
+        # Nothing requested: report only, exit code unchanged (0).
+        (True, [], 0, "faster-whisper: 사용 가능"),
+        (False, [], 0, "faster-whisper: 사용 불가"),
+        # Requested and installed.
+        (True, ["--backend", "faster-whisper"], 0, "요청한 전사 backend faster-whisper: 사용 가능"),
+        # Requested but missing, unknown or empty: fail, never switch.
+        (False, ["--backend", "faster-whisper"], 2, "요청한 전사 backend faster-whisper를 사용할 수 없습니다"),
+        (True, ["--backend", "mlx-whisper"], 2, "지원하지 않는 전사 backend"),
+        (True, ["--backend", ""], 2, "비어 있습니다"),
+    ],
+)
+def test_doctor_backend_table(monkeypatch, capsys, installed, argv, exit_code, needle) -> None:
+    _quiet_doctor(monkeypatch)
+    if installed:
+        FakeWhisperFactory(version="1.1.1").install(monkeypatch)
+    else:
+        monkeypatch.setitem(sys.modules, "faster_whisper", None)
+        monkeypatch.setattr("vea.transcription_backends.importlib.util.find_spec", lambda _name: None)
+    assert cli.main(["doctor", *argv]) == exit_code
+    captured = capsys.readouterr()
+    assert needle in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    ("installed", "argv", "exit_code", "requested", "available"),
+    [
+        (True, [], 0, None, None),
+        (False, [], 0, None, None),
+        (True, ["--backend", "faster-whisper"], 0, "faster-whisper", True),
+        (False, ["--backend", "faster-whisper"], 2, "faster-whisper", False),
+        (True, ["--backend", "mlx-whisper"], 2, "mlx-whisper", False),
+    ],
+)
+def test_doctor_json_backend_table(monkeypatch, capsys, installed, argv, exit_code, requested, available) -> None:
+    _quiet_doctor(monkeypatch)
+    if installed:
+        FakeWhisperFactory(version="1.1.1").install(monkeypatch)
+    else:
+        monkeypatch.setitem(sys.modules, "faster_whisper", None)
+        monkeypatch.setattr("vea.transcription_backends.importlib.util.find_spec", lambda _name: None)
+    assert cli.main(["doctor", "--json", *argv]) == exit_code
+    report = json.loads(capsys.readouterr().out)
+    backends = report["transcription"]["backends"]
+    assert [item["name"] for item in backends] == ["faster-whisper"]
+    assert backends[0]["installed"] is installed
+    request = report["transcription"]["requested_backend"]
+    if requested is None:
+        assert request is None
+    else:
+        assert (request["name"], request["origin"], request["available"]) == (requested, "cli", available)
+        assert (request["problem"] is None) is available
+    # Keys that existed before PCC-02 are still there.
+    for key in ("faster_whisper_installed", "ctranslate2_installed", "cuda_available", "recommended_device"):
+        assert key in report["transcription"]
+
+
+def test_doctor_uses_backend_requested_in_config(tmp_path, monkeypatch, capsys) -> None:
+    _quiet_doctor(monkeypatch)
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    monkeypatch.setattr("vea.transcription_backends.importlib.util.find_spec", lambda _name: None)
+    config = tmp_path / "vea.toml"
+    config.write_text('[transcription]\nbackend = "faster-whisper"\n', encoding="utf-8")
+    assert cli.main(["doctor", "--config", str(config)]) == 2
+    assert "요청한 전사 backend faster-whisper를 사용할 수 없습니다" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------
+# CLI compatibility: transcribe, resume --transcribe, config status, exit codes
+# --------------------------------------------------------------------------
+
+GIB = 1024**3
+
+
+@pytest.fixture
+def mac_host(monkeypatch, tmp_path):
+    import vea.config as config_module
+
+    monkeypatch.setattr(config_module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(config_module, "_detect_total_memory_bytes", lambda: 8 * GIB)
+    monkeypatch.setenv("VEA_CONFIG_FILE", str(tmp_path / "absent-local.toml"))
+    monkeypatch.delenv("VEA_PROFILE", raising=False)
+    monkeypatch.setattr(cli, "select_transcription_device", lambda value: ("cpu", None))
+    monkeypatch.setattr(transcriber, "sys", SimpleNamespace(platform="darwin"))
+    return FakeWhisperFactory(version="1.1.1", with_words=False).install(monkeypatch)
+
+
+def _project(tmp_path: Path, with_request: bool = False) -> Path:
+    project = tmp_path / "project"
+    write_silent_wav(project / "05_AUDIO" / "roughcut_voice.wav", 2.0)
+    if with_request:
+        (project / "02_INSTRUCTIONS").mkdir(parents=True)
+        (project / "02_INSTRUCTIONS" / "request.json").write_text("{}", encoding="utf-8")
+    return project
+
+
+# Every pre-PCC-02 transcribe argument, unchanged.
+LEGACY_ARGS = [
+    "--model", "small", "--fallback-models", "base,tiny", "--device", "cpu", "--compute-type", "int8",
+    "--language", "ko", "--beam-size", "3", "--chunk-seconds", "60", "--word-timestamps", "--cpu-fallback",
+]
+
+
+@pytest.mark.parametrize(
+    ("command", "extra", "exit_code", "loads", "backend"),
+    [
+        # Old arguments, no backend given: faster-whisper as before.
+        ("transcribe", [], 0, [("load", "small", "cpu", "int8")], "faster-whisper"),
+        ("resume", [], 0, [("load", "small", "cpu", "int8")], "faster-whisper"),
+        # Explicit backend.
+        ("transcribe", ["--backend", "faster-whisper"], 0, [("load", "small", "cpu", "int8")], "faster-whisper"),
+        ("resume", ["--backend", "faster-whisper"], 0, [("load", "small", "cpu", "int8")], "faster-whisper"),
+        # Unknown or empty backend: exit 1 before any work, no substitution.
+        ("transcribe", ["--backend", "mlx-whisper"], 1, [], None),
+        ("resume", ["--backend", "mlx-whisper"], 1, [], None),
+        ("transcribe", ["--backend", ""], 1, [], None),
+        ("transcribe", ["--backend", "   "], 1, [], None),
+    ],
+)
+def test_cli_transcribe_and_resume_table(mac_host, tmp_path, capsys, command, extra, exit_code, loads, backend) -> None:
+    project = _project(tmp_path, with_request=command == "resume")
+    argv = [command, str(project)] + (["--transcribe"] if command == "resume" else []) + LEGACY_ARGS + extra
+    assert cli.main(argv) == exit_code
+    assert [call[:4] for call in mac_host.calls if call[0] == "load"] == loads
+    if exit_code:
+        assert "transcription.backend" in capsys.readouterr().err
+        assert not (project / "10_REPORTS" / "transcription-disk-preflight.json").exists()
+        return
+    metadata = json.loads((project / "07_TRANSCRIPTS" / "transcript.json").read_text(encoding="utf-8"))["metadata"]
+    assert (metadata["backend"], metadata["backend_version"]) == (backend, "1.1.1")
+    assert metadata["requested"]["beam_size"] == 3
+    assert metadata["requested"]["word_timestamps"] is True
+
+
+def test_cli_missing_backend_exits_1_without_switching(mac_host, tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    project = _project(tmp_path)
+    assert cli.main(["transcribe", str(project), "--backend", "faster-whisper"]) == 1
+    assert "faster-whisper가 설치되지 않았습니다" in capsys.readouterr().err
+
+
+def test_cli_interrupt_keeps_exit_130_and_checkpoint(mac_host, tmp_path, monkeypatch) -> None:
+    project = _project(tmp_path)
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    module = mac_host.module()
+    module.WhisperModel.transcribe = interrupt
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    assert cli.main(["transcribe", str(project)]) == 130
+    stage = json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))["stages"]["transcribe_chunk_0000"]
+    assert stage["status"] == "failed"
+
+
+# Backend values from a config layer go through the PCC-01 shared check
+# (type first, no coercion), then the backend name check.
+@pytest.mark.parametrize(
+    ("toml_value", "code"),
+    [
+        ('"faster-whisper"', None),
+        ('"mlx-whisper"', "unsupported_backend"),
+        ('""', "empty_value"),
+        ('" "', "empty_value"),
+        ("inf", "invalid_type"),
+        ("-inf", "invalid_type"),
+        ("nan", "invalid_type"),
+        ("9223372036854775807", "invalid_type"),
+        ("1", "invalid_type"),
+        ("true", "invalid_type"),
+        ('["faster-whisper"]', "invalid_type"),
+        ('{ name = "faster-whisper" }', "invalid_type"),
+    ],
+)
+def test_config_backend_value_table(mac_host, tmp_path, capsys, toml_value, code) -> None:
+    config = tmp_path / "task.toml"
+    config.write_text(f"[transcription]\nbackend = {toml_value}\n", encoding="utf-8")
+    status = cli.main(["config", "status", "--resolved", "--json", "--config", str(config)])
+    report = json.loads(capsys.readouterr().out)
+    errors = [item for item in report["diagnostics"] if item["key"] == "transcription.backend"]
+    if code is None:
+        assert status == 0 and errors == []
+        assert report["transcription"]["backend"] == "faster-whisper"
+        assert report["transcription"]["origins"]["backend"] == "explicit:task.toml"
+        assert report["backend"]["name"] == "faster-whisper"
+    else:
+        assert status == 2
+        assert [item["code"] for item in errors] == [code]
+        assert report["transcription"]["backend"] is None
+        # Never reported as some other, working backend.
+        assert report["backend"]["name"] is None and report["backend"]["installed"] is False
+    # The same value makes transcribe fail before the disk preflight (exit 1).
+    project = _project(tmp_path)
+    assert cli.main(["transcribe", str(project), "--config", str(config)]) == (0 if code is None else 1)
+    assert (project / "10_REPORTS" / "transcription-disk-preflight.json").exists() is (code is None)
+    capsys.readouterr()
+
+
+def test_config_status_json_keys_are_kept(mac_host, capsys) -> None:
+    assert cli.main(["config", "status", "--json"]) == 0
+    assert set(json.loads(capsys.readouterr().out)) == {"status", "sources", "sections"}
+    assert cli.main(["config", "status", "--resolved", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert set(report) >= {
+        "status", "sources", "sections", "profile", "host", "host_constraints", "transcription", "backend",
+        "warnings", "errors", "diagnostics",
+    }
+    assert set(report["transcription"]) >= {
+        "model", "fallback_models", "requested_device", "device", "requested_compute_type", "compute_type",
+        "effective_compute_type", "language", "beam_size", "chunk_seconds", "word_timestamps", "glossary_file",
+        "cpu_fallback", "origins",
+    }
+    assert set(report["backend"]) >= {"name", "installed", "implemented_backends", "note"}
+    assert report["transcription"]["backend"] == "faster-whisper"
+    assert report["transcription"]["origins"]["backend"] == "builtin_default"
+
+
+def test_resolved_backend_matches_metadata_backend(mac_host, tmp_path, capsys) -> None:
+    """``config status --resolved`` and the transcript agree on the backend."""
+    assert cli.main(["config", "status", "--resolved", "--json"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    project = _project(tmp_path)
+    assert cli.main(["transcribe", str(project)]) == 0
+    capsys.readouterr()
+    metadata = json.loads((project / "07_TRANSCRIPTS" / "transcript.json").read_text(encoding="utf-8"))["metadata"]
+    assert metadata["backend"] == resolved["transcription"]["backend"] == resolved["backend"]["name"]
+    assert metadata["backend_version"] == resolved["backend"]["version"]
+
+
+def test_resolved_text_output_shows_backend(mac_host, capsys) -> None:
+    assert cli.main(["config", "status", "--resolved"]) == 0
+    output = capsys.readouterr().out
+    assert "backend = 'faster-whisper' ← builtin_default" in output
+    assert "전사 backend: faster-whisper (설치됨, 1.1.1)" in output

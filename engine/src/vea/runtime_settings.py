@@ -2,14 +2,17 @@
 
 ``vea transcribe`` and ``vea config status --resolved`` both call
 :func:`resolve_transcription_settings`, so the status command reports the same
-model, device, compute type and chunk length the transcriber receives. The
-backend that really ran, and any model fallback, are still recorded only in the
-transcription metadata after a run; this module never claims them in advance.
+backend, model, device, compute type and chunk length the transcriber
+receives. Whether that backend is installed is reported, never assumed; the
+library version that really ran, and any model fallback, are recorded only in
+the transcription metadata after a run.
 """
 
 from __future__ import annotations
 
-import importlib.util
+# Kept so callers and tests that patch ``runtime_settings.importlib.util``
+# keep working; backend detection itself lives in ``transcription_backends``.
+import importlib.util  # noqa: F401
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -21,13 +24,16 @@ from .config import (
     model_size_rank,
 )
 from .environment import select_transcription_device
-
-# faster-whisper is the only transcription backend VEA executes today. MLX is
-# detected by ``vea doctor`` but rejected as a device by
-# ``select_transcription_device``.
-IMPLEMENTED_TRANSCRIPTION_BACKENDS: tuple[str, ...] = ("faster-whisper",)
+from .transcription_backends import (
+    DEFAULT_TRANSCRIPTION_BACKEND,
+    IMPLEMENTED_TRANSCRIPTION_BACKENDS,
+    all_backend_availability,
+    backend_availability,
+    check_backend_name,
+)
 
 _BUILTIN_DEFAULTS: dict[str, Any] = {
+    "backend": DEFAULT_TRANSCRIPTION_BACKEND,
     "model": "large-v3",
     "fallback_models": ["large-v3-turbo", "medium"],
     "device": "auto",
@@ -60,6 +66,8 @@ class ResolvedTranscription:
     word_timestamps: bool
     glossary_file: str | None
     cpu_fallback: bool
+    # ``None`` when the configured backend name is invalid (see ``errors``).
+    backend: str | None = DEFAULT_TRANSCRIPTION_BACKEND
     origins: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -67,6 +75,7 @@ class ResolvedTranscription:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "backend": self.backend,
             "model": self.model,
             "fallback_models": list(self.fallback_models),
             "requested_device": self.requested_device,
@@ -84,18 +93,38 @@ class ResolvedTranscription:
         }
 
 
-def transcription_backend_status() -> dict[str, Any]:
-    """Report the only executable backend without loading it or any model."""
-    try:
-        installed = importlib.util.find_spec("faster_whisper") is not None
-    except (ImportError, ValueError):
-        installed = False
+def transcription_backend_status(name: str | None = DEFAULT_TRANSCRIPTION_BACKEND) -> dict[str, Any]:
+    """Report the requested backend without loading it or any model.
+
+    ``name`` is the resolved backend; ``None`` (an invalid name) reports it as
+    not installed instead of describing some other backend.
+    """
+    if name is not None and check_backend_name(name) is None:
+        availability = backend_availability(name)
+    else:
+        availability = {"name": name, "installed": False, "version": None}
     return {
-        "name": "faster-whisper",
-        "installed": installed,
+        "name": availability["name"],
+        "installed": availability["installed"],
+        "version": availability["version"],
         "implemented_backends": list(IMPLEMENTED_TRANSCRIPTION_BACKENDS),
-        "note": "실제로 사용한 backend, 모델, 장치는 전사 뒤 메타데이터에만 확정 기록됩니다.",
+        "available_backends": all_backend_availability(),
+        "note": "실제로 사용한 backend 버전, 모델, 장치는 전사 뒤 메타데이터에만 확정 기록됩니다.",
     }
+
+
+def requested_backend(config: ConfigResult, override: Any = None) -> tuple[Any, str] | None:
+    """Return ``(value, origin)`` when a backend was explicitly requested.
+
+    The built-in default is not a request: ``vea doctor`` only fails for a
+    backend someone asked for on the command line or in a config layer.
+    """
+    if override is not None:
+        return override, "cli"
+    section = config.values.get("transcription")
+    if isinstance(section, Mapping) and "backend" in section:
+        return section["backend"], config.origins.get("transcription.backend", "config")
+    return None
 
 
 def _diagnostic(severity: str, code: str, key: str | None, message: str) -> dict[str, Any]:
@@ -179,6 +208,18 @@ def resolve_transcription_settings(
             return None, False
         return value, True
 
+    backend_value, backend_ok = checked("backend")
+    backend: str | None = backend_value if backend_ok else None
+    if backend_ok:
+        problem = check_backend_name(backend_value)
+        if problem is not None:
+            backend = None
+            error(
+                problem.code,
+                "transcription.backend",
+                f"transcription.backend={backend_value!r}({origins['backend']})은 {problem.message}. "
+                "다른 backend로 바꾸어 실행하지 않습니다",
+            )
     model_value, model_ok = checked("model")
     model = model_value.strip() if model_ok else ""
     if model_ok and not model:
@@ -281,6 +322,7 @@ def resolve_transcription_settings(
         word_timestamps=word_timestamps,
         glossary_file=str(glossary) if glossary else None,
         cpu_fallback=cpu_fallback,
+        backend=backend,
         origins=origins,
         warnings=warnings,
         errors=errors,

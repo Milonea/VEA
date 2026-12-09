@@ -12,7 +12,7 @@ from typing import Any
 
 from . import __version__
 from .output_guard import guard_output_suffix, guard_outputs, snapshot_roughcut, transcript_sources
-from .config import SUPPORTED_PROFILES, ConfigResult
+from .config import SUPPORTED_PROFILES, ConfigResult, check_transcription_value
 from .config import load_config as load_layered_config
 from .audio import build_voice_roughcut
 from .benchmark import benchmark_media, write_benchmark_report
@@ -47,11 +47,13 @@ from .timecode import format_srt_timestamp, frames_to_seconds
 from .timeline import TimelineError, build_timeline, make_edit_map
 from .runtime_settings import (
     ResolvedTranscription,
+    requested_backend,
     resolve_transcription_settings,
     transcription_backend_status,
     transcription_value_diagnostics,
 )
 from .transcriber import transcribe_project
+from .transcription_backends import all_backend_availability, backend_availability, check_backend_name
 from .validation import ValidationIssue, validate_manifest_assets, validate_project, write_validation_report
 from .workspace import (
     WorkspaceError,
@@ -138,14 +140,14 @@ def _command_config_status(args: argparse.Namespace) -> int:
             "host": dict(result.host),
             "host_constraints": [item.to_dict() for item in result.host_constraints],
             "transcription": resolved.to_dict(),
-            "backend": transcription_backend_status(),
+            "backend": transcription_backend_status(resolved.backend),
             "warnings": list(resolved.warnings),
             "errors": list(resolved.errors),
             "diagnostics": [dict(item) for item in resolved.diagnostics],
         }
     )
-    if not report["backend"]["installed"]:
-        message = "faster-whisper가 설치되지 않아 이 호스트에서는 전사를 실행할 수 없습니다"
+    if resolved.backend is not None and not report["backend"]["installed"]:
+        message = f"{resolved.backend}가 설치되지 않아 이 호스트에서는 전사를 실행할 수 없습니다"
         report["warnings"].append(message)
         report["diagnostics"].append(
             {"severity": "warning", "code": "backend_not_installed", "key": None, "message": message}
@@ -173,7 +175,7 @@ def _print_resolved_status(report: dict[str, Any], resolved: ResolvedTranscripti
     values = resolved.to_dict()
     origins = values.pop("origins")
     print("전사 설정 (값 ← 출처):")
-    for key in ("model", "fallback_models", "language", "beam_size", "chunk_seconds", "word_timestamps", "cpu_fallback", "glossary_file"):
+    for key in ("backend", "model", "fallback_models", "language", "beam_size", "chunk_seconds", "word_timestamps", "cpu_fallback", "glossary_file"):
         print(f"  {key} = {values[key]!r} ← {origins.get(key)}")
     device = values["device"] or "선택 실패"
     print(f"  device = {values['requested_device']} → {device} ← {origins.get('device')}")
@@ -185,7 +187,9 @@ def _print_resolved_status(report: dict[str, Any], resolved: ResolvedTranscripti
             compute = f"{compute} (실행 시 {values['effective_compute_type']})"
         print(f"  compute_type = {values['requested_compute_type']} → {compute} ← {origins.get('compute_type')}")
     backend = report["backend"]
-    print(f"전사 backend: {backend['name']} ({'설치됨' if backend['installed'] else '설치되지 않음'}). {backend['note']}")
+    if backend["name"] is not None:
+        state = f"설치됨, {backend['version'] or 'version unknown'}" if backend["installed"] else "설치되지 않음"
+        print(f"전사 backend: {backend['name']} ({state}). {backend['note']}")
     for message in report["warnings"]:
         print(f"경고: {message}")
     for message in report["errors"]:
@@ -1288,6 +1292,7 @@ def _command_transcribe(args: argparse.Namespace) -> int:
             "word_timestamps": args.word_timestamps,
             "glossary_file": args.glossary,
             "cpu_fallback": args.cpu_fallback,
+            "backend": getattr(args, "backend", None),
         },
         select_device=select_transcription_device,
     )
@@ -1337,6 +1342,7 @@ def _command_transcribe(args: argparse.Namespace) -> int:
         allow_non_windows=args.allow_non_windows,
         output_stem=output_stem,
         audio_stream_index=audio_stream_index,
+        backend=str(settings.backend),
     )
     project_metadata_path = root / "project.json"
     if project_metadata_path.is_file():
@@ -1361,6 +1367,8 @@ def _command_transcribe(args: argparse.Namespace) -> int:
             "vea_version": __version__,
             "transcription_device": device,
             "compute_type": compute_type,
+            "transcription_backend": result["metadata"]["backend"],
+            "transcription_backend_version": result["metadata"]["backend_version"],
         }
         project_metadata["next_step"] = "전사 결과를 원음과 대조하고 사람 검수본을 확정"
         atomic_write_json(project_metadata_path, project_metadata)
@@ -2331,6 +2339,7 @@ def _command_resume(args: argparse.Namespace) -> int:
             word_timestamps=args.word_timestamps,
             glossary=args.glossary,
             cpu_fallback=args.cpu_fallback,
+            backend=getattr(args, "backend", None),
             transcript_name=args.transcript_name,
             allow_non_windows=args.allow_non_windows,
             config=args.config or (str(root / request["config_file"]) if request.get("config_file") else None),
@@ -2382,16 +2391,48 @@ def _command_roughcut(args: argparse.Namespace) -> int:
     return _command_prepare(prepare_args)
 
 
+def _doctor_backend_report(config_result: ConfigResult, override: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Availability of every backend, and of the one requested (if any)."""
+    backends = all_backend_availability()
+    request = requested_backend(config_result, override)
+    if request is None:
+        return backends, None
+    value, origin = request
+    # Same shared value check as the transcription settings, then the name.
+    problem = check_transcription_value("backend", value) or check_backend_name(value)
+    if problem is not None:
+        return backends, {
+            "name": value if isinstance(value, str) else repr(value),
+            "origin": origin,
+            "available": False,
+            "problem": f"transcription.backend={value!r}({origin})은 {problem.message}",
+        }
+    availability = backend_availability(value)
+    return backends, {
+        "name": value,
+        "origin": origin,
+        "available": bool(availability["installed"]),
+        "problem": None if availability["installed"] else f"요청한 전사 backend {value}를 사용할 수 없습니다: 설치되지 않음",
+    }
+
+
 def _command_doctor(args: argparse.Namespace) -> int:
-    config = _load_config(getattr(args, "config", None), profile=getattr(args, "profile", None))
+    config_result = _load_config_result(getattr(args, "config", None), profile=getattr(args, "profile", None))
+    config = config_result.values
     environment = collect_environment(
         code_root=_code_root(),
         config=config,
         workspace_root=getattr(args, "video_workspace_root", None),
     )
+    backends, requested = _doctor_backend_report(config_result, getattr(args, "backend", None))
+    environment["transcription"]["backends"] = backends
+    environment["transcription"]["requested_backend"] = requested
+    # A requested backend that is missing fails the check; doctor never
+    # suggests or switches to another backend on its own.
+    exit_code = 2 if requested is not None and not requested["available"] else 0
     if getattr(args, "json", False):
         print(json.dumps(environment, ensure_ascii=True, indent=2))
-        return 0
+        return exit_code
     print(f"VEA {__version__} | Python {sys.version.split()[0]} | OS {sys.platform}")
     for binary in ("ffmpeg", "ffprobe"):
         try:
@@ -2451,12 +2492,22 @@ def _command_doctor(args: argparse.Namespace) -> int:
     memory_bytes = environment["memory"].get("total_bytes")
     print(f"RAM: {memory_bytes / (1024 ** 3):.1f} GiB" if memory_bytes else "RAM: 확인 불가")
     print(f"전사 권장 장치: {environment['transcription']['recommended_device']}")
+    for item in backends:
+        if item["installed"]:
+            print(f"전사 backend {item['name']}: 사용 가능 ({item['version']})")
+        else:
+            print(f"전사 backend {item['name']}: 사용 불가 (설치되지 않음)")
+    if requested is not None:
+        if requested["available"]:
+            print(f"요청한 전사 backend {requested['name']}: 사용 가능 ← {requested['origin']}")
+        else:
+            print(f"오류: {requested['problem']}. 다른 backend로 바꾸지 않습니다.")
     workspace = environment["video_workspace"]
     if workspace.get("status") == "resolved":
         print(f"영상 프로젝트 루트: {workspace['projects_root']}")
     else:
         print("영상 프로젝트 루트: 미연결 — 프로젝트 생성 시 현재 폴더로 대체하지 않습니다.")
-    return 0
+    return exit_code
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2468,6 +2519,10 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--config", help="TOML 설정 레이어 추가")
     command.add_argument("--video-workspace-root", help="명시적으로 확인할 영상 워크스페이스 루트")
     command.add_argument("--json", action="store_true", help="민감 인증정보 없이 환경 JSON 출력")
+    command.add_argument(
+        "--backend",
+        help="사용 가능 여부를 확인할 전사 backend (없으면 종료 코드 2, 다른 backend로 바꾸지 않음)",
+    )
     command.set_defaults(handler=_command_doctor)
 
     command = sub.add_parser("config", help="공통·OS·로컬·프로젝트 설정 레이어 검사")
@@ -2613,6 +2668,7 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--glossary")
     command.add_argument("--transcript-name", help="오디오별 결과 파일/체크포인트 이름(기본: transcript 또는 입력 오디오 이름)")
     command.add_argument("--cpu-fallback", action="store_true")
+    command.add_argument("--backend", help="전사 backend (기본: faster-whisper). 없으면 실패하며 다른 backend로 바꾸지 않음")
     command.add_argument("--config", help="TOML 설정 파일")
     command.add_argument("--allow-non-windows", action="store_true", help=argparse.SUPPRESS)
     command.set_defaults(handler=_command_transcribe)
@@ -2715,6 +2771,7 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--glossary")
     command.add_argument("--transcript-name", help="오디오별 전사 결과 이름")
     command.add_argument("--cpu-fallback", action="store_true")
+    command.add_argument("--backend", help="--transcribe에서 사용할 전사 backend (기본: faster-whisper)")
     command.add_argument("--allow-non-windows", action="store_true", help=argparse.SUPPRESS)
     command.add_argument("--hash-media", action="store_true")
     command.add_argument("--sample-rate", type=int)
