@@ -453,7 +453,10 @@ def test_prepare_builds_manifest_edit_map_audio_and_checkpoint(synthetic_media, 
     assert (project / "validation.md").is_file()
     codex_report = project / "10_REPORTS" / "codex_handoff.md"
     assert codex_report.is_file()
-    assert "Notion 검색·생성·수정은 VEA 프로그램이 아니라 Codex" in codex_report.read_text(encoding="utf-8")
+    report_text = codex_report.read_text(encoding="utf-8")
+    assert "작업 기록의 검색·생성·수정은 VEA 프로그램이 아니라 담당 에이전트" in report_text
+    assert "Codex" not in report_text
+    assert "Notion" not in report_text
     request = json.loads((project / "02_INSTRUCTIONS" / "request.json").read_text(encoding="utf-8"))
     assert request["config_file"] == "config.toml"
     assert (project / "config.toml").is_file()

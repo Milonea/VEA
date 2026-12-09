@@ -322,7 +322,7 @@ def refresh_codex_handoff_report(project_dir: str | Path) -> Path:
     if premiere_verified:
         issue_messages.append(f"- [Premiere UI] {premiere_status}")
     if ai_review_complete:
-        issue_messages.append("- [Codex 자막 1차 검토] `10_REPORTS/transcript_ai_review.md` 작성 완료; 원음 청취 및 사람 싱크 검수는 대기 중입니다.")
+        issue_messages.append("- [담당 에이전트 자막 1차 검토] `10_REPORTS/transcript_ai_review.md` 작성 완료; 원음 청취 및 사람 싱크 검수는 대기 중입니다.")
     if before_review_srt_exists and after_ai_review_srt_exists:
         issue_messages.append("- [전·후 선택용 SRT] `transcript_before_review.srt`와 `transcript_after_ai_review.srt`가 있습니다. 둘 다 원음 검수 전 선택안이며, `transcript_reviewed.srt`는 아직 확정되지 않았습니다.")
     elif before_review_srt_exists and ai_review_complete:
@@ -408,7 +408,7 @@ def refresh_codex_handoff_report(project_dir: str | Path) -> Path:
         compatibility = {}
     next_actions = []
     if review_needed:
-        next_actions.append("위 확인 항목을 Codex가 의뢰 원문과 대조하고, 추측이 필요한 항목은 사용자에게 확인합니다.")
+        next_actions.append("위 확인 항목을 담당 에이전트가 의뢰 원문과 대조하고, 추측이 필요한 항목은 사용자에게 확인합니다.")
     if available_audio and not selected_streams:
         next_actions.append("오디오 미리듣기를 확인한 뒤 `vea select-audio PROJECT --streams INDEX`로 보이스 스트림을 선택합니다.")
     if not compatibility.get("premiere_import_verified", False):
@@ -449,28 +449,28 @@ def refresh_codex_handoff_report(project_dir: str | Path) -> Path:
     if not manifest_path.is_file():
         next_actions.append("현재는 접수 검토 단계라 manifest.json과 러프컷이 없습니다. 편집 동작을 확인한 뒤 `vea resume PROJECT`로 준비를 이어갑니다.")
     if not next_actions:
-        next_actions.append("새 검토 항목이 있는지 확인하고 최신 결과를 Notion과 사용자 보고에 반영합니다.")
+        next_actions.append("새 검토 항목이 있는지 확인하고 최신 결과를 작업 기록과 사용자 보고에 반영합니다.")
 
     transfer_steps = [
         "Mac과 Windows 사이에는 이 프로젝트 폴더 전체를 전달합니다.",
         "현재 체크포인트는 편집 동작 확인 전 접수 단계라 `manifest.json`과 러프컷이 없습니다. Windows에서 원본 접근과 경로를 살펴볼 수 있지만, VEA 패키지 검증은 편집 동작을 확정하고 manifest가 생성된 뒤 실행합니다.",
         "편집 동작과 보이스 스트림을 확정한 뒤 `vea resume PROJECT`로 준비하고, 생성된 패키지를 Windows에서 `vea verify PROJECT`로 검사합니다. 원본 경로가 달라졌다면 같은 파일인지 SHA-256으로 확인한 뒤 `vea relink PROJECT --source SOURCE`를 실행합니다.",
-        "Codex는 갱신된 보고서와 체크포인트를 읽어 Notion 기록을 갱신하고 사용자에게 결과를 보고합니다. 원본 영상은 Notion에 업로드하지 않습니다.",
+        "담당 에이전트는 갱신된 보고서와 체크포인트를 읽어 작업 기록을 갱신하고 사용자에게 결과를 보고합니다. 원본 영상은 외부 기록 도구에 업로드하지 않습니다.",
     ]
     if manifest_path.is_file():
         transfer_steps = [
             "Mac과 Windows 사이에는 이 프로젝트 폴더 전체를 전달합니다. `project.json`, `manifest.json`, `checkpoint.json`과 하위 폴더를 함께 보존합니다.",
             "Windows에서 원본 경로가 달라졌으면 저장된 SHA-256과 대조하는 `vea relink PROJECT --source SOURCE`를 실행합니다. 보이스 선택은 전체 FFprobe 스트림 인덱스로 기록되어 있습니다.",
-            "컷 기준 자막이 필요하면 `vea audio PROJECT`로 선택 스트림의 컷 정렬 WAV를 만들고 `vea verify PROJECT` 후 `vea transcribe PROJECT`를 실행합니다. 전사 직후 SRT 바이트 동일본과 Codex AI 후보본을 별도 저장해 사용자에게 전·후 선택지를 제공합니다.",
+            "컷 기준 자막이 필요하면 `vea audio PROJECT`로 선택 스트림의 컷 정렬 WAV를 만들고 `vea verify PROJECT` 후 `vea transcribe PROJECT`를 실행합니다. 전사 직후 SRT 바이트 동일본과 AI 검토 후보본을 별도 저장해 사용자에게 전·후 선택지를 제공합니다.",
             "Windows 사람 검수 파일을 저장한 뒤 `vea handoff PROJECT`로 manifest를 갱신하고 `vea verify PROJECT`, `vea report PROJECT`를 실행한 다음 전체 프로젝트 폴더를 공유합니다.",
-            "Codex는 이 보고서와 체크포인트를 읽어 Notion 기록을 갱신하고 사용자에게 결과를 보고합니다. 원본 영상은 Notion에 업로드하지 않습니다.",
+            "담당 에이전트는 이 보고서와 체크포인트를 읽어 작업 기록을 갱신하고 사용자에게 결과를 보고합니다. 원본 영상은 외부 기록 도구에 업로드하지 않습니다.",
         ]
         if premiere_verified:
             review_reference = " `10_REPORTS/transcript_ai_review.md`의 후보 목록을 확인한 뒤" if ai_review_complete else ""
             transfer_steps[2] = f"현재 SRT는 Windows Premiere 검증본의 C1 Subtitle 트랙에 가져와 시작·중간·끝·컷 경계 표시를 확인했습니다.{review_reference} 원음 청취 및 사람 싱크 검수는 남아 있습니다. 전·후 선택용 파일 `transcript_before_review.srt`와 `transcript_after_ai_review.srt`를 비교하고, 사용자가 선택한 기준으로 청취 검수한 뒤 `transcript_human_review.md`를 갱신해 전체 프로젝트 폴더를 Mac에 전달합니다."
 
     lines = [
-        "# Codex 전달 보고서",
+        "# 에이전트 전달 보고서",
         "",
         f"- 생성 시각(UTC): {datetime.now(timezone.utc).isoformat()}",
         f"- 생성 환경: {platform.system() or 'unknown'}",
@@ -489,7 +489,7 @@ def refresh_codex_handoff_report(project_dir: str | Path) -> Path:
         f"- 지시 해석/검증: {interpretation_status} / {parse_validation_status}",
         f"- 선택된 보이스 스트림(전체 FFprobe 인덱스): {', '.join(map(str, selected_streams)) if selected_streams else '미선택'}",
         f"- Premiere 자막 표시 검증: {premiere_status}",
-        f"- Codex 자막 1차 검토: {'완료 (`10_REPORTS/transcript_ai_review.md`)' if ai_review_complete else '미수행'}",
+        f"- 담당 에이전트 자막 1차 검토: {'완료 (`10_REPORTS/transcript_ai_review.md`)' if ai_review_complete else '미수행'}",
         f"- 전·후 선택용 SRT: before={'있음' if before_review_srt_exists else '없음'}, after AI={'있음' if after_ai_review_srt_exists else '없음'}, 사람 검수본={'있음' if reviewed_srt_exists else '미확정'}",
         f"- Smart Silence Split: {len(silence_candidates)}개 자막 공백 후보, 검토 마커={silence_result.get('marker_count', 0)}개, 시간 해석={silence_analysis.get('time_source', '미실행')}, 클립 분할={'적용' if silence_split_applied else '미적용'}, 분할 방식={silence_result.get('split_method') or '미기록'}",
         f"- Premiere 버전 인덱스: {len(indexed_versions)}개 파일, 최신 작업 후보={version_index.get('latest_working_version') or '미확인'}, 최신 검증본={version_index.get('latest_verified_version') or '미확인'}",
@@ -527,7 +527,7 @@ def refresh_codex_handoff_report(project_dir: str | Path) -> Path:
             "",
             "## 외부 기록 소유자",
             "",
-            "Notion 검색·생성·수정은 VEA 프로그램이 아니라 Codex의 연결된 Notion 도구가 담당합니다. Codex는 제목과 프로젝트 ID로 기존 항목을 확인하고, 중복 후보가 있으면 임의로 새 항목을 만들지 말고 사용자에게 알립니다.",
+            "작업 기록의 검색·생성·수정은 VEA 프로그램이 아니라 담당 에이전트가 연결된 기록 도구로 수행합니다. 담당 에이전트는 제목과 프로젝트 ID로 기존 항목을 확인하고, 중복 후보가 있으면 임의로 새 항목을 만들지 말고 사용자에게 알립니다.",
             "",
         ]
     )
