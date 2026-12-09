@@ -14,7 +14,8 @@
  * }
  *
  * Injected host pieces:
- *   zeroTime()                                  -> the TickTime to read values at
+ *   zeroTime()                                  -> the TickTime to read values at;
+ *                                                  getValueAtTime(time) resolves to { value }
  *   runTransaction(project, label, buildActions) -> false when the host rejects it
  *
  * Fail-closed rules: a name or fallback that matches more than one parameter is
@@ -28,6 +29,15 @@
 
 function paramError(code, message, details = {}) {
   return Object.assign(new Error(message), { code, details });
+}
+
+// ComponentParam.getValueAtTime resolves to { value } in the Premiere UXP API
+// (ppro-reference/classes/componentparam#getvalueattime). Unwrap it here so the
+// text-document handling and the readback compare the parameter value itself.
+async function readParamValue(param, time) {
+  const result = await param.getValueAtTime(time);
+  if (result && typeof result === "object" && !Array.isArray(result) && Object.prototype.hasOwnProperty.call(result, "value")) return result.value;
+  return result;
 }
 
 function parseTextDocument(value) {
@@ -119,7 +129,7 @@ function createMogrtParamService({ zeroTime, runTransaction } = {}) {
       if (control.type === "text") {
         let current = "";
         try {
-          current = await match.entry.param.getValueAtTime(zeroTime());
+          current = await readParamValue(match.entry.param, zeroTime());
         } catch (error) {
           current = "";
         }
@@ -190,7 +200,7 @@ function createMogrtParamService({ zeroTime, runTransaction } = {}) {
     for (const update of prepared.updates) {
       let actual;
       try {
-        actual = await update.param.getValueAtTime(zeroTime());
+        actual = await readParamValue(update.param, zeroTime());
       } catch (error) {
         mismatches.push({ label: update.label, reason: "readback failed" });
         continue;
@@ -205,4 +215,4 @@ function createMogrtParamService({ zeroTime, runTransaction } = {}) {
   return { applyParamUpdates, listParams, prepareParamUpdates };
 }
 
-module.exports = { buildTextValue, createMogrtParamService, readTextValue };
+module.exports = { buildTextValue, createMogrtParamService, readParamValue, readTextValue };

@@ -3,10 +3,10 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { buildTextValue, createMogrtParamService, readTextValue } = require("../premiere-mogrt-params");
+const { buildTextValue, createMogrtParamService, readParamValue, readTextValue } = require("../premiere-mogrt-params");
 
-// A parameter that stores its value directly; the write applies when the
-// transaction runs its actions.
+// A parameter that stores its value; the write applies when the transaction
+// runs its actions. getValueAtTime follows the Premiere UXP shape: Promise<{ value }>.
 function param(displayName, value, { timeVarying = false, dropWrites = false } = {}) {
   const state = { value, timeVarying };
   return {
@@ -16,7 +16,7 @@ function param(displayName, value, { timeVarying = false, dropWrites = false } =
     createSetTimeVaryingAction: (flag) => () => { state.timeVarying = flag; },
     createKeyframe: (next) => ({ next }),
     createSetValueAction: (keyframe) => () => { if (!dropWrites) state.value = keyframe.next; },
-    getValueAtTime: async () => state.value
+    getValueAtTime: async () => ({ value: state.value })
   };
 }
 
@@ -181,6 +181,38 @@ test("a time-variation transaction that throws reports an unknown state", async 
     api.applyParamUpdates({}, prepared),
     (error) => error.code === "MOGRT_TIME_VARYING_FAILED" && error.details.residual_mutation === "unknown" && error.details.user_action_required === true
   );
+});
+
+test("a numeric value written and read back in the official { value } shape verifies", async () => {
+  const opacity = param("Opacity", 100);
+  const item = trackItem([[opacity]]);
+  const { api } = service();
+  const prepared = await api.prepareParamUpdates({}, item, [{ label: "opacity", names: ["Opacity"], type: "value", value: 30 }]);
+  const result = await api.applyParamUpdates({}, prepared);
+  assert.equal(result.written, 1);
+  assert.equal(opacity.state.value, 30);
+  assert.deepEqual(await opacity.getValueAtTime({ ticks: "0" }), { value: 30 });
+});
+
+test("an existing text document read in the { value } shape is preserved", async () => {
+  const original = JSON.stringify({ textEditValue: "placeholder", fontTextRunLength: [11], fontSizeEditValue: [36], fontFaceEditValue: ["Synthetic Sans"] });
+  const title = param("Title Text", original);
+  const item = trackItem([[title]]);
+  const { api } = service();
+  const prepared = await api.prepareParamUpdates({}, item, [{ label: "title", names: ["Title Text"], type: "text", value: "Synthetic line" }]);
+  assert.equal(typeof prepared.updates[0].value, "string");
+  await api.applyParamUpdates({}, prepared);
+  const stored = JSON.parse(title.state.value);
+  assert.equal(stored.textEditValue, "Synthetic line");
+  assert.deepEqual(stored.fontTextRunLength, ["Synthetic line".length]);
+  assert.deepEqual(stored.fontSizeEditValue, [36]);
+  assert.deepEqual(stored.fontFaceEditValue, ["Synthetic Sans"]);
+});
+
+test("readParamValue unwraps { value } and passes other results through", async () => {
+  assert.equal(await readParamValue({ getValueAtTime: async () => ({ value: 0 }) }, null), 0);
+  assert.equal(await readParamValue({ getValueAtTime: async () => ({ value: "" }) }, null), "");
+  assert.equal(await readParamValue({ getValueAtTime: async () => 7 }, null), 7);
 });
 
 test("plain and malformed text values fall back to plain text", () => {
