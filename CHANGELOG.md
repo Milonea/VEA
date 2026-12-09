@@ -2,6 +2,11 @@
 
 이 문서는 공개 저장소에서 실제 구현·검증된 변경만 기록합니다. 아직 릴리스 태그는 만들지 않았습니다.
 
+## Unreleased — 2026-12-10
+
+- 공유 JS 삽입 흐름이 호스트 쓰기 실패 때 삽입 여부, 롤백 기록, 잔여 변경, 진단을 보고하고, 삽입이 확인됐거나 알 수 없는데 롤백·readback 기록이 없으면 `residual_mutation="unknown"`으로 보고합니다(fail-closed). 출처는 automation_VESupport PR #27의 같은 수정입니다.
+- 호스트 Adapter용 범용 부품 `premiere-track-safety.js`, `premiere-preflight.js`, `premiere-project-items.js`, `premiere-mogrt-params.js`를 콘텐츠 전용 이름 없이 다시 작성했습니다. 트랙 잠금 상태를 읽지 못하면 쓰기를 거부합니다. 합성 객체 테스트만 있고 Premiere 실기 검증은 대기 중입니다.
+
 ## Unreleased — 2026-12-08
 
 - 남은 개발 감사 결과와 처리 상태를 `docs/IMPLEMENTATION_STATUS.md`에, Windows + Premiere Pro 27.0 통합 실기 절차(자동/수동 단계, 기대 결과, 기록표)를 `docs/INTEGRATION_TEST_CHECKLIST.md`에 추가했습니다. 실기 결과는 아직 없습니다(검증 대기).
