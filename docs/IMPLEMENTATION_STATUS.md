@@ -29,7 +29,7 @@
 | 9 | Razor 기반 무음 분할 자동화 | `integrations/premiere/uxp/silence-review/README.md`, UXP 조사 | 수동 단계 유지 | Premiere 27.0 UXP에는 Razor API가 없습니다. 패널은 런타임에 기능을 검사하고 마커만 넣은 REVIEW 사본을 만들며, 분할은 편집자가 수동으로 합니다. 다른 API로 대체하지 않습니다. |
 | 10 | 검수 SRT를 Premiere 캡션 트랙으로 자동 생성 | UXP 조사, `docs/PREMIERE_SUBTITLE_VERIFICATION.md` | 수동 단계 유지 | UXP 공식 API가 없습니다. ExtendScript `createCaptionTrack`은 문서상 있지만 JSX/CEP는 이전하지 않았으므로(아래 11) 편집자가 SRT를 가져와 배치합니다. |
 | 11 | JSX/CEP/After Effects 어댑터 | `docs/FEATURE_SUPPORT_MATRIX.md`, `docs/MIGRATION_REPORT.md` §B | 결정 필요 | Adobe SDK 재배포·호스트 호환성 확인 전에는 이전하지 않습니다. 10번 캡션 자동화가 필요하면 이 결정이 먼저 필요합니다. |
-| 12 | Schema 기반 UXP UI와 실제 host adapter(XML import·프로젝트 생성 자동화) | `ToDo.md` Phase 3, `docs/PREMIERE_INTEGRATION.md` | 검증 대기 | UXP 문서상 프로젝트 생성·XML 가져오기·시퀀스 읽기·저장은 가능합니다. 다만 실기에서 확인하지 않은 API 호출을 추가하지 않고, 체크리스트로 먼저 동작을 기록합니다. 그때까지 해당 단계는 수동입니다. |
+| 12 | Schema 기반 UXP UI와 실제 host adapter(XML import·프로젝트 생성 자동화) | `ToDo.md` Phase 3, `docs/PREMIERE_INTEGRATION.md` | 검증 대기 | UXP 문서상 프로젝트 생성·XML 가져오기·시퀀스 읽기·저장은 가능합니다. 다만 실기에서 확인하지 않은 API 호출을 추가하지 않고, 체크리스트로 먼저 동작을 기록합니다. 그때까지 해당 단계는 수동입니다. adapter를 구현할 때 지켜야 할 위험 근거(논리 sequence ID 결속, 초→TickTime 정렬, 잠금 상태 getter 부재, Preview와 삽입 사이 재검증, 롤백 약속 금지)는 [Premiere 통합 안내](PREMIERE_INTEGRATION.md#실제-host-adapter-설계-위험-근거)에 있습니다. |
 | 13 | Whisper MLX | `docs/FEATURE_SUPPORT_MATRIX.md` | 범위 밖 | 원본에도 실행 경로가 없고, 이번 실기 대상(Windows)과 관계없습니다. |
 | 14 | Windows CPU/CUDA 전사, 대용량·장시간 처리, checkpoint 재개 | `ToDo.md` Phase 2, `docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md` | 검증 대기 | 통합 체크리스트 S·H 단계 |
 | 15 | Premiere UXP 패널 설치·REVIEW 사본·버전 등록 | `ToDo.md` Phase 3, `docs/PREMIERE_INTEGRATION.md` | 검증 대기 | 통합 체크리스트 P 단계 |
