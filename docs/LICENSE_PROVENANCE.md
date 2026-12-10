@@ -1,11 +1,11 @@
 # 라이선스·원본 권리 결정 기록
 
-이 저장소의 코드는 두 원본 저장소에서 이식했습니다. `.codex/PROJECT_PROFILE.md`의 이전 License gate는 “최종 라이선스 미정, 엔진 원본은 LICENSE와 패키지 선언이 다르고, 편집기 자동화 원본에는 LICENSE가 없으므로 권리 조건 확인 전에는 이식하지 않는다”였습니다. 아래는 그 조건을 해소한 결정과 근거입니다. 이식 범위의 파일별 분류는 [Migration Matrix](MIGRATION_MATRIX.md)에 있습니다.
+이 저장소의 코드는 두 원본 저장소에서 이식했습니다. 이전 프로젝트 프로필(2026-12 정리에서 삭제)의 License gate는 “최종 라이선스 미정, 엔진 원본은 LICENSE와 패키지 선언이 다르고, 편집기 자동화 원본에는 LICENSE가 없으므로 권리 조건 확인 전에는 이식하지 않는다”였습니다. 아래는 그 조건을 해소한 결정과 근거입니다. 이식 범위의 파일별 분류는 [Migration Matrix](MIGRATION_MATRIX.md)에 있습니다.
 
 ## 결정
 
 - **결정:** 공개 프레임워크의 프로젝트 코드에 MIT License(root `LICENSE`, Copyright (c) 2026 Milonea)를 적용합니다.
-- **결정자와 시점:** 저장소 소유자, 2026-11-24. PR #1(`codex/vea-shared-contract-foundation`)의 마이그레이션 보고서와 `ToDo.md` Phase 0 “프로젝트 코드 MIT 적용 사용자 결정 반영”에 기록되어 있으며, 이 문서는 그 결정을 코드가 실제로 들어오는 층에 다시 남긴 것입니다.
+- **결정자와 시점:** 저장소 소유자, 2026-11-24. PR #1(`codex/vea-shared-contract-foundation`)의 마이그레이션 보고서와 당시 `ToDo.md`(현재 `TODO.md`) Phase 0 “프로젝트 코드 MIT 적용 사용자 결정 반영”에 기록되어 있으며, 이 문서는 그 결정을 코드가 실제로 들어오는 층에 다시 남긴 것입니다.
 - **범위 밖:** 개인 제작 이미지·음원·MOGRT, 콘텐츠 DB, 재배포 권리를 확인하지 않은 제3자 자산(Adobe `CSInterface.js` 등 SDK)은 MIT 범위가 아니며 저장소에 넣지 않습니다.
 
 ## 원본별 근거

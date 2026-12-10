@@ -12,7 +12,7 @@ VEA Smart Silence 검토 UXP 패널, host-independent `runInsertionFlow`, 오류
 
 UXP 패널의 정적 로직과 Premiere 공유 모듈은 Node.js 단위 테스트를 통과시킵니다. 실제 Premiere UXP 설치·Persistent Token·Razor 기반 분할·XML import·오디오/자막 싱크는 현재 대상 브랜치에서 다시 확인하지 않았으므로 `PENDING_HOST_VALIDATION`입니다. 원본 VEA 패널 문서에는 Premiere Beta 실험 기록이 있으나, 이를 이번 마이그레이션의 호스트 검증 완료로 계산하지 않습니다.
 
-편집기 테스트에는 합성 미디어나 재배포 권한이 있는 자산만 사용합니다. 선생님의 외부 이미지·음원·MOGRT는 로컬 Workspace에 남기고 저장소에는 포함하지 않습니다.
+편집기 테스트에는 합성 미디어나 재배포 권한이 있는 자산만 사용합니다. 사용자의 외부 이미지·음원·MOGRT는 로컬 Workspace에 남기고 저장소에는 포함하지 않습니다.
 
 ## 향후 Capability 예시
 
@@ -20,11 +20,23 @@ UXP 패널의 정적 로직과 Premiere 공유 모듈은 Node.js 단위 테스�
 
 ## Premiere Pro 27.0 기준 자동/수동 경계
 
-27.0 UXP에는 시간 지정 분할(Razor) API와 SRT로 캡션 트랙을 만드는 API가 없습니다. 패널은 Razor를 런타임에 검사해 없으면 마커만 넣은 REVIEW 사본을 만들고, 분할과 캡션 배치는 편집자가 수동으로 합니다. 프로젝트 생성과 XML 가져오기는 UXP 문서상 가능하지만 실기 확인 전이라 자동화하지 않았습니다. 작업별 표는 [구현 상태 §3](IMPLEMENTATION_STATUS.md#3-premiere-pro-270에서의-자동수동-경계), 실기 절차는 [통합 실기 테스트 체크리스트](INTEGRATION_TEST_CHECKLIST.md)에 있습니다.
+27.0 UXP에는 시간 지정 분할(Razor) API와 SRT로 캡션 트랙을 만드는 API가 없습니다. 패널은 Razor를 런타임에 검사해 없으면 마커만 넣은 REVIEW 사본을 만들고, 분할과 캡션 배치는 편집자가 수동으로 합니다. 프로젝트 생성과 XML 가져오기는 UXP 문서상 가능하지만 실기 확인 전이라 자동화하지 않았습니다. 실기 절차는 [통합 실기 테스트 체크리스트](INTEGRATION_TEST_CHECKLIST.md)에 있습니다.
+
+UXP 조사 결과와 패널 코드를 기준으로 정리했습니다. “패널 사용”은 `integrations/premiere/uxp/silence-review/main.js`가 실제로 호출하는 API이고, 27.0 실기 동작은 아직 확인하지 않았습니다.
+
+| 작업 | 27.0 API 상황 | VEA 처리 |
+| --- | --- | --- |
+| 활성 프로젝트·시퀀스·트랙·캡션 트랙 읽기 | UXP 문서상 가능 | 패널 사용(계획과 대상 일치 확인) |
+| 시퀀스 복제, 코멘트 마커 추가 | UXP 문서상 가능 | 패널 사용(REVIEW 사본 안에서만) |
+| 프로젝트 Save As | UXP 문서상 가능 | 패널 사용(기준본 보존) |
+| 새 프로젝트 만들기, FCP7 XML 가져오기 | UXP 문서상 가능 | 자동화하지 않음. 편집자가 수동으로 함 |
+| 시간 지정 분할(Razor) | 27.0 UXP에 없음 | 자동 분할 없음. 마커만 남기고 편집자가 수동 분할 |
+| SRT로 캡션 트랙 만들기 | UXP 공식 API 없음, ExtendScript `createCaptionTrack`은 문서상 있음 | 자동화하지 않음. 편집자가 SRT를 가져와 배치 |
+| Clone/trim으로 분할 흉내 | 과거 Beta 실험에서 인접 클립을 덮어씀 | 사용 금지 |
 
 ## 실제 Host Adapter 설계 위험 근거
 
-이 절은 [구현 상태 §2의 12번](IMPLEMENTATION_STATUS.md#2-남은-개발-목록과-처리-결과)(실제 host adapter, 검증 대기)을 구현하기 전에 지켜야 할 설계 조건입니다. 출처는 이전 저장소의 UXP adapter 설계 검토 문서이며, 콘텐츠 전용 액션·자산·템플릿 이름은 빼고 일반 규칙만 옮겼습니다. 아래 내용은 공개 API 문서와 정적 코드 검토에 근거한 설계 판단이고, Premiere 실기에서 확인한 사실이 아닙니다. 실제 adapter는 아직 없습니다.
+이 절은 실제 host adapter([TODO](../TODO.md#구현-남음), 검증 대기)를 구현하기 전에 지켜야 할 설계 조건입니다. 출처는 이전 저장소의 UXP adapter 설계 검토 문서이며, 콘텐츠 전용 액션·자산·템플릿 이름은 빼고 일반 규칙만 옮겼습니다. 아래 내용은 공개 API 문서와 정적 코드 검토에 근거한 설계 판단이고, Premiere 실기에서 확인한 사실이 아닙니다. 실제 adapter는 아직 없습니다.
 
 위험의 중심은 삽입 API가 없다는 점이 아니라 식별·시간·상태·승인·복구의 의미가 정해지지 않았다는 점입니다.
 
@@ -78,7 +90,7 @@ Premiere의 undoable transaction은 작업 하나의 경계일 뿐, 여러 호�
 
 첫 수직 구현은 알려진 이미지 자산 하나를 지정한 트랙·시작·길이에 넣는 `insert_media` 작업 하나로 제한하고, 편집자가 승인한 일회용 프로젝트 사본과 전용 테스트 시퀀스에서만 실행하는 것을 제안합니다. 오디오, 자막, 텍스트 설정, MOGRT, cue trim, 자동 트랙 선택, 다단계 계획은 각자의 계약이 생길 때까지 capability로 차단합니다.
 
-이 조건들은 [구현 상태 §2의 12번](IMPLEMENTATION_STATUS.md#2-남은-개발-목록과-처리-결과)과 함께 검증 대기입니다. 잠금 상태 readback 가능 여부, TickTime 정렬 결과, 실행 직전 재검증과 readback 동작은 Windows·Premiere 실기에서 확인한 뒤에 완료로 기록합니다.
+이 조건들은 host adapter 구현과 함께 검증 대기입니다. 잠금 상태 readback 가능 여부, TickTime 정렬 결과, 실행 직전 재검증과 readback 동작은 Windows·Premiere 실기에서 확인한 뒤에 완료로 기록합니다.
 
 참고한 공식 API 문서: [Project](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/project), [Sequence](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/sequence), [ProjectItem](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/projectitem), [TickTime](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/ticktime), [VideoTrack](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/videotrack), [AudioTrack](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/audiotrack), [SequenceEditor](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/sequenceeditor).
 

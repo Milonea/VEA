@@ -1,0 +1,32 @@
+# TODO
+
+기준일 2026-12-11. 기능별 상태는 [기능 지원표](docs/FEATURE_SUPPORT_MATRIX.md), 완료된 변경은 [CHANGELOG.md](CHANGELOG.md)에 있습니다. 이 저장소는 아직 **프로덕션 릴리스 준비 완료가 아닙니다**.
+
+## 결정 필요
+
+- [ ] Recipe `set_text` action: 공통 `PlanOperation`에 대응 action이 없고 코드에도 의미 정의가 없어 차단 중입니다. 계약 v1에 action을 추가할지 정해야 합니다([Recipe 개발](docs/RECIPE_DEVELOPMENT.md)).
+- [ ] JSX/CEP/After Effects 어댑터 도입 여부: Adobe SDK 재배포 권리와 호스트 호환성 확인 전에는 이전하지 않습니다. 검수 SRT → 캡션 트랙 자동 생성(ExtendScript `createCaptionTrack`)은 이 결정이 먼저 필요합니다.
+
+## 구현 남음
+
+- [ ] Premiere host adapter: `vea export-timeline-ir`(TimelineIR v1)를 실제 시퀀스로 만드는 adapter. 그때까지 `roughcut.xml`을 수동으로 가져옵니다. 설계 조건은 [Premiere 통합 안내](docs/PREMIERE_INTEGRATION.md#실제-host-adapter-설계-위험-근거)에 있습니다.
+- [ ] Schema 기반 UXP UI와 프로젝트 생성·XML 가져오기 자동화(실기 확인 후).
+- [ ] Extension UXP 승인 UI와 호스트 capability probe(데이터 전용 등록기는 구현됨).
+
+## 실기 검증 대기 (`PENDING_HOST_VALIDATION`)
+
+절차는 [통합 실기 테스트 체크리스트](docs/INTEGRATION_TEST_CHECKLIST.md)와 [Windows host 검증 체크리스트](docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md)에 있습니다.
+
+- [ ] Windows CPU/CUDA 전사, 대용량·장시간 처리, checkpoint 재개(체크리스트 S·H 단계)
+- [ ] Premiere UXP 패널 설치, REVIEW 사본, 버전 등록, Persistent Token, MOGRT, XML(체크리스트 P 단계)
+- [ ] 외장 Workspace macOS↔Windows 교차 재개(체크리스트 W 단계), Apple Silicon 8GB
+- [ ] `export-timeline-ir` 하드 링크 공개: Windows NTFS·FAT/exFAT 동작(macOS FAT 거부는 확인됨)
+
+## 수동 단계로 유지 (Premiere 27.0 API 부재)
+
+- Razor 기반 무음 분할: 패널은 마커만 넣은 REVIEW 사본을 만들고 분할은 편집자가 합니다.
+- 검수 SRT를 캡션 트랙으로 배치: 편집자가 SRT를 가져와 배치합니다.
+
+## 범위 밖
+
+- Whisper MLX 백엔드(원본에도 실행 경로 없음).
