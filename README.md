@@ -1,22 +1,17 @@
-# Video Editing Automation (VEA)
+# VEA — Video Editing Automation
 
-Video Editing Automation은 영상 분석 엔진과 편집기 자동화를 공통 데이터 계약으로 연결하는 범용 프레임워크입니다. 저장소는 MIT License로 배포합니다. 원본 미디어, 개인 프로젝트, 직접 제작·수정하는 이미지·음원·MOGRT와 로컬 확장팩은 사용자 Workspace에 두며 공개 저장소에 포함하지 않습니다.
+VEA는 영상 분석 엔진과 편집기 자동화를 공통 데이터 계약으로 연결하는 범용 프레임워크입니다. 저장소는 MIT License로 배포합니다. 원본 미디어, 개인 프로젝트, 직접 제작·수정하는 이미지·음원·MOGRT와 로컬 확장팩은 사용자 Workspace에 두며 공개 저장소에 포함하지 않습니다.
 
-## 현재 구현 상태
+## 구성
 
-이번 마이그레이션은 기존 VEA의 Python 미디어 엔진과 Smart Silence 검토용 Premiere UXP 패널, automation_VESupport의 범용 Timeline Plan·Recipe 검사기와 Premiere 실행 안전 모듈을 가져옵니다. 개인화된 Workspace 이름과 Persona 필드는 제거하거나 일반화했고, 대상 저장소의 AGENTS/PR/CI 운영 템플릿을 보존합니다.
+| 모듈 | 위치 | 책임 | 상태 |
+| --- | --- | --- | --- |
+| Shared Contracts | `contracts/`, `packages/python`, `packages/javascript` | Project, Media, Timeline, Plan, Recipe, Extension, 작업 요청·결과 Schema | Schema와 Python/JavaScript 검사 구현, CI 검증 |
+| Media Engine | `engine/` | `vea` CLI: 미디어 분석, 전사, 자막, 러프컷, Smart Silence 계획, 체크포인트 | 자동 회귀 테스트; 실제 OS/backend 검증 대기 |
+| Editing Plans | `packages/javascript/editing-plans` | Timeline Plan, Recipe, 이미지·자막·무음 편집 계획기 | Node.js 회귀 테스트; `set_text` action 계약 결정 대기 |
+| Editor Integration | `integrations/premiere` | Smart Silence UXP 검토 패널, Preflight·Dry-run·승인 공통 모듈 | 단위·Mock 테스트; 실제 Premiere host 검증 대기 |
 
-| 영역 | 상태 |
-| --- | --- |
-| 공통 JSON Schema와 Python/JavaScript 계약 검사 | 구현 및 CI 검증 |
-| vea CLI, Workspace Resolver, 미디어 분석·전사·자막·러프컷·체크포인트 | 코드 이전 및 자동 회귀 테스트 |
-| Smart Silence 계산 및 Premiere UXP 검토 패널 | 코드 이전 및 단위 테스트; 설치·분할 동작은 실제 호스트 재검증 대기 |
-| 범용 Timeline Plan, Recipe, 이미지/자막 편집 계획기 | 코드 이전 및 Node.js 회귀 테스트; 공통 프레임 기반 Schema 연결은 추가 통합 작업 |
-| Premiere Preflight·Dry-run·승인 게이트 공통 모듈 | 코드 이전 및 Mock 테스트; 실제 UXP Adapter 미통합 |
-| 로컬 제작 이미지·음원·MOGRT, 콘텐츠 DB, 고정 콘텐츠 UI | 공개 저장소에서 제외; 사용자 로컬 Workspace/확장팩에서 관리 |
-| Windows/Premiere 프로덕션, macOS 성능, CUDA/외장 Workspace 교차 검증 | 실제 환경 검증 대기 |
-
-CI 통과는 실제 Premiere·GPU·Apple Silicon·외장 SSD 검증을 뜻하지 않습니다. 세부 상태는 기능 지원표, Migration Matrix, 검증 보고서를 확인하세요.
+CI 통과는 실제 Premiere·GPU·Apple Silicon·외장 SSD 검증을 뜻하지 않습니다. 기능별 상태는 [기능 지원표](docs/FEATURE_SUPPORT_MATRIX.md), 남은 작업은 [TODO.md](TODO.md), 변경 내역은 [CHANGELOG.md](CHANGELOG.md)에 있습니다.
 
 ## 빠른 시작
 
@@ -26,11 +21,15 @@ Python 3.11 이상과 Node.js 20 이상을 설치합니다. 기본 개발 의존
 python -m pip install -r requirements-dev.txt
 python -m pip install -e ./engine
 python tools/validate_contracts.py
+python -m unittest discover -s packages/python/tests -v
 python -m pytest engine/tests -q
 npm test
+python tools/check_docs.py
+python tools/check_public_hygiene.py
+python tools/check_policy_integrity.py
 ```
 
-FFmpeg와 FFprobe는 미디어 기능 실행 시 별도 설치가 필요합니다. Whisper는 선택 의존성이므로 필요한 환경에서만 설치합니다.
+위 명령은 CI(`.github/workflows/validate.yml`)와 같은 전체 검증 세트입니다. FFmpeg와 FFprobe는 미디어 기능 실행 시 별도 설치가 필요합니다. Whisper는 선택 의존성이므로 필요한 환경에서만 설치합니다.
 
 ```bash
 python -m pip install -e './engine[macos]'
@@ -38,21 +37,29 @@ python -m pip install -e './engine[macos]'
 python -m pip install -e './engine[windows]'
 ```
 
-기존 CLI 명령 vea는 호환성 때문에 유지합니다. 설치 세부 내용은 엔진 안내를 참고하세요.
+기존 CLI 명령 `vea`는 호환성 때문에 유지합니다. 설치 세부 내용은 [엔진 안내](engine/README.md)를 참고하세요.
 
-## 개발 및 운영 원칙
+## 운영 원칙
 
-- macOS를 코드 개발과 경량 전처리의 우선 환경으로 고려하고, Windows를 실제 제작과 Premiere 통합의 우선 검증 환경으로 둡니다.
-- 공통 코어는 Python·JavaScript와 운영체제를 강제 통일하지 않고 Schema/Adapter 경계로 연결합니다.
-- 편집 계획은 미리보기와 Preflight 후 명시적 승인 없이 실행하지 않습니다.
-- 원본 미디어와 기존 시퀀스를 보존하며 충돌 클립을 자동 삭제하지 않습니다.
-- 소스와 가상환경은 각 기기의 내장 SSD에 두고, 영상 프로젝트와 로컬 제작 자산은 외장 SSD 또는 사용자 지정 Workspace에 둡니다.
-- 로컬 이미지·음원·MOGRT와 Persistent Token은 Git에 추가하지 않습니다.
+1. **원본 보존:** 원본 파일과 기존 편집 시퀀스를 직접 덮어쓰거나 삭제하지 않으며 충돌 클립을 자동 삭제하지 않습니다.
+2. **계획과 실행의 동일성:** Dry-run과 실제 실행은 같은 Edit Plan 계산 결과를 사용합니다.
+3. **승인 우선:** 실행 전에 Preflight와 충돌 미리보기를 제공하고, 편집기 변경은 사용자 승인을 요구합니다.
+4. **재개 가능성:** 체크포인트, 입력 지문, 명확한 부분 성공 상태를 보존합니다.
+5. **상대 경로:** Workspace ID와 상대 경로를 우선하고, OS별 경로 차이는 resolver에 한정합니다.
+6. **능력 확인:** GPU나 편집기가 설치되어 있다는 사실만으로 기능 지원을 주장하지 않습니다.
+7. **확장 격리:** 콘텐츠별 데이터와 기능은 선언형 Extension 및 Recipe로 제공하며, 임의 코드 실행은 자동 허용하지 않습니다.
+8. **검증 상태 분리:** Schema 검사, 단위 테스트, CI, 실제 Windows·Premiere 호스트 검증을 서로 다른 상태로 기록합니다.
 
-설정과 교차 운영은 크로스플랫폼 개발 안내, 외부 Workspace 안내, Premiere 연동 안내에서 확인할 수 있습니다.
+macOS는 코드 개발과 경량 전처리, Windows는 실제 제작과 Premiere 통합의 우선 검증 환경입니다. 두 운영체제는 같은 Schema와 프로젝트 계약을 공유하며, 공통 코어는 Python·JavaScript를 강제 통일하지 않고 Schema/Adapter 경계로 연결합니다. 소스와 가상환경은 각 기기의 내장 SSD에, 영상 프로젝트와 로컬 제작 자산은 외장 SSD 또는 사용자 지정 Workspace에 둡니다.
 
-원본 접수부터 export까지의 편집 순서는 [편집자용 E2E 가이드](docs/EDITOR_GUIDE.md)를, Premiere 자막 검증 JSON 작성법은 [Premiere 자막 검증 JSON 작성 절차](docs/PREMIERE_SUBTITLE_VERIFICATION.md)를 봅니다.
+## 문서
 
-## 기여 및 변경 관리
+- 사용: [편집자용 E2E 가이드](docs/EDITOR_GUIDE.md), [Premiere 자막 검증 JSON 작성 절차](docs/PREMIERE_SUBTITLE_VERIFICATION.md), [복구 런북](docs/RECOVERY_RUNBOOK.md)
+- 설치·플랫폼: [크로스플랫폼 개발](docs/CROSS_PLATFORM_DEVELOPMENT.md), [macOS 개발](docs/MACOS_DEVELOPMENT.md), [Windows 프로덕션](docs/WINDOWS_PRODUCTION.md), [외부 Workspace](docs/EXTERNAL_WORKSPACE.md)
+- 구조·계약: [아키텍처](docs/ARCHITECTURE.md), [작업 요청·결과 계약](docs/AGENT_INTEGRATION_CONTRACT.md), [Extension 개발](docs/EXTENSION_DEVELOPMENT.md), [Recipe 개발](docs/RECIPE_DEVELOPMENT.md), [Premiere 통합](docs/PREMIERE_INTEGRATION.md)
+- 검증: [통합 실기 테스트 체크리스트](docs/INTEGRATION_TEST_CHECKLIST.md), [Windows host 검증 체크리스트](docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md)
+- 공개 경계: [보안·개인정보](docs/SECURITY_PRIVACY.md), [라이선스·원본 권리 결정 기록](docs/LICENSE_PROVENANCE.md), [Migration Matrix](docs/MIGRATION_MATRIX.md)
 
-대상 저장소 템플릿과 PR/브랜치 규칙은 AGENTS.md와 .codex/WORKFLOW.md를 따릅니다. 작업 순서는 ToDo.md, 실제 구현 변경은 CHANGELOG.md에 기록합니다. 기존 비공개 저장소의 Git history와 원본 미디어는 이 저장소에 포함하지 않았습니다.
+## 기여
+
+작업 절차와 공개 데이터 경계는 [CONTRIBUTING.md](CONTRIBUTING.md)를 따릅니다. 기존 비공개 원본 저장소의 Git history와 원본 미디어는 이 저장소에 포함하지 않았습니다.

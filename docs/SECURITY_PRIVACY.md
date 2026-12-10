@@ -10,7 +10,7 @@
 
 ## 코드 라이선스와 로컬 자산
 
-공개 프레임워크 코드에는 MIT License를 적용합니다. VEA 원본의 `LICENSE`는 MIT이며, 복사본의 패키지 metadata에 있던 상충 선언은 대상 사본에서 MIT로 맞췄습니다. automation_VESupport의 프로젝트 코드는 선생님의 명시적 선택으로 MIT 범위에 포함했습니다. Adobe SDK와 재배포 권리가 확인되지 않은 제3자 구성 요소는 복사하지 않았습니다.
+공개 프레임워크 코드에는 MIT License를 적용합니다. VEA 원본의 `LICENSE`는 MIT이며, 복사본의 패키지 metadata에 있던 상충 선언은 대상 사본에서 MIT로 맞췄습니다. automation_VESupport의 프로젝트 코드는 저장소 소유자의 명시적 선택으로 MIT 범위에 포함했습니다. Adobe SDK와 재배포 권리가 확인되지 않은 제3자 구성 요소는 복사하지 않았습니다.
 
 사용자가 직접 제작·수정하는 외부 이미지, 음원, MOGRT와 콘텐츠 데이터베이스는 외장 SSD 또는 로컬 Workspace에서 계속 관리합니다. 이 자산은 공개 Git 이력에 올리지 않습니다. `.gitignore`가 대표 자산 확장자와 `assets/local/`, `extensions/local/`을 제외하며, 공개 변경 전 파일 경로와 라이선스를 별도 확인합니다. MIT 코드 라이선스는 별도 자산에 권리를 부여하지 않습니다.
 

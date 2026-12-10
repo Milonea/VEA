@@ -39,7 +39,7 @@ python -m pip install -r requirements-dev.txt
 
 `--no-deps`는 Whisper·CUDA 같은 선택 백엔드를 빼고 엔진만 설치합니다. 전사 백엔드가 필요하면 `engine/scripts/install-windows.ps1 -WithWhisper`(CUDA는 `-WithCuda` 추가)를 씁니다. `packages/python` 계약 테스트는 테스트 파일이 직접 경로를 추가하므로 두 방식 모두 별도 설정이 필요 없습니다.
 
-검사 명령은 [프로젝트 프로필](../.codex/PROJECT_PROFILE.md)의 Full required validation과 같습니다.
+검사 명령은 [README의 전체 검증 세트](../README.md#빠른-시작)와 같습니다.
 
 ```powershell
 python tools/validate_contracts.py
