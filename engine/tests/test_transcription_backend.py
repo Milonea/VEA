@@ -223,6 +223,66 @@ def _signed(backend="faster-whisper", version="1.1.1", **metadata):
 
 
 @pytest.mark.parametrize(
+    ("field", "value", "expected_problem"),
+    [
+        ("beam_size", 10**400, None),
+        ("beam_size", 0, "requested_beam_size_invalid"),
+        ("beam_size", True, "requested_beam_size_invalid"),
+        ("beam_size", 5.0, "requested_beam_size_invalid"),
+        ("beam_size", "5", "requested_beam_size_invalid"),
+        ("chunk_seconds", 10**400, None),
+        ("chunk_seconds", 59, "requested_chunk_seconds_invalid"),
+        ("chunk_seconds", True, "requested_chunk_seconds_invalid"),
+        ("chunk_seconds", 600.0, "requested_chunk_seconds_invalid"),
+        ("chunk_seconds", "600", "requested_chunk_seconds_invalid"),
+        ("audio_stream_index", 10**400, None),
+        ("audio_stream_index", -1, "requested_audio_stream_index_invalid"),
+        ("audio_stream_index", True, "requested_audio_stream_index_invalid"),
+        ("audio_stream_index", 1.0, "requested_audio_stream_index_invalid"),
+        ("source.size_bytes", 10**400, None),
+        ("source.size_bytes", -1, "requested_source_size_bytes_invalid"),
+        ("source.size_bytes", True, "requested_source_size_bytes_invalid"),
+        ("source.size_bytes", 1.0, "requested_source_size_bytes_invalid"),
+        ("source.mtime_ns", 10**400, None),
+        ("source.mtime_ns", -1, "requested_source_mtime_ns_invalid"),
+        ("source.mtime_ns", False, "requested_source_mtime_ns_invalid"),
+        ("source.mtime_ns", 1.0, "requested_source_mtime_ns_invalid"),
+    ],
+)
+def test_cached_request_integer_fields_follow_integer_rules(field, value, expected_problem) -> None:
+    requested = {
+        "beam_size": 5,
+        "chunk_seconds": 600,
+        "audio_stream_index": None,
+        "source": {"size_bytes": 64_000, "mtime_ns": 1_796_906_487_087_305_360},
+    }
+    if field.startswith("source."):
+        requested["source"][field.split(".", 1)[1]] = value
+    else:
+        requested[field] = value
+    assert transcriber._cached_requested_numbers_problem(requested) == expected_problem
+
+
+@pytest.mark.parametrize(
+    ("metadata_field", "value", "expected_chunk_index", "expected_problem"),
+    [
+        ("chunk_index", 1, 1, None),
+        ("chunk_index", 10**400, 10**400, None),
+        ("chunk_index", 10**400, 1, "chunk_index_invalid"),
+        ("chunk_index", True, 1, "chunk_index_invalid"),
+        ("chunk_index", 1.0, 1, "chunk_index_invalid"),
+        ("segment_count", 10**400, 1, None),
+        ("segment_count", -1, 1, "segment_count_invalid"),
+        ("segment_count", True, 1, "segment_count_invalid"),
+        ("segment_count", 1.0, 1, "segment_count_invalid"),
+    ],
+)
+def test_checkpoint_integer_metadata_rules(metadata_field, value, expected_chunk_index, expected_problem) -> None:
+    stage = {"metadata": {metadata_field: value}}
+    assert transcriber._stage_numeric_metadata_problem(stage, expected_chunk_index) == expected_problem
+
+
+@pytest.mark.parametrize(
     ("label", "stage", "outputs", "current_backend", "current_version", "expected"),
     [
         # Boundary: new signature, same version.
@@ -492,9 +552,17 @@ def _make_legacy(project: Path) -> None:
     checkpoint_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _rerun(project: Path, monkeypatch, scenario: str, version: str | None = "1.1.1"):
+def _rerun(
+    project: Path,
+    monkeypatch,
+    scenario: str,
+    version: str | None = "1.1.1",
+    chunk_seconds: int | None = None,
+):
     factory = FakeWhisperFactory(version=version, **SCENARIOS[scenario]["factory"]).install(monkeypatch)
     kwargs = dict(SCENARIOS[scenario]["kwargs"])
+    if chunk_seconds is not None:
+        kwargs["chunk_seconds"] = chunk_seconds
     glossary = kwargs.pop("glossary", None)
     if glossary:
         kwargs["glossary_file"] = project.parent / "glossary.txt"
@@ -512,6 +580,28 @@ def test_legacy_checkpoint_is_reused_without_transcribing_again(tmp_path, monkey
     assert result["metadata"]["chunk_cache_hits"] == result["metadata"]["chunk_count"]
     assert {item["source"] for item in result["metadata"]["chunk_backends"]} == {"legacy_checkpoint"}
     assert {item["backend"] for item in result["metadata"]["chunk_backends"]} == {"faster-whisper"}
+    assert (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes() == before
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new_format", "old_format"])
+def test_large_chunk_seconds_checkpoint_is_reused_without_float_conversion(tmp_path, monkeypatch, legacy) -> None:
+    scenario = "cpu_two_chunks_words"
+    chunk_seconds = 10**400
+    _, first_factory, project = run_scenario(
+        tmp_path, monkeypatch, scenario, transcriber.transcribe_project, chunk_seconds=chunk_seconds
+    )
+    assert [call[0] for call in first_factory.calls] == ["load", "transcribe"]
+    before = (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes()
+    if legacy:
+        _make_legacy(project)
+
+    result, factory = _rerun(project, monkeypatch, scenario, chunk_seconds=chunk_seconds)
+
+    assert factory.calls == []
+    assert result["metadata"]["chunk_cache_hits"] == 1
+    assert result["metadata"]["chunk_backends"][0]["source"] == (
+        "legacy_checkpoint" if legacy else "checkpoint"
+    )
     assert (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes() == before
 
 
@@ -887,6 +977,7 @@ DAMAGE = {
     "stage_chunk_index_negative": _damage_stage("chunk_index", -1),
     "stage_chunk_index_out_of_range": _damage_stage("chunk_index", 2),
     "stage_segment_count_large_finite": _damage_stage("segment_count", 1e308),
+    "stage_segment_count_huge_int": _damage_stage("segment_count", 10**400),
     "chunk_truncated": _damage_chunk("truncate"),
     "chunk_result_swapped": _swap_second_chunk_with_first,
     "chunk_identity_missing": _damage_chunk(lambda data: data.pop("chunk_signature", None)),

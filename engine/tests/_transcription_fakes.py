@@ -201,10 +201,11 @@ def run_scenario(tmp_path: Path, monkeypatch: Any, name: str, transcribe: Any, *
     write_silent_wav(project / "05_AUDIO" / "roughcut_voice.wav", scenario["audio_seconds"])
     factory = FakeWhisperFactory(**scenario["factory"]).install(monkeypatch)
     kwargs = dict(scenario["kwargs"])
+    kwargs.update(extra)
     glossary = kwargs.pop("glossary", None)
     if glossary:
         glossary_path = tmp_path / "glossary.txt"
         glossary_path.write_text("\n".join(glossary) + "\n", encoding="utf-8")
         kwargs["glossary_file"] = glossary_path
-    result = transcribe(project, allow_non_windows=True, **kwargs, **extra)
+    result = transcribe(project, allow_non_windows=True, **kwargs)
     return result, factory, project

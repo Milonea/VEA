@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .checkpoint import Checkpoint, atomic_write_json, canonical_hash, file_fingerprint
+from .config import check_transcription_value
 from .disk_space import disk_space_message, disk_space_report, estimate_transcription_scratch
 from .media import MediaToolError, probe_media, require_binary
 from .subtitles import SubtitleSegment, safe_transcript_name, write_transcript_artifacts
@@ -426,14 +427,13 @@ def _load_cached_segments(path: Path, offset: float) -> list[dict[str, Any]]:
     return _offset_segments(data["segments"], offset)
 
 
-def _checked_number(
+def _checked_float(
     value: Any,
     *,
     minimum: float | None = None,
     maximum: float | None = None,
-    integral: bool = False,
-) -> float | int | None:
-    """Convert an untrusted JSON number and check its finite value and range."""
+) -> float | None:
+    """Convert an untrusted floating-point field and check finiteness and range."""
     # bool is an int subclass, but is never a meaningful timestamp/count.
     if isinstance(value, bool):
         return None
@@ -447,29 +447,32 @@ def _checked_number(
         return None
     if maximum is not None and number > maximum:
         return None
-    if integral:
-        if not number.is_integer():
-            return None
-        return int(number)
     return number
+
+
+def _checked_integer(value: Any, *, minimum: int = 0, maximum: int | None = None) -> int | None:
+    """Check an integer field without converting it, preserving arbitrary-size ints."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < minimum or (maximum is not None and value > maximum):
+        return None
+    return value
 
 
 def _cached_requested_numbers_problem(requested: dict[str, Any]) -> str | None:
     """Validate numeric request fields before comparing a cached request."""
-    constraints = {
-        "beam_size": (1, None, True),
-        "chunk_seconds": (60, None, True),
-        "audio_stream_index": (0, None, True),
-    }
-    for key, (minimum, maximum, integral) in constraints.items():
-        if key not in requested or (key == "audio_stream_index" and requested[key] is None):
+    for key in ("beam_size", "chunk_seconds"):
+        if key not in requested:
             continue
-        if _checked_number(requested[key], minimum=minimum, maximum=maximum, integral=integral) is None:
+        if check_transcription_value(key, requested[key]) is not None:
             return f"requested_{key}_invalid"
+    if "audio_stream_index" in requested and requested["audio_stream_index"] is not None:
+        if _checked_integer(requested["audio_stream_index"], minimum=0) is None:
+            return "requested_audio_stream_index_invalid"
     source = requested.get("source")
     if isinstance(source, dict):
         for key in ("size_bytes", "mtime_ns"):
-            if key in source and _checked_number(source[key], minimum=0, integral=True) is None:
+            if key in source and _checked_integer(source[key], minimum=0) is None:
                 return f"requested_source_{key}_invalid"
     return None
 
@@ -477,10 +480,10 @@ def _cached_requested_numbers_problem(requested: dict[str, Any]) -> str | None:
 def _cached_chunk_time(value: Any, chunk_start: float, chunk_duration: float) -> float | None:
     """Return a checked chunk-relative time, bounded by the absolute chunk range."""
     tolerance = _CHUNK_TIMESTAMP_TOLERANCE_SECONDS
-    relative = _checked_number(value, minimum=-tolerance, maximum=chunk_duration + tolerance)
+    relative = _checked_float(value, minimum=-tolerance, maximum=chunk_duration + tolerance)
     if relative is None:
         return None
-    absolute = _checked_number(
+    absolute = _checked_float(
         chunk_start + relative,
         minimum=chunk_start - tolerance,
         maximum=chunk_start + chunk_duration + tolerance,
@@ -493,11 +496,11 @@ def _stage_numeric_metadata_problem(stage: dict[str, Any], expected_chunk_index:
     if not isinstance(metadata, dict):
         return None
     if "chunk_index" in metadata:
-        index = _checked_number(metadata["chunk_index"], minimum=0, maximum=expected_chunk_index, integral=True)
+        index = _checked_integer(metadata["chunk_index"], minimum=0, maximum=expected_chunk_index)
         if index != expected_chunk_index:
             return "chunk_index_invalid"
     if "segment_count" in metadata:
-        if _checked_number(metadata["segment_count"], minimum=0, integral=True) is None:
+        if _checked_integer(metadata["segment_count"], minimum=0) is None:
             return "segment_count_invalid"
     return None
 
@@ -520,18 +523,18 @@ def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration:
     if not isinstance(segments, list):
         return "segments_invalid"
     if chunk_duration is not None:
-        checked_start = _checked_number(chunk_start, minimum=0)
-        checked_duration = _checked_number(chunk_duration, minimum=0)
+        checked_start = _checked_float(chunk_start, minimum=0)
+        checked_duration = _checked_float(chunk_duration, minimum=0)
         if checked_start is None or checked_duration is None:
             return "chunk_range_invalid"
         chunk_start = checked_start
         chunk_duration = checked_duration
-        if _checked_number(chunk_start + chunk_duration, minimum=chunk_start) is None:
+        if _checked_float(chunk_start + chunk_duration, minimum=chunk_start) is None:
             return "chunk_range_invalid"
 
     language_probability = data.get("language_probability")
     if language_probability is not None:
-        probability = _checked_number(language_probability, minimum=0, maximum=1)
+        probability = _checked_float(language_probability, minimum=0, maximum=1)
         if probability is None:
             return "language_probability_invalid"
         data["language_probability"] = probability
@@ -539,8 +542,8 @@ def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration:
         if not isinstance(segment, dict):
             return "segment_not_object"
         if chunk_duration is None:
-            segment_start = _checked_number(segment.get("start"))
-            segment_end = _checked_number(segment.get("end"))
+            segment_start = _checked_float(segment.get("start"))
+            segment_end = _checked_float(segment.get("end"))
         else:
             segment_start = _cached_chunk_time(segment.get("start"), chunk_start, chunk_duration)
             segment_end = _cached_chunk_time(segment.get("end"), chunk_start, chunk_duration)
@@ -557,7 +560,7 @@ def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration:
             ("no_speech_prob", 0, 1),
         ):
             if segment.get(key) is not None:
-                number = _checked_number(segment[key], minimum=minimum, maximum=maximum)
+                number = _checked_float(segment[key], minimum=minimum, maximum=maximum)
                 if number is None:
                     return f"segment_{key}_invalid"
                 segment[key] = number
@@ -570,8 +573,8 @@ def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration:
             if not isinstance(word, dict):
                 return "segment_words_invalid"
             if chunk_duration is None:
-                word_start = _checked_number(word.get("start"))
-                word_end = _checked_number(word.get("end"))
+                word_start = _checked_float(word.get("start"))
+                word_end = _checked_float(word.get("end"))
             else:
                 word_start = _cached_chunk_time(word.get("start"), chunk_start, chunk_duration)
                 word_end = _cached_chunk_time(word.get("end"), chunk_start, chunk_duration)
@@ -580,7 +583,7 @@ def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration:
             word["start"] = word_start
             word["end"] = word_end
             if word.get("probability") is not None:
-                probability = _checked_number(word["probability"], minimum=0, maximum=1)
+                probability = _checked_float(word["probability"], minimum=0, maximum=1)
                 if probability is None:
                     return "segment_word_probability_invalid"
                 word["probability"] = probability
@@ -660,12 +663,12 @@ def decide_chunk_reuse(
         return ChunkReuse(False, "not_completed")
     if not chunk_json.is_file():
         return ChunkReuse(False, "outputs_missing")
-    chunk_index = _checked_number(payload.get("chunk_index"), minimum=0, integral=True)
-    chunk_start = _checked_number(payload.get("start"), minimum=0)
-    chunk_duration = _checked_number(payload.get("duration"), minimum=0)
+    chunk_index = _checked_integer(payload.get("chunk_index"), minimum=0)
+    chunk_start = _checked_float(payload.get("start"), minimum=0)
+    chunk_duration = _checked_float(payload.get("duration"), minimum=0)
     if chunk_index is None or chunk_start is None or chunk_duration is None:
         return ChunkReuse(False, "chunk_range_invalid")
-    if _checked_number(chunk_start + chunk_duration, minimum=chunk_start) is None:
+    if _checked_float(chunk_start + chunk_duration, minimum=chunk_start) is None:
         return ChunkReuse(False, "chunk_range_invalid")
     metadata_problem = _stage_numeric_metadata_problem(stage, chunk_index)
     if metadata_problem is not None:
@@ -705,8 +708,8 @@ def decide_chunk_reuse(
     elif data.get("chunk_signature") != signature:
         return ChunkReuse(False, "chunk_result_identity_mismatch")
     elif isinstance(stage.get("metadata"), dict) and "segment_count" in stage["metadata"]:
-        segment_count = _checked_number(
-            stage["metadata"]["segment_count"], minimum=0, maximum=len(data["segments"]), integral=True
+        segment_count = _checked_integer(
+            stage["metadata"]["segment_count"], minimum=0, maximum=len(data["segments"])
         )
         if segment_count != len(data["segments"]):
             return ChunkReuse(False, "stage_segment_count_mismatch")
