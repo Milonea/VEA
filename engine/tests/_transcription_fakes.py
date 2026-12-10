@@ -123,7 +123,7 @@ def normalized_transcript_outputs(project: Path, transcript_name: str = "transcr
     chunks = {}
     for path in sorted((output_dir / ".chunks").glob("*.json")):
         chunk = json.loads(path.read_text(encoding="utf-8"))
-        for key in BACKEND_METADATA_KEYS:
+        for key in (*BACKEND_METADATA_KEYS, "chunk_signature"):
             chunk.pop(key, None)
         chunk["requested"] = {**chunk["requested"], "source": "<source fingerprint>"}
         chunks[path.name] = chunk

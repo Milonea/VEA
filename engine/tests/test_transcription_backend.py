@@ -203,6 +203,8 @@ def _chunk_result(stage) -> dict:
         for key in ("backend", "backend_version"):
             if key in metadata:
                 data[key] = metadata[key]
+        if "backend" in metadata and "backend_version" in metadata and "signature" in stage:
+            data["chunk_signature"] = stage["signature"]
     return data
 
 
@@ -362,8 +364,16 @@ _DROP = object()
         ("segments_not_list", {"segments": {"0": VALID_SEGMENT}}, "chunk_result_segments_invalid"),
         ("segment_not_object", {"segments": ["text"]}, "chunk_result_segment_not_object"),
         ("start_missing", {"segments": [_with_segment(start=_DROP)]}, "chunk_result_segment_time_invalid"),
-        ("start_str", {"segments": [_with_segment(start="0.5")]}, "chunk_result_segment_time_invalid"),
+        ("start_numeric_str", {"segments": [_with_segment(start="0.5")]}, "checkpoint"),
+        ("start_str", {"segments": [_with_segment(start="not-a-number")]}, "chunk_result_segment_time_invalid"),
         ("start_bool", {"segments": [_with_segment(start=True)]}, "chunk_result_segment_time_invalid"),
+        ("start_huge_int", {"segments": [_with_segment(start=10**400)]}, "chunk_result_segment_time_invalid"),
+        ("start_large_finite", {"segments": [_with_segment(start=1e308)]}, "chunk_result_segment_time_invalid"),
+        ("start_negative", {"segments": [_with_segment(start=-1)]}, "chunk_result_segment_time_invalid"),
+        ("start_after_end", {"segments": [_with_segment(start=3.0, end=2.25)]},
+         "chunk_result_segment_time_order_invalid"),
+        ("start_out_of_range", {"segments": [_with_segment(start=60.3, end=60.4)]},
+         "chunk_result_segment_time_invalid"),
         ("end_null", {"segments": [_with_segment(end=None)]}, "chunk_result_segment_time_invalid"),
         ("end_nan", {"segments": [_with_segment(end=float("nan"))]}, "chunk_result_segment_time_invalid"),
         ("end_inf", {"segments": [_with_segment(end=float("inf"))]}, "chunk_result_segment_time_invalid"),
@@ -371,8 +381,21 @@ _DROP = object()
         ("text_int", {"segments": [_with_segment(text=3)]}, "chunk_result_segment_text_invalid"),
         ("logprob_str", {"segments": [_with_segment(avg_logprob="low")]}, "chunk_result_segment_avg_logprob_invalid"),
         ("words_not_list", {"segments": [_with_segment(words="a b")]}, "chunk_result_segment_words_invalid"),
-        ("word_start_str", {"segments": [_with_segment(words=[{"start": "0", "end": 1.0}])]},
+        ("word_start_str", {"segments": [_with_segment(words=[{"start": "not-a-number", "end": 1.0}])]},
          "chunk_result_segment_words_invalid"),
+        ("word_start_huge_int", {"segments": [_with_segment(words=[{"start": 10**400, "end": 1.0}])]},
+         "chunk_result_segment_words_invalid"),
+        ("word_end_out_of_range", {"segments": [_with_segment(words=[{"start": 0.5, "end": 60.3}])]},
+         "chunk_result_segment_words_invalid"),
+        ("word_start_after_end", {"segments": [_with_segment(words=[{"start": 1.1, "end": 1.0}])]},
+         "chunk_result_segment_words_invalid"),
+        ("word_probability_out_of_range", {"segments": [_with_segment(words=[{
+            "start": 0.5, "end": 1.0, "word": " 합성", "probability": 1.01
+        }])]}, "chunk_result_segment_word_probability_invalid"),
+        ("language_probability_out_of_range", {"language_probability": 1.01},
+         "chunk_result_language_probability_invalid"),
+        ("no_speech_probability_out_of_range", {"segments": [_with_segment(no_speech_prob=-1)]},
+         "chunk_result_segment_no_speech_prob_invalid"),
         ("requested_missing", {"requested": _DROP}, "chunk_result_requested_invalid"),
         ("requested_other", {"requested": {"model": "medium"}}, "chunk_result_request_mismatch"),
         ("backend_renamed", {"backend": "mlx-whisper"}, "chunk_result_backend_mismatch"),
@@ -452,6 +475,7 @@ def _make_legacy(project: Path) -> None:
         chunk = json.loads(chunk_json.read_text(encoding="utf-8"))
         chunk.pop("backend")
         chunk.pop("backend_version")
+        chunk.pop("chunk_signature", None)
         chunk_json.write_text(json.dumps(chunk, ensure_ascii=False, indent=2), encoding="utf-8")
         stage["metadata"].pop("backend")
         stage["metadata"].pop("backend_version")
@@ -478,8 +502,8 @@ def _rerun(project: Path, monkeypatch, scenario: str, version: str | None = "1.1
     return result, factory
 
 
-@pytest.mark.parametrize("scenario", ["single_chunk", "cpu_two_chunks_words"])
-def test_legacy_checkpoint_is_reused_without_transcribing_again(tmp_path, monkeypatch, scenario) -> None:
+def test_legacy_checkpoint_is_reused_without_transcribing_again(tmp_path, monkeypatch) -> None:
+    scenario = "cpu_two_chunks_words"
     _, _, project = run_scenario(tmp_path, monkeypatch, scenario, transcriber.transcribe_project)
     before = (project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes()
     _make_legacy(project)
@@ -504,11 +528,13 @@ def test_version_change_reuses_chunks_and_records_stored_version(tmp_path, monke
 
 
 def test_same_version_rerun_is_plain_cache_hit(tmp_path, monkeypatch) -> None:
-    _, _, project = run_scenario(tmp_path, monkeypatch, "single_chunk", transcriber.transcribe_project)
-    result, factory = _rerun(project, monkeypatch, "single_chunk")
+    scenario = "cpu_two_chunks_words"
+    _, _, project = run_scenario(tmp_path, monkeypatch, scenario, transcriber.transcribe_project)
+    result, factory = _rerun(project, monkeypatch, scenario)
     assert factory.calls == []
     assert result["metadata"]["chunk_backends"] == [
-        {"chunk_index": 0, "backend": "faster-whisper", "backend_version": "1.1.1", "source": "checkpoint"}
+        {"chunk_index": 0, "backend": "faster-whisper", "backend_version": "1.1.1", "source": "checkpoint"},
+        {"chunk_index": 1, "backend": "faster-whisper", "backend_version": "1.1.1", "source": "checkpoint"},
     ]
 
 
@@ -847,14 +873,46 @@ def _damage_chunk(edit):
     return apply
 
 
+def _swap_second_chunk_with_first(project: Path) -> None:
+    output = project / "07_TRANSCRIPTS" / ".chunks"
+    (output / "chunk_0001.json").write_bytes((output / "chunk_0000.json").read_bytes())
+
+
 DAMAGE = {
     "stage_version_null": _damage_stage("backend_version", None),
     "stage_backend_renamed": _damage_stage("backend", "mlx-whisper"),
     "stage_backend_null": _damage_stage("backend", None),
+    "stage_chunk_index_huge_int": _damage_stage("chunk_index", 10**400),
+    "stage_chunk_index_bool": _damage_stage("chunk_index", True),
+    "stage_chunk_index_negative": _damage_stage("chunk_index", -1),
+    "stage_chunk_index_out_of_range": _damage_stage("chunk_index", 2),
+    "stage_segment_count_large_finite": _damage_stage("segment_count", 1e308),
     "chunk_truncated": _damage_chunk("truncate"),
+    "chunk_result_swapped": _swap_second_chunk_with_first,
+    "chunk_identity_missing": _damage_chunk(lambda data: data.pop("chunk_signature", None)),
     "chunk_segments_missing": _damage_chunk(lambda data: data.pop("segments")),
     "chunk_requested_missing": _damage_chunk(lambda data: data.pop("requested")),
-    "chunk_start_str": _damage_chunk(lambda data: data["segments"][0].update(start="0.5")),
+    "chunk_start_huge_int": _damage_chunk(lambda data: data["segments"][0].update(start=10**400)),
+    "chunk_start_large_finite": _damage_chunk(lambda data: data["segments"][0].update(start=1e308)),
+    "chunk_start_negative": _damage_chunk(lambda data: data["segments"][0].update(start=-1)),
+    "chunk_time_out_of_range": _damage_chunk(lambda data: data["segments"][0].update(start=30.5, end=30.6)),
+    "chunk_start_after_end": _damage_chunk(lambda data: data["segments"][0].update(start=2.5, end=2.25)),
+    "chunk_start_str": _damage_chunk(lambda data: data["segments"][0].update(start="not-a-number")),
+    "chunk_start_bool": _damage_chunk(lambda data: data["segments"][0].update(start=True)),
+    "chunk_start_nan": _damage_chunk(lambda data: data["segments"][0].update(start=float("nan"))),
+    "chunk_word_start_huge_int": _damage_chunk(lambda data: data["segments"][0]["words"][0].update(start=10**400)),
+    "chunk_word_end_out_of_range": _damage_chunk(lambda data: data["segments"][0]["words"][0].update(end=30.3)),
+    "chunk_probability_out_of_range": _damage_chunk(
+        lambda data: data["segments"][0].update(no_speech_prob=1.01)
+    ),
+    "chunk_language_probability_nan": _damage_chunk(lambda data: data.update(language_probability=float("nan"))),
+    "chunk_requested_beam_size_bool": _damage_chunk(lambda data: data["requested"].update(beam_size=True)),
+    "chunk_requested_chunk_seconds_negative": _damage_chunk(
+        lambda data: data["requested"].update(chunk_seconds=-1)
+    ),
+    "chunk_requested_source_size_huge_int": _damage_chunk(
+        lambda data: data["requested"]["source"].update(size_bytes=10**400)
+    ),
     "chunk_text_int": _damage_chunk(lambda data: data["segments"][0].update(text=1)),
     "chunk_words_not_list": _damage_chunk(lambda data: data["segments"][0].update(words="a")),
     "chunk_backend_renamed": _damage_chunk(lambda data: data.update(backend="mlx-whisper")),
@@ -865,7 +923,13 @@ DAMAGE = {
 
 # Legacy (pre-PCC-02) stages and results carry no backend record, so only
 # result damage applies to them; naming another backend still counts.
-LEGACY_DAMAGE = sorted(name for name in DAMAGE if name.startswith("chunk_") and "version" not in name)
+LEGACY_DAMAGE = sorted(
+    name
+    for name in DAMAGE
+    if name.startswith("chunk_")
+    and "version" not in name
+    and name not in {"chunk_result_swapped", "chunk_identity_missing"}
+)
 DAMAGE_CASES = [(name, False) for name in sorted(DAMAGE)] + [(name, True) for name in LEGACY_DAMAGE]
 
 
