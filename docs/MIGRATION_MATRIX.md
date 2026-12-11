@@ -21,7 +21,7 @@
 | VEA 개인 Agent/Persona/개인 운영 문서 | 공개 저장소 미포함 | 개인 확장으로 분리 | 역할 기반 Agent 계약만 유지; 개인 문자열/운영 설정 미이전 |
 | VEA Workspace Resolver / manifest | `engine/src/vea/workspace.py`, `engine/config/**` | 범용화 후 계승 | 새 manifest 이름과 테스트로 사용자 개인 prefix 제거; 구 파일은 로컬에서 복사·재검증 안내 |
 | VESupport `M3_Automation/lib/**` | `packages/javascript/editing-plans/lib/**` | 공통 기능 계승, legacy 호환 계층 | Recipe/Edit Plan/안전 primitive/자막·이미지·무음 계획기와 source tests 이전. 콘텐츠 용어를 일반화 |
-| VESupport `M3_Automation/schemas/**`, fixtures/tests | `packages/javascript/editing-plans/schemas/**`, `tests/**` | legacy 계약/회귀 fixture 계승 | 콘텐츠 이름을 합성 일반명으로 바꿈; 명시 frame rate adapter가 정렬된 subset을 변환하고 안전하게 반올림하지 않음 |
+| VESupport `M3_Automation/schemas/**`, fixtures/tests | `packages/javascript/editing-plans/schemas/**`, `tests/**` | legacy 계약/회귀 fixture 계승 | 콘텐츠 이름을 합성 일반명으로 바꿈; 명시 frame rate adapter가 정렬된 subset을 변환하고 안전하게 반올림하지 않음. 코드·테스트가 로드하지 않던 `edit-recipe-v1`·`timeline-plan-v1` schema는 제거(공통 형식은 `contracts/schemas/contracts-v1.schema.json`); 자막·이미지·무음 planner용 3종은 남김 |
 | VESupport `Automation/lib/error-sanitizer.js`, `host-operation-contract.js`, `project-item-cache.js` | `integrations/premiere/shared/**` | 공통 안전 코드 계승 | Preflight 뒤 Dry-run 또는 명시 승인으로만 삽입; Node Mock 테스트 |
 | VESupport 고정 UI, `premiere-service.js`, MOGRT patcher, 콘텐츠 config/DB | 공개 core 제외 | 범용 재구현 대상으로 분리 | 하드코딩 데이터/UUID/액션/자산 루트가 있어 복사하지 않음; 사용자는 자산을 로컬에 유지 |
 | VESupport `Automation/assets/**`, 실제 DB, 이미지·음원·MOGRT | 공개 Git에 미포함 | 공개 제외 | 사용자가 직접 유지·수정하는 Workspace 자산; 실행 필수 의존성 아님 |
