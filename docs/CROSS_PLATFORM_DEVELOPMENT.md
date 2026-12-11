@@ -36,6 +36,15 @@
 
 타임라인 위치는 정수 프레임, 프레임레이트는 분자/분모로 전달합니다. OS 경로는 Workspace Resolver가 실제 mount 위치로 변환하고, 공통 JSON에는 절대경로를 저장하지 않습니다. backend 자동 선택은 실행 시 capability probe를 통과한 결과만 사용합니다.
 
+## macOS 개발 환경
+
+macOS는 Python/JavaScript 공통 코드 작성, Schema 검증, 단위 테스트, 문서 작업과 가벼운 미디어 전처리를 위한 기준 개발 환경입니다. Apple Silicon M2·8GB RAM은 설계 참고점일 뿐 최소 요구사양이나 성능 보장값이 아닙니다. 검증 명령은 [README 빠른 시작](../README.md#빠른-시작)과 같습니다.
+
+- 기본 개발 설치에는 Whisper 모델, CUDA 또는 대형 미디어 데이터가 포함되지 않습니다. 가벼운 설정은 `vea inspect ... --profile lightweight`처럼 선택합니다.
+- `engine/scripts/install-macos.sh`도 기본으로 pytest와 엔진만 설치합니다. Whisper runtime이 필요한 경우에만 `--with-whisper`를 전달합니다(모델 다운로드와 메모리 요구가 발생할 수 있습니다).
+- FFmpeg/FFprobe가 없으면 코드 검사와 단위 테스트는 계속 가능하지만 미디어 명령은 실행되지 않습니다.
+- Apple Silicon 실측, Intel Mac, 8GB 메모리 사용량과 실제 전처리는 `PENDING_HOST_VALIDATION`입니다.
+
 ## 개발과 영상 자료의 분리
 
 Git clone, virtualenv, Node 의존성과 build 결과는 각 컴퓨터의 내장 SSD에 둡니다. 외장 Workspace에는 원본 영상, 편집 프로젝트, 전사·자막·계획·체크포인트와 산출물을 둡니다. 외장 저장장치에는 한 번에 하나의 호스트만 쓰기 작업을 수행합니다.
