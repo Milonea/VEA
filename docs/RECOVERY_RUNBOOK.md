@@ -27,6 +27,8 @@ vea silence-split <PROJECT> --overwrite
 
 `checkpoint.json`의 `current_stage`, `stages`, 단계별 `status`, `signature`, `outputs`, `error`를 읽습니다. `completed`이고 signature가 같으며 기대 출력이 모두 파일로 존재할 때만 캐시를 재사용합니다. 존재 검사는 바이트 무결성 검증과 다릅니다.
 
+전사 청크(`transcribe*_chunk_NNNN`)의 signature에는 요청 값과 함께 전사 backend 이름과 라이브러리 버전이 들어갑니다. backend가 없는 이전 signature는 faster-whisper 결과로 보고 재사용합니다. 요청 값과 backend가 같고 버전만 다르면 재사용하고, 경고와 함께 청크별 원래 버전을 전사 메타데이터 `chunk_backends`에 남깁니다. signature가 맞아도 저장된 기록을 그대로 믿지 않습니다. stage의 backend 이름·버전을 먼저 검사하고 그 값으로 signature를 다시 계산하며, 청크 결과 JSON도 읽을 수 있는지, 필수 키(`requested`, `segments`, 구간의 `start`·`end`·`text`)와 타입이 맞는지, 요청 값과 backend·버전이 stage 기록과 같은지 확인합니다. 하나라도 틀리면(기록 누락, 형식 오류, 알 수 없는 backend, 잘린 JSON 등) 전체를 멈추지 않고 그 청크만 다시 전사합니다. 새 버전으로 다시 전사하려면 해당 청크의 `07_TRANSCRIPTS/.chunks/*.json`을 보존 폴더로 옮긴 뒤 재실행합니다.
+
 | 상태 | 대응 |
 | --- | --- |
 | `pending` / `running` | 완료로 간주하지 말고 프로세스 종료 확인 후 재개 |
