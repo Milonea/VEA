@@ -10,12 +10,22 @@ import sys
 import threading
 import time
 from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Any
 
 from .checkpoint import Checkpoint, atomic_write_json, canonical_hash, file_fingerprint
+from .config import check_transcription_value
 from .disk_space import disk_space_message, disk_space_report, estimate_transcription_scratch
 from .media import MediaToolError, probe_media, require_binary
 from .subtitles import SubtitleSegment, safe_transcript_name, write_transcript_artifacts
+from .transcription_backends import (
+    DEFAULT_TRANSCRIPTION_BACKEND,
+    LEGACY_CHECKPOINT_BACKEND,
+    TranscriptionBackend,
+    check_backend_name,
+    check_backend_version,
+    open_backend,
+)
 
 
 OOM_MARKERS = (
@@ -25,6 +35,9 @@ OOM_MARKERS = (
     "cublas_status_alloc_failed",
     "memory allocation",
 )
+
+# Keep cached chunk times within the same endpoint allowance used by subtitles.
+_CHUNK_TIMESTAMP_TOLERANCE_SECONDS = 0.05
 
 
 def _looks_like_oom(error: BaseException) -> bool:
@@ -394,10 +407,9 @@ def _segment_to_dict(segment: Any) -> dict[str, Any]:
     }
 
 
-def _load_cached_segments(path: Path, offset: float) -> list[dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+def _offset_segments(segments: list[dict[str, Any]], offset: float) -> list[dict[str, Any]]:
     result = []
-    for item in data["segments"]:
+    for item in segments:
         adjusted = dict(item)
         adjusted["start"] += offset
         adjusted["end"] += offset
@@ -408,6 +420,300 @@ def _load_cached_segments(path: Path, offset: float) -> list[dict[str, Any]]:
             ]
         result.append(adjusted)
     return result
+
+
+def _load_cached_segments(path: Path, offset: float) -> list[dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return _offset_segments(data["segments"], offset)
+
+
+def _checked_float(
+    value: Any,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float | None:
+    """Convert an untrusted floating-point field and check finiteness and range."""
+    # bool is an int subclass, but is never a meaningful timestamp/count.
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    if minimum is not None and number < minimum:
+        return None
+    if maximum is not None and number > maximum:
+        return None
+    return number
+
+
+def _checked_integer(value: Any, *, minimum: int = 0, maximum: int | None = None) -> int | None:
+    """Check an integer field without converting it, preserving arbitrary-size ints."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < minimum or (maximum is not None and value > maximum):
+        return None
+    return value
+
+
+def _cached_requested_numbers_problem(requested: dict[str, Any]) -> str | None:
+    """Validate numeric request fields before comparing a cached request."""
+    for key in ("beam_size", "chunk_seconds"):
+        if key not in requested:
+            continue
+        if check_transcription_value(key, requested[key]) is not None:
+            return f"requested_{key}_invalid"
+    if "audio_stream_index" in requested and requested["audio_stream_index"] is not None:
+        if _checked_integer(requested["audio_stream_index"], minimum=0) is None:
+            return "requested_audio_stream_index_invalid"
+    source = requested.get("source")
+    if isinstance(source, dict):
+        for key in ("size_bytes", "mtime_ns"):
+            if key in source and _checked_integer(source[key], minimum=0) is None:
+                return f"requested_source_{key}_invalid"
+    return None
+
+
+def _cached_chunk_time(value: Any, chunk_start: float, chunk_duration: float) -> float | None:
+    """Return a checked chunk-relative time, bounded by the absolute chunk range."""
+    tolerance = _CHUNK_TIMESTAMP_TOLERANCE_SECONDS
+    relative = _checked_float(value, minimum=-tolerance, maximum=chunk_duration + tolerance)
+    if relative is None:
+        return None
+    absolute = _checked_float(
+        chunk_start + relative,
+        minimum=chunk_start - tolerance,
+        maximum=chunk_start + chunk_duration + tolerance,
+    )
+    return relative if absolute is not None else None
+
+
+def _stage_numeric_metadata_problem(stage: dict[str, Any], expected_chunk_index: int) -> str | None:
+    metadata = stage.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    if "chunk_index" in metadata:
+        index = _checked_integer(metadata["chunk_index"], minimum=0, maximum=expected_chunk_index)
+        if index != expected_chunk_index:
+            return "chunk_index_invalid"
+    if "segment_count" in metadata:
+        if _checked_integer(metadata["segment_count"], minimum=0) is None:
+            return "segment_count_invalid"
+    return None
+
+
+def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration: float | None = None) -> str | None:
+    """Check the shape of a stored chunk result before any of it is used.
+
+    Returns ``None`` when every key the merge step reads is present with a
+    usable type, otherwise a short reason code.
+    """
+    if not isinstance(data, dict):
+        return "not_object"
+    requested = data.get("requested")
+    if not isinstance(requested, dict):
+        return "requested_invalid"
+    numeric_problem = _cached_requested_numbers_problem(requested)
+    if numeric_problem is not None:
+        return numeric_problem
+    segments = data.get("segments")
+    if not isinstance(segments, list):
+        return "segments_invalid"
+    if chunk_duration is not None:
+        checked_start = _checked_float(chunk_start, minimum=0)
+        checked_duration = _checked_float(chunk_duration, minimum=0)
+        if checked_start is None or checked_duration is None:
+            return "chunk_range_invalid"
+        chunk_start = checked_start
+        chunk_duration = checked_duration
+        if _checked_float(chunk_start + chunk_duration, minimum=chunk_start) is None:
+            return "chunk_range_invalid"
+
+    language_probability = data.get("language_probability")
+    if language_probability is not None:
+        probability = _checked_float(language_probability, minimum=0, maximum=1)
+        if probability is None:
+            return "language_probability_invalid"
+        data["language_probability"] = probability
+    for segment in segments:
+        if not isinstance(segment, dict):
+            return "segment_not_object"
+        if chunk_duration is None:
+            segment_start = _checked_float(segment.get("start"))
+            segment_end = _checked_float(segment.get("end"))
+        else:
+            segment_start = _cached_chunk_time(segment.get("start"), chunk_start, chunk_duration)
+            segment_end = _cached_chunk_time(segment.get("end"), chunk_start, chunk_duration)
+        if segment_start is None or segment_end is None:
+            return "segment_time_invalid"
+        if segment_start > segment_end:
+            return "segment_time_order_invalid"
+        segment["start"] = segment_start
+        segment["end"] = segment_end
+        if not isinstance(segment.get("text"), str):
+            return "segment_text_invalid"
+        for key, minimum, maximum in (
+            ("avg_logprob", None, None),
+            ("no_speech_prob", 0, 1),
+        ):
+            if segment.get(key) is not None:
+                number = _checked_float(segment[key], minimum=minimum, maximum=maximum)
+                if number is None:
+                    return f"segment_{key}_invalid"
+                segment[key] = number
+        words = segment.get("words")
+        if words is None:
+            continue
+        if not isinstance(words, list):
+            return "segment_words_invalid"
+        for word in words:
+            if not isinstance(word, dict):
+                return "segment_words_invalid"
+            if chunk_duration is None:
+                word_start = _checked_float(word.get("start"))
+                word_end = _checked_float(word.get("end"))
+            else:
+                word_start = _cached_chunk_time(word.get("start"), chunk_start, chunk_duration)
+                word_end = _cached_chunk_time(word.get("end"), chunk_start, chunk_duration)
+            if word_start is None or word_end is None or word_start > word_end:
+                return "segment_words_invalid"
+            word["start"] = word_start
+            word["end"] = word_end
+            if word.get("probability") is not None:
+                probability = _checked_float(word["probability"], minimum=0, maximum=1)
+                if probability is None:
+                    return "segment_word_probability_invalid"
+                word["probability"] = probability
+    return None
+
+
+@dataclass(frozen=True)
+class ChunkReuse:
+    """Whether a completed chunk checkpoint may be reused, and whose output it is.
+
+    ``source`` is ``checkpoint`` (same backend and version),
+    ``legacy_checkpoint`` (written before PCC-02, no backend recorded; taken
+    as faster-whisper output), ``checkpoint_backend_version_changed`` (same
+    backend and request, other library version) or, when ``reuse`` is false,
+    the reason the chunk has to be transcribed again. ``segments`` holds the
+    validated stored segments (chunk-relative times) when ``reuse`` is true.
+    """
+
+    reuse: bool
+    source: str
+    backend: str | None = None
+    backend_version: str | None = None
+    segments: list[dict[str, Any]] | None = field(default=None, compare=False, repr=False)
+
+
+def chunk_signature(payload: dict[str, Any], backend: str, backend_version: str) -> str:
+    """Signature of one chunk request. ``payload`` is the pre-PCC-02 content."""
+    return canonical_hash({**payload, "backend": backend, "backend_version": backend_version})
+
+
+def _stage_backend_record(stage: dict[str, Any]) -> tuple[str, str] | str:
+    """The backend name and version a new-style stage recorded, or a reason."""
+    recorded = stage.get("metadata")
+    if not isinstance(recorded, dict) or "backend" not in recorded or "backend_version" not in recorded:
+        return "backend_record_missing"
+    problem = check_backend_name(recorded["backend"])
+    if problem is not None:
+        return f"recorded_backend_{problem.code}"
+    problem = check_backend_version(recorded["backend_version"])
+    if problem is not None:
+        return f"recorded_backend_version_{problem.code}"
+    return recorded["backend"], recorded["backend_version"]
+
+
+def decide_chunk_reuse(
+    stage: Any,
+    chunk_json: Path,
+    payload: dict[str, Any],
+    backend: str,
+    backend_version: str,
+    requested: dict[str, Any] | None = None,
+) -> ChunkReuse:
+    """Decide whether a stored chunk can be reused instead of transcribed again.
+
+    Nothing stored is trusted because a signature matches: the stage's backend
+    record and the chunk result file are validated first, and the signature is
+    recomputed from the validated record. Compatibility rules (A-D3):
+
+    1. Signature equal to the pre-PCC-02 signature (no backend in it): the
+       chunk came from faster-whisper, the only backend VEA ran before, so it
+       is reused while the current backend is faster-whisper. Completed
+       transcription is never run again just because VEA was upgraded.
+    2. Otherwise the stage must record a valid backend name and version, the
+       backend must be the current one, and the signature recomputed from that
+       record must equal the stored one. Same version: ``checkpoint``. Other
+       version: ``checkpoint_backend_version_changed``, reused because rule 1
+       already reuses chunks of unknown version and everything that shapes the
+       text (model, compute type, language, beam size, glossary, audio) is
+       still in the signature.
+    3. The chunk result must parse, have the shape the merge step reads, carry
+       the same request, and (new style) name the same backend and version as
+       the stage. A legacy result must not name another backend.
+    4. Anything else is transcribed again, for that chunk only. A bad record
+       never stops the run and is never trusted.
+    """
+    if not isinstance(stage, dict) or stage.get("status") != "completed":
+        return ChunkReuse(False, "not_completed")
+    if not chunk_json.is_file():
+        return ChunkReuse(False, "outputs_missing")
+    chunk_index = _checked_integer(payload.get("chunk_index"), minimum=0)
+    chunk_start = _checked_float(payload.get("start"), minimum=0)
+    chunk_duration = _checked_float(payload.get("duration"), minimum=0)
+    if chunk_index is None or chunk_start is None or chunk_duration is None:
+        return ChunkReuse(False, "chunk_range_invalid")
+    if _checked_float(chunk_start + chunk_duration, minimum=chunk_start) is None:
+        return ChunkReuse(False, "chunk_range_invalid")
+    metadata_problem = _stage_numeric_metadata_problem(stage, chunk_index)
+    if metadata_problem is not None:
+        return ChunkReuse(False, f"stage_{metadata_problem}")
+    signature = stage.get("signature")
+    if not isinstance(signature, str):
+        return ChunkReuse(False, "signature_mismatch")
+    if signature == canonical_hash(payload):
+        if backend != LEGACY_CHECKPOINT_BACKEND:
+            return ChunkReuse(False, "legacy_checkpoint_other_backend")
+        source, used_backend, used_version = "legacy_checkpoint", LEGACY_CHECKPOINT_BACKEND, None
+    else:
+        record = _stage_backend_record(stage)
+        if isinstance(record, str):
+            return ChunkReuse(False, record)
+        used_backend, used_version = record
+        if used_backend != backend:
+            return ChunkReuse(False, "backend_changed")
+        if signature != chunk_signature(payload, used_backend, used_version):
+            return ChunkReuse(False, "signature_mismatch")
+        source = "checkpoint" if used_version == backend_version else "checkpoint_backend_version_changed"
+    try:
+        data = json.loads(chunk_json.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return ChunkReuse(False, "chunk_result_unreadable")
+    problem = chunk_result_problem(data, chunk_start=chunk_start, chunk_duration=chunk_duration)
+    if problem is not None:
+        return ChunkReuse(False, f"chunk_result_{problem}")
+    if requested is not None and data["requested"] != json.loads(json.dumps(requested)):
+        return ChunkReuse(False, "chunk_result_request_mismatch")
+    if used_version is None:
+        # Pre-PCC-02 results carry no backend; one that names another is not legacy.
+        if data.get("backend", LEGACY_CHECKPOINT_BACKEND) != LEGACY_CHECKPOINT_BACKEND:
+            return ChunkReuse(False, "chunk_result_backend_mismatch")
+    elif data.get("backend") != used_backend or data.get("backend_version") != used_version:
+        return ChunkReuse(False, "chunk_result_backend_mismatch")
+    elif data.get("chunk_signature") != signature:
+        return ChunkReuse(False, "chunk_result_identity_mismatch")
+    elif isinstance(stage.get("metadata"), dict) and "segment_count" in stage["metadata"]:
+        segment_count = _checked_integer(
+            stage["metadata"]["segment_count"], minimum=0, maximum=len(data["segments"])
+        )
+        if segment_count != len(data["segments"]):
+            return ChunkReuse(False, "stage_segment_count_mismatch")
+    return ChunkReuse(True, source, used_backend, used_version, segments=data["segments"])
 
 
 def transcribe_project(
@@ -426,17 +732,22 @@ def transcribe_project(
     allow_non_windows: bool = False,
     output_stem: str | None = None,
     audio_stream_index: int | None = None,
+    backend: str = DEFAULT_TRANSCRIPTION_BACKEND,
 ) -> dict[str, Any]:
-    """Transcribe in resumable chunks on supported Windows and macOS hosts."""
+    """Transcribe in resumable chunks on supported Windows and macOS hosts.
+
+    This function is the backend-independent layer: chunking, checkpoints,
+    progress records, subtitle output and the fallback order. Model loading,
+    devices, compute types and inference belong to ``backend``.
+    """
     if sys.platform not in {"win32", "darwin"} and not allow_non_windows:
         raise RuntimeError(
             "VEA 전사는 Windows 또는 macOS에서 실행하도록 설정되어 있습니다. "
             "다른 OS는 --allow-non-windows로 테스트/수동 진단할 때만 허용합니다."
         )
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError as exc:
-        raise RuntimeError("faster-whisper가 설치되지 않았습니다. 현재 OS의 VEA 설치 스크립트를 실행하세요.") from exc
+    # Raises for an unknown name or a backend that is not installed; another
+    # backend is never substituted.
+    engine: TranscriptionBackend = open_backend(backend)
     root = Path(project_dir).expanduser().resolve()
     audio = Path(audio_file).expanduser().resolve() if audio_file else root / "05_AUDIO" / "roughcut_voice.wav"
     if not audio.is_file():
@@ -498,24 +809,18 @@ def transcribe_project(
     model_instance = None
     actual_model = None
     actual_device = device
-    # int8_float16 is CUDA-specific. If CPU was explicitly selected, prefer
-    # the supported low-memory CPU mode instead of failing during model load.
-    primary_compute = "int8" if device == "cpu" and compute_type == "int8_float16" else compute_type
+    primary_compute = engine.primary_compute_type(device, compute_type)
     actual_compute = primary_compute
     segments_all: list[dict[str, Any]] = []
     chunk_cache_hits = 0
     started = time.perf_counter()
     attempts: list[dict[str, str]] = []
-
-    def load_model(name: str, selected_device: str, selected_compute: str) -> Any:
-        return WhisperModel(name, device=selected_device, compute_type=selected_compute)
+    chunk_backends: list[dict[str, Any]] = []
+    cpu_compute = engine.cpu_fallback_compute_type()
 
     def model_plan(selected_device: str) -> list[tuple[str, str]]:
-        primary = primary_compute if selected_device == device else "int8"
-        if selected_device == "cuda":
-            alternatives = [value for value in ("int8", "float16", "int8_float16") if value != primary]
-        else:
-            alternatives = [value for value in ("int8", "int8_float32", "float32") if value != primary]
+        primary = primary_compute if selected_device == device else cpu_compute
+        alternatives = engine.alternate_compute_types(selected_device, primary)
         # Preserve the preferred precision while stepping down model size
         # first; try alternate supported compute types only after all configured
         # models have failed with the preferred type.
@@ -532,12 +837,34 @@ def transcribe_project(
             chunk_suffix = f"_{transcript_name}" if transcript_name != "transcript" else ""
             chunk_path = chunk_dir / f"chunk{chunk_suffix}_{index:04d}.wav"
             chunk_json = chunk_dir / f"chunk{chunk_suffix}_{index:04d}.json"
-            signature = canonical_hash({**requested, "chunk_index": index, "start": start, "duration": duration})
+            signature_payload = {**requested, "chunk_index": index, "start": start, "duration": duration}
+            signature = chunk_signature(signature_payload, engine.name, engine.version)
             stage_prefix = "transcribe" if transcript_name == "transcript" else f"transcribe_{transcript_name}"
             stage_name = f"{stage_prefix}_chunk_{index:04d}"
-            if checkpoint.cached(stage_name, signature, [chunk_json]):
-                segments_all.extend(_load_cached_segments(chunk_json, start))
+            reuse = decide_chunk_reuse(
+                checkpoint.data.get("stages", {}).get(stage_name),
+                chunk_json,
+                signature_payload,
+                engine.name,
+                engine.version,
+                requested,
+            )
+            if reuse.reuse and reuse.segments is not None:
+                segments_all.extend(_offset_segments(reuse.segments, start))
                 chunk_cache_hits += 1
+                chunk_backends.append(
+                    {
+                        "chunk_index": index,
+                        "backend": reuse.backend,
+                        "backend_version": reuse.backend_version,
+                        "source": reuse.source,
+                    }
+                )
+                if reuse.source == "checkpoint_backend_version_changed":
+                    print(
+                        f"경고: 전사 청크 {index}는 {reuse.backend} {reuse.backend_version}로 만든 결과를 재사용합니다 "
+                        f"(현재 {engine.version}). 다시 전사하려면 해당 청크 결과를 지우고 재실행하세요."
+                    )
                 continue
             _split_chunk(audio, chunk_path, start, duration, ffmpeg, audio_stream_index)
             progress = ChunkProgress(progress_path, requested, index, start, duration)
@@ -554,7 +881,7 @@ def transcribe_project(
                     if not model_names:
                         if device == "cuda" and cpu_fallback and actual_device != "cpu":
                             actual_device = "cpu"
-                            actual_compute = "int8"
+                            actual_compute = cpu_compute
                             model_names = model_plan(actual_device)
                             continue
                         details = "; ".join(
@@ -571,7 +898,7 @@ def transcribe_project(
                     actual_compute = candidate_compute
                     progress.model_load_started(candidate, actual_device, actual_compute)
                     try:
-                        model_instance = load_model(candidate, actual_device, actual_compute)
+                        model_instance = engine.load_model(candidate, actual_device, actual_compute)
                         actual_model = candidate
                         progress.model_load_finished(candidate, actual_device, actual_compute)
                     except KeyboardInterrupt as exc:
@@ -598,7 +925,7 @@ def transcribe_project(
                             continue
                         if device == "cuda" and cpu_fallback and actual_device != "cpu":
                             actual_device = "cpu"
-                            actual_compute = "int8"
+                            actual_compute = cpu_compute
                             model_names = model_plan(actual_device)
                             continue
                         error = RuntimeError(
@@ -608,16 +935,15 @@ def transcribe_project(
                         raise error from exc
                 checkpoint.start(stage_name, signature, [chunk_json])
                 try:
-                    kwargs: dict[str, Any] = {
-                        "language": language,
-                        "beam_size": beam_size,
-                        "word_timestamps": word_timestamps,
-                        "condition_on_previous_text": True,
-                    }
-                    if glossary:
-                        kwargs["initial_prompt"] = glossary
                     progress.inference_started(actual_model or model_name, actual_device, actual_compute)
-                    generated, transcription_info = model_instance.transcribe(str(chunk_path), **kwargs)
+                    generated, transcription_info = engine.transcribe(
+                        model_instance,
+                        str(chunk_path),
+                        language=language,
+                        beam_size=beam_size,
+                        word_timestamps=word_timestamps,
+                        initial_prompt=glossary or None,
+                    )
                     chunk_segments = []
                     for segment in generated:
                         progress.segment_yielded(segment)
@@ -626,6 +952,9 @@ def transcribe_project(
                         chunk_json,
                         {
                             "requested": requested,
+                            "backend": engine.name,
+                            "backend_version": engine.version,
+                            "chunk_signature": signature,
                             "model": actual_model,
                             "device": actual_device,
                             "compute_type": actual_compute,
@@ -641,7 +970,17 @@ def transcribe_project(
                             "model": actual_model,
                             "device": actual_device,
                             "segment_count": len(chunk_segments),
+                            "backend": engine.name,
+                            "backend_version": engine.version,
                         },
+                    )
+                    chunk_backends.append(
+                        {
+                            "chunk_index": index,
+                            "backend": engine.name,
+                            "backend_version": engine.version,
+                            "source": "computed",
+                        }
                     )
                     progress.finish("completed")
                 except KeyboardInterrupt as exc:
@@ -680,7 +1019,7 @@ def transcribe_project(
                         model_instance = None
                         actual_model = None
                         actual_device = "cpu"
-                        actual_compute = "int8"
+                        actual_compute = cpu_compute
                         model_names = model_plan(actual_device)
                         gc.collect()
                         continue
@@ -730,6 +1069,9 @@ def transcribe_project(
     elapsed = time.perf_counter() - started
     metadata = {
         "requested": requested,
+        "backend": engine.name,
+        "backend_version": engine.version,
+        "chunk_backends": chunk_backends,
         "model": actual_model or model_name,
         "device": actual_device,
         "compute_type": actual_compute,

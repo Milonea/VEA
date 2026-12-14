@@ -1,0 +1,433 @@
+{
+  "calls": [
+    [
+      "load",
+      "small",
+      "cpu",
+      "int8"
+    ],
+    [
+      "transcribe",
+      "small",
+      "cpu",
+      "int8",
+      "chunk_0000.wav",
+      [
+        [
+          "beam_size",
+          5
+        ],
+        [
+          "condition_on_previous_text",
+          true
+        ],
+        [
+          "initial_prompt",
+          "고유명사, VEA"
+        ],
+        [
+          "language",
+          "ko"
+        ],
+        [
+          "word_timestamps",
+          true
+        ]
+      ]
+    ],
+    [
+      "transcribe",
+      "small",
+      "cpu",
+      "int8",
+      "chunk_0001.wav",
+      [
+        [
+          "beam_size",
+          5
+        ],
+        [
+          "condition_on_previous_text",
+          true
+        ],
+        [
+          "initial_prompt",
+          "고유명사, VEA"
+        ],
+        [
+          "language",
+          "ko"
+        ],
+        [
+          "word_timestamps",
+          true
+        ]
+      ]
+    ]
+  ],
+  "chunks": {
+    "chunk_0000.json": {
+      "compute_type": "int8",
+      "device": "cpu",
+      "language": "ko",
+      "language_probability": 0.875,
+      "model": "small",
+      "requested": {
+        "audio_stream_index": null,
+        "beam_size": 5,
+        "chunk_seconds": 60,
+        "compute_type": "int8_float16",
+        "cpu_fallback": false,
+        "device": "cpu",
+        "fallback_models": [
+          "base"
+        ],
+        "glossary": "고유명사, VEA",
+        "language": "ko",
+        "model": "small",
+        "source": "<source fingerprint>",
+        "word_timestamps": true
+      },
+      "segments": [
+        {
+          "avg_logprob": -0.125,
+          "end": 2.25,
+          "no_speech_prob": 0.0625,
+          "start": 0.5,
+          "text": " 합성 문장 0-0 (small)",
+          "words": [
+            {
+              "end": 1.0,
+              "probability": 0.9,
+              "start": 0.5,
+              "word": " 합성"
+            },
+            {
+              "end": 2.25,
+              "probability": 0.8,
+              "start": 1.0,
+              "word": " 문장0-0"
+            }
+          ]
+        },
+        {
+          "avg_logprob": -0.25,
+          "end": 5.125,
+          "no_speech_prob": 0.0625,
+          "start": 3.0,
+          "text": " 합성 문장 0-1 (small)",
+          "words": [
+            {
+              "end": 3.5,
+              "probability": 0.9,
+              "start": 3.0,
+              "word": " 합성"
+            },
+            {
+              "end": 5.125,
+              "probability": 0.8,
+              "start": 3.5,
+              "word": " 문장0-1"
+            }
+          ]
+        }
+      ]
+    },
+    "chunk_0001.json": {
+      "compute_type": "int8",
+      "device": "cpu",
+      "language": "ko",
+      "language_probability": 0.875,
+      "model": "small",
+      "requested": {
+        "audio_stream_index": null,
+        "beam_size": 5,
+        "chunk_seconds": 60,
+        "compute_type": "int8_float16",
+        "cpu_fallback": false,
+        "device": "cpu",
+        "fallback_models": [
+          "base"
+        ],
+        "glossary": "고유명사, VEA",
+        "language": "ko",
+        "model": "small",
+        "source": "<source fingerprint>",
+        "word_timestamps": true
+      },
+      "segments": [
+        {
+          "avg_logprob": -0.125,
+          "end": 2.25,
+          "no_speech_prob": 0.0625,
+          "start": 0.5,
+          "text": " 합성 문장 1-0 (small)",
+          "words": [
+            {
+              "end": 1.0,
+              "probability": 0.9,
+              "start": 0.5,
+              "word": " 합성"
+            },
+            {
+              "end": 2.25,
+              "probability": 0.8,
+              "start": 1.0,
+              "word": " 문장1-0"
+            }
+          ]
+        },
+        {
+          "avg_logprob": -0.25,
+          "end": 5.125,
+          "no_speech_prob": 0.0625,
+          "start": 3.0,
+          "text": " 합성 문장 1-1 (small)",
+          "words": [
+            {
+              "end": 3.5,
+              "probability": 0.9,
+              "start": 3.0,
+              "word": " 합성"
+            },
+            {
+              "end": 5.125,
+              "probability": 0.8,
+              "start": 3.5,
+              "word": " 문장1-1"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "json": {
+    "duration_seconds": 90.0,
+    "metadata": {
+      "attempts": [],
+      "chunk_cache_hits": 0,
+      "chunk_count": 2,
+      "compute_type": "int8",
+      "device": "cpu",
+      "duration_seconds": 90.0,
+      "hardware_check": "<host dependent>",
+      "model": "small",
+      "requested": {
+        "audio_stream_index": null,
+        "beam_size": 5,
+        "chunk_seconds": 60,
+        "compute_type": "int8_float16",
+        "cpu_fallback": false,
+        "device": "cpu",
+        "fallback_models": [
+          "base"
+        ],
+        "glossary": "고유명사, VEA",
+        "language": "ko",
+        "model": "small",
+        "source": "<source fingerprint>",
+        "word_timestamps": true
+      }
+    },
+    "segments": [
+      {
+        "avg_logprob": -0.125,
+        "end": 2.25,
+        "no_speech_prob": 0.0625,
+        "start": 0.5,
+        "text": " 합성 문장 0-0 (small)",
+        "words": [
+          {
+            "end": 1.0,
+            "probability": 0.9,
+            "start": 0.5,
+            "word": " 합성"
+          },
+          {
+            "end": 2.25,
+            "probability": 0.8,
+            "start": 1.0,
+            "word": " 문장0-0"
+          }
+        ]
+      },
+      {
+        "avg_logprob": -0.25,
+        "end": 5.125,
+        "no_speech_prob": 0.0625,
+        "start": 3.0,
+        "text": " 합성 문장 0-1 (small)",
+        "words": [
+          {
+            "end": 3.5,
+            "probability": 0.9,
+            "start": 3.0,
+            "word": " 합성"
+          },
+          {
+            "end": 5.125,
+            "probability": 0.8,
+            "start": 3.5,
+            "word": " 문장0-1"
+          }
+        ]
+      },
+      {
+        "avg_logprob": -0.125,
+        "end": 62.25,
+        "no_speech_prob": 0.0625,
+        "start": 60.5,
+        "text": " 합성 문장 1-0 (small)",
+        "words": [
+          {
+            "end": 61.0,
+            "probability": 0.9,
+            "start": 60.5,
+            "word": " 합성"
+          },
+          {
+            "end": 62.25,
+            "probability": 0.8,
+            "start": 61.0,
+            "word": " 문장1-0"
+          }
+        ]
+      },
+      {
+        "avg_logprob": -0.25,
+        "end": 65.125,
+        "no_speech_prob": 0.0625,
+        "start": 63.0,
+        "text": " 합성 문장 1-1 (small)",
+        "words": [
+          {
+            "end": 63.5,
+            "probability": 0.9,
+            "start": 63.0,
+            "word": " 합성"
+          },
+          {
+            "end": 65.125,
+            "probability": 0.8,
+            "start": 63.5,
+            "word": " 문장1-1"
+          }
+        ]
+      }
+    ],
+    "version": 1
+  },
+  "progress_events": [
+    [
+      "chunk_started",
+      0,
+      null,
+      "running"
+    ],
+    [
+      "model_load_started",
+      0,
+      null,
+      "running"
+    ],
+    [
+      "model_load_completed",
+      0,
+      {
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "small"
+      },
+      "running"
+    ],
+    [
+      "inference_started",
+      0,
+      {
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "small"
+      },
+      "running"
+    ],
+    [
+      "segment_yielded",
+      0,
+      {
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "small"
+      },
+      "running"
+    ],
+    [
+      "segment_yielded",
+      0,
+      {
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "small"
+      },
+      "running"
+    ],
+    [
+      "chunk_completed",
+      0,
+      {
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "small"
+      },
+      "completed"
+    ],
+    [
+      "chunk_started",
+      1,
+      null,
+      "running"
+    ],
+    [
+      "inference_started",
+      1,
+      {
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "small"
+      },
+      "running"
+    ],
+    [
+      "segment_yielded",
+      1,
+      {
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "small"
+      },
+      "running"
+    ],
+    [
+      "segment_yielded",
+      1,
+      {
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "small"
+      },
+      "running"
+    ],
+    [
+      "chunk_completed",
+      1,
+      {
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "small"
+      },
+      "completed"
+    ]
+  ],
+  "review": "# 전사 검토 리포트\n\n- 구간 수: 4\n- 러프컷 음성 길이: 90.000초\n- 모델: small\n- 실행 장치: cpu\n\n## 확인 항목\n\n자동 타임코드 검사는 통과했습니다. 음성 청취 검수는 별도로 수행해야 합니다.\n",
+  "srt": "﻿1\n00:00:00,500 --> 00:00:02,250\n합성 문장 0-0 (small)\n\n2\n00:00:03,000 --> 00:00:05,125\n합성 문장 0-1 (small)\n\n3\n00:01:00,500 --> 00:01:02,250\n합성 문장 1-0 (small)\n\n4\n00:01:03,000 --> 00:01:05,125\n합성 문장 1-1 (small)\n",
+  "text": "합성 문장 0-0 (small)\n합성 문장 0-1 (small)\n합성 문장 1-0 (small)\n합성 문장 1-1 (small)\n"
+}

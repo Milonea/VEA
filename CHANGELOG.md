@@ -4,6 +4,7 @@
 
 ## Unreleased — 2026-12-10
 
+- 전사를 공통 계층과 backend 계층(`engine/src/vea/transcription_backends.py`, 첫 adapter는 faster-whisper)으로 나눴습니다. 출력은 이전과 바이트 단위로 같고, 청크 signature·전사 메타데이터에 backend와 버전을 기록하며, 이전 체크포인트는 faster-whisper 것으로 보고 다시 전사하지 않습니다. `transcribe`·`resume --transcribe`·`doctor`에 `--backend`가 생겼고 요청한 backend가 없으면 다른 backend로 바꾸지 않고 실패합니다(PCC-02, 실제 전사 확인은 MG-W1 대기).
 - 공유 JS 삽입 흐름이 호스트 쓰기 실패 때 삽입 여부, 롤백 기록, 잔여 변경, 진단을 보고하고, 삽입이 확인됐거나 알 수 없는데 롤백·readback 기록이 없으면 `residual_mutation="unknown"`으로 보고합니다(fail-closed). 출처는 automation_VESupport PR #27의 같은 수정입니다.
 - 호스트 Adapter용 범용 부품 `premiere-track-safety.js`, `premiere-preflight.js`, `premiere-project-items.js`, `premiere-mogrt-params.js`를 콘텐츠 전용 이름 없이 다시 작성했습니다. 트랙 잠금 상태를 읽지 못하면 쓰기를 거부합니다. 합성 객체 테스트만 있고 Premiere 실기 검증은 대기 중입니다.
 

@@ -36,6 +36,18 @@
 
 3단계에서는 PR #6 반영 후 SRT·검증 JSON 중 한쪽 충돌과 XML 출력 충돌의 코드 1·바이트 보존, 명시적 교체, 별칭 거부, `04_ROUGHCUT/snapshots/before-regenerate-<임의 접미사>/`의 기존 파일 세트 및 백업 실패 시 두 파일 보존을 확인합니다. PR #7 반영 후 relink 첫 쓰기 전 백업 경로와 복구 대상 바이트를 기록하고, 중간 메타데이터·XML/CSV 쓰기 및 후속 manifest·checkpoint·보고서·복사 단계 실패를 각각 확인합니다. `RELINK_BACKUP_FAILED`·`RELINK_ROLLED_BACK`(일반 오류 코드 1, 사용자 중단 코드 130)·`RELINK_ROLLBACK_FAILED`(항상 코드 1), 정상 완료 검토 보류(코드 2)를 구분하고 신규 파일 정리·기존 원본 보존·수동 복원을 검증합니다. 강제 종료 시에는 자동 복구를 전제하지 않고 런북의 수동 복원으로 확인합니다.
 
+## MG-W1 전사 backend 경계(PCC-02) 실기
+
+실기 상태: **`PENDING_HOST_VALIDATION`**. CI는 가짜 faster-whisper로만 확인했습니다(골든 출력 비교, 구 체크포인트 재사용). 실제 모델 다운로드가 따르므로 선생님 승인 뒤 실행합니다. 입력은 합성 오디오만 씁니다(예: `ffmpeg -f lavfi -i "sine=frequency=440:duration=150" -ac 1 -ar 16000 synth.wav`를 `05_AUDIO\roughcut_voice.wav`로 사용, 청크 2개 이상이 되도록 `--chunk-seconds 60`).
+
+| 순서 | 실행·조작 | 확인할 증거 |
+| --- | --- | --- |
+| 1 | PCC-02 이전 커밋(`25fb9e5`)으로 `vea transcribe <proj> --device cpu --model tiny --chunk-seconds 60` | 코드 0, `07_TRANSCRIPTS\transcript.srt`와 `checkpoint.json` 보관 |
+| 2 | PCC-02 커밋으로 같은 프로젝트에 `vea resume <proj> --transcribe --device cpu --model tiny --chunk-seconds 60` | 코드 0, 모델 로드·추론 로그 없음, 메타데이터 `chunk_cache_hits`가 `chunk_count`와 같고 `chunk_backends[].source`가 모두 `legacy_checkpoint`, SRT 바이트 동일 |
+| 3 | 새 폴더에서 1을 PCC-02 이전과 이후 코드로 각각 실행 | 두 SRT·TXT 바이트 동일, 이후 메타데이터 `backend`가 `faster-whisper`, `backend_version`이 `vea doctor`의 버전과 같음 |
+| 4 | `vea doctor --backend faster-whisper`, `vea doctor --backend mlx-whisper` | 첫째 코드 0과 "사용 가능", 둘째 코드 2와 "지원하지 않는 전사 backend". 다른 backend로 바꾸지 않음 |
+| 5 (CUDA 장비가 있을 때) | 1~3을 `--device cuda`로 반복 | CPU와 같은 기준. CUDA 실패 시 대체 순서가 이전과 같음(`attempts`) |
+
 ## 실행 기록 양식
 
 공개 저장소에는 사용자 경로나 토큰·미디어를 올리지 않습니다. 증거는 로컬 Workspace에 두고 공유 기록에는 익명 ID·상대 경로만 씁니다.
