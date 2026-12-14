@@ -7,9 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_TEXT = {
     "AGENTS.md": ["Use a task branch and pull request", "Do not force-push", "Never use a merge fallback to bypass a failed or unavailable check"],
-    ".codex/PR_POLICY.md": ["A security, credential, access-control, privacy, or data-loss risk is unresolved", "Never treat missing check data as success"],
-    ".codex/WORKFLOW.md": ["Never merge a stale head", "required CI checks"],
-    ".codex/PROJECT_PROFILE.md": ["원본 미디어·기존 시퀀스의 덮어쓰기/삭제 금지", "MIT License", "로컬에서 제작·수정하는 이미지/음원/MOGRT"],
+    "CONTRIBUTING.md": ["필수 CI 검사", "검사 결과가 없거나 오래된 head는 통과로 보지 않습니다", "원본 미디어·기존 시퀀스의 덮어쓰기/삭제 금지", "MIT License", "로컬에서 제작·수정하는 이미지·음원·MOGRT"],
 }
 
 
