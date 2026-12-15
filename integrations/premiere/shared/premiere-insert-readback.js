@@ -46,7 +46,7 @@ function expectedTicksResult(expectedStartTime, expectedEndTime, toleranceTicks)
     readTickCount(expectedEndTime),
     readTickCount(toleranceTicks)
   ]).then(([start, end, tolerance]) => {
-    if (start === null || end === null || tolerance === null || tolerance < 0n || end < start) return null;
+    if (start === null || end === null || tolerance === null || start < 0n || tolerance < 0n || end <= start) return null;
     return { start, end, tolerance };
   });
 }
@@ -151,7 +151,9 @@ function durationReadbackError(inspection, durationWriteStatus) {
     code,
     inserted: true,
     rollback: {
-      status: unavailable ? "failed" : "completed",
+      // A completed readback does not mean a rollback ran. Keep the rollback
+      // status unavailable and record the readback separately.
+      status: "unavailable",
       residual_mutation: inspection.residual_mutation,
       readback: unavailable ? "unavailable" : "mismatch"
     },
@@ -165,6 +167,27 @@ function durationReadbackError(inspection, durationWriteStatus) {
     }
   });
   return error;
+}
+
+function invalidDurationRangeError() {
+  const message = "inserted track item duration range or tolerance is invalid; duration write was not attempted";
+  return Object.assign(new Error(message), {
+    code: "DURATION_RANGE_INVALID",
+    inserted: true,
+    rollback: {
+      status: "unavailable",
+      residual_mutation: "unknown",
+      readback: "unavailable"
+    },
+    residual_mutation: "unknown",
+    source_mutations: 0,
+    diagnostic: message,
+    details: {
+      readback: { status: "unavailable", reason: "expected range or tolerance is invalid" },
+      duration_write_status: "not_attempted",
+      user_action_required: true
+    }
+  });
 }
 
 /**
@@ -182,6 +205,12 @@ async function applyDurationAfterInsert({
   setDuration,
   label = "inserted track item duration"
 } = {}) {
+  // Validate all requested tick values before invoking a host mutation. The
+  // caller may already have inserted a clip, so an invalid expectation still
+  // reports the resulting timeline state as unknown and requests inspection.
+  const expected = await expectedTicksResult(expectedStartTime, expectedEndTime, toleranceTicks);
+  if (!expected) throw invalidDurationRangeError();
+
   let durationWriteStatus = "unavailable";
   if (typeof setDuration === "function") {
     try {

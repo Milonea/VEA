@@ -120,6 +120,34 @@ test("a write that throws after taking effect is verified by the final readback"
   assert.equal(result.readback.actual_end_ticks, "500");
 });
 
+test("invalid expected ranges and tolerances are rejected before calling the duration writer", async () => {
+  const invalidInputs = [
+    { expectedStartTime: tickTime(100n), expectedEndTime: tickTime(99n), toleranceTicks: 0 },
+    { expectedStartTime: tickTime(100n), expectedEndTime: tickTime(500n), toleranceTicks: -1 }
+  ];
+
+  for (const input of invalidInputs) {
+    let writeCalls = 0;
+    await assert.rejects(
+      applyDurationAfterInsert({
+        trackItem: mutableTrackItem(100n, 200n),
+        ...input,
+        setDuration: async () => { writeCalls += 1; return true; }
+      }),
+      (error) => {
+        assert.equal(error.code, "DURATION_RANGE_INVALID");
+        assert.equal(error.details.duration_write_status, "not_attempted");
+        assert.equal(error.rollback.status, "unavailable");
+        assert.equal(error.rollback.readback, "unavailable");
+        assert.equal(error.residual_mutation, "unknown");
+        assert.equal(error.details.user_action_required, true);
+        return true;
+      }
+    );
+    assert.equal(writeCalls, 0);
+  }
+});
+
 test("a failed duration write with a mismatched readback reports residual mutation", async () => {
   const item = mutableTrackItem(100n, 200n);
   await assert.rejects(
@@ -132,7 +160,7 @@ test("a failed duration write with a mismatched readback reports residual mutati
     (error) => {
       assert.equal(error.code, "DURATION_APPLY_FAILED");
       assert.equal(error.inserted, true);
-      assert.equal(error.rollback.status, "completed");
+      assert.equal(error.rollback.status, "unavailable");
       assert.equal(error.rollback.readback, "mismatch");
       assert.equal(error.residual_mutation, "present");
       assert.equal(error.details.user_action_required, true);
@@ -180,6 +208,7 @@ test("a duration readback failure passes through the insertion contract as fail-
 
   assert.equal(result.status, "failed");
   assert.equal(result.inserted, true);
+  assert.equal(result.rollback.status, "unavailable");
   assert.equal(result.residual_mutation, "present");
   assert.equal(result.rollback.readback, "mismatch");
   assert.equal(result.user_action_required, true);
