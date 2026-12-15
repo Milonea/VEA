@@ -86,11 +86,13 @@ Premiere의 undoable transaction은 작업 하나의 경계일 뿐, 여러 호�
 - 자동 정리나 롤백 성공은 호스트 증거로 증명되기 전까지 주장하지 않습니다. 롤백 상태 기본값은 `unavailable`입니다.
 - 원본 시퀀스 변경 수와 별개로, 복제 시퀀스 생성이나 자산 가져오기 같은 프로젝트 수준 변경도 결과에 따로 적습니다.
 
+공유 모듈의 `premiere-insert-readback.js`는 삽입된 TrackItem의 시작·끝을 TickTime tick 정수로 다시 읽어 예상 범위와 비교합니다. `applyDurationAfterInsert`는 주입된 duration writer가 반환하거나 실패한 뒤에도 readback을 수행합니다. 오차가 허용 범위를 넘으면 `residual_mutation: "present"`, readback을 할 수 없으면 `"unknown"`과 사용자 확인 필요를 보고합니다. 이 헬퍼는 아직 실제 UXP Adapter에 연결되지 않았고, 합성 호스트에서만 검증했습니다.
+
 ### 첫 구현 범위 제안과 검증 대기
 
 첫 수직 구현은 알려진 이미지 자산 하나를 지정한 트랙·시작·길이에 넣는 `insert_media` 작업 하나로 제한하고, 편집자가 승인한 일회용 프로젝트 사본과 전용 테스트 시퀀스에서만 실행하는 것을 제안합니다. 오디오, 자막, 텍스트 설정, MOGRT, cue trim, 자동 트랙 선택, 다단계 계획은 각자의 계약이 생길 때까지 capability로 차단합니다.
 
-이 조건들은 host adapter 구현과 함께 검증 대기입니다. 잠금 상태 readback 가능 여부, TickTime 정렬 결과, 실행 직전 재검증과 readback 동작은 Windows·Premiere 실기에서 확인한 뒤에 완료로 기록합니다.
+이 조건들은 host adapter 구현과 함께 검증 대기입니다. 잠금 상태 readback 가능 여부, TickTime 정렬 결과, `getStartTime`/`getEndTime`의 tick 반환 형식, duration transaction 뒤 실제 timeline readback 동작은 Windows·Premiere 실기에서 확인한 뒤에 완료로 기록합니다. 관련 위험 근거는 이 절과 [공유 모듈 안내](../integrations/premiere/shared/README.md)에 연결했습니다.
 
 참고한 공식 API 문서: [Project](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/project), [Sequence](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/sequence), [ProjectItem](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/projectitem), [TickTime](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/ticktime), [VideoTrack](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/videotrack), [AudioTrack](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/audiotrack), [SequenceEditor](https://developer.adobe.com/premiere-pro/uxp/ppro-reference/classes/sequenceeditor).
 

@@ -2,6 +2,10 @@
 
 이 문서는 공개 저장소에서 실제 구현·검증된 변경만 기록합니다. 아직 릴리스 태그는 만들지 않았습니다.
 
+## Unreleased — 2026-12-15
+
+- 삽입된 Premiere TrackItem의 시작·끝을 TickTime tick 정수로 다시 읽는 `premiere-insert-readback.js`와 duration 적용 후 readback 헬퍼를 추가했습니다. 불일치는 `residual_mutation="present"`, 읽기 실패는 `"unknown"` 및 사용자 확인 필요로 fail-closed 보고하며, 합성 호스트 테스트를 추가했습니다. 실제 UXP Adapter 연결과 Windows·Premiere 실기 확인은 대기 중입니다(Issue #22, 위험 근거는 `docs/PREMIERE_INTEGRATION.md`).
+
 ## Unreleased — 2026-12-10
 
 - 전사를 공통 계층과 backend 계층(`engine/src/vea/transcription_backends.py`, 첫 adapter는 faster-whisper)으로 나눴습니다. 출력은 이전과 바이트 단위로 같고, 청크 signature·전사 메타데이터에 backend와 버전을 기록하며, 이전 체크포인트는 faster-whisper 것으로 보고 다시 전사하지 않습니다. `transcribe`·`resume --transcribe`·`doctor`에 `--backend`가 생겼고 요청한 backend가 없으면 다른 backend로 바꾸지 않고 실패합니다(PCC-02, 실제 전사 확인은 MG-W1 대기).
