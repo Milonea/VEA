@@ -16,6 +16,17 @@ function seconds(value) {
   return tickTime(Math.round(value * TICKS_PER_SECOND));
 }
 
+function mutableTrackItem(startTicks, endTicks) {
+  let start = BigInt(startTicks);
+  let end = BigInt(endTicks);
+  return {
+    getStartTime: async () => tickTime(String(start)),
+    getEndTime: async () => tickTime(String(end)),
+    setStartTicks(value) { start = BigInt(value); },
+    setEndTicks(value) { end = BigInt(value); }
+  };
+}
+
 function clip(startSeconds, endSeconds, name = "synthetic clip") {
   return {
     getStartTime: async () => seconds(startSeconds),
@@ -43,4 +54,4 @@ function sequence({ video = [], audio = [], timebase = 8467200000 } = {}) {
   };
 }
 
-module.exports = { clip, seconds, sequence, tickTime, track };
+module.exports = { clip, mutableTrackItem, seconds, sequence, tickTime, track };

@@ -2,6 +2,7 @@
 
 const { sanitizeErrorMessage, sanitizeText } = require("./error-sanitizer");
 const { approvalBinding, approvalBindingDigest, sha256Fingerprint } = require("./approval-binding");
+const { applyDurationAfterInsert, inspectInsertedTrackItem } = require("./premiere-insert-readback");
 
 /**
  * Injectable boundary for the UXP panel's path -> preflight -> Premiere flow.
@@ -563,5 +564,5 @@ async function runInsertionFlow(input = {}) {
   return result;
 }
 
-module.exports = { STAGES, addStage, createExecutionPlan, normalizeInsertFailure, operationDescriptor, RESERVED_PREFLIGHT_KEYS, isPreflightCheck, isPreflightResponse, preflightIsSafe, runInsertionFlow, stageResult };
+module.exports = { STAGES, addStage, applyDurationAfterInsert, createExecutionPlan, inspectInsertedTrackItem, normalizeInsertFailure, operationDescriptor, RESERVED_PREFLIGHT_KEYS, isPreflightCheck, isPreflightResponse, preflightIsSafe, runInsertionFlow, stageResult };
 
