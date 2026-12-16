@@ -1,0 +1,60 @@
+name: 기능·Extension/Recipe 제안
+description: 새로운 코어 기능, 선언형 Extension, Recipe, 또는 공통 계약 확장을 제안합니다.
+title: "[제안] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        제안 전에 [`docs/EXTENSION_DEVELOPMENT.md`](https://github.com/Milonea/VEA/blob/main/docs/EXTENSION_DEVELOPMENT.md), [`docs/RECIPE_DEVELOPMENT.md`](https://github.com/Milonea/VEA/blob/main/docs/RECIPE_DEVELOPMENT.md), [`CONTRIBUTING.md`](https://github.com/Milonea/VEA/blob/main/CONTRIBUTING.md)를 참고해 주세요.
+        VEA 공개 코어는 MIT License 범용 프레임워크이며, 특정 콘텐츠 전용 자산(이미지·음원·MOGRT·콘텐츠 DB)이나 임의 코드 자동 실행은 포함하지 않습니다.
+
+  - type: dropdown
+    id: proposal_category
+    attributes:
+      label: 제안 유형
+      options:
+        - 코어 미디어 엔진 / vea CLI 기능
+        - 선언형 Extension (Manifest / Capability)
+        - Recipe / Edit Plan
+        - Premiere UXP / 편집기 통합
+        - 공통 계약 / JSON Schema
+        - 문서 / 개발자 경험 (DX)
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: 해결하려는 문제와 배경
+      description: 현재 워크플로우에서 불편하거나 지원되지 않는 지점을 설명해 주세요.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal_detail
+    attributes:
+      label: 제안 내용
+      description: 원하는 동작, CLI 옵션, 선언형 Extension/Recipe 스키마 초안 등을 적어 주세요.
+    validations:
+      required: true
+
+  - type: textarea
+    id: safety_and_boundary
+    attributes:
+      label: 안전·검증·공개 경계 고려 사항
+      description: |
+        아래 항목에 해당하는 내용이 있으면 적어 주세요.
+        - 원본 비파괴 및 dry-run / 승인 결속(`ApprovalRecord`) 영향
+        - 필요한 호스트·하드웨어 실기 검증 여부 (`PENDING_HOST_VALIDATION`)
+        - 추가 의존성 또는 라이선스/권리 검토 필요 여부
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: scope_confirm
+    attributes:
+      label: 공개 코어 범위 확인
+      options:
+        - label: 개인 자산·비공개 SDK·임의 코드 자동 실행을 공개 코어에 포함하지 않는 제안임을 확인했습니다.
+          required: true

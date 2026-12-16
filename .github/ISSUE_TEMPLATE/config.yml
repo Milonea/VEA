@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 기능 지원표 확인 (FEATURE_SUPPORT_MATRIX)
+    url: https://github.com/Milonea/VEA/blob/main/docs/FEATURE_SUPPORT_MATRIX.md
+    about: 현재 구현·코드 이전·호스트 검증 대기(PENDING_HOST_VALIDATION) 상태를 확인합니다.
+  - name: 통합 실기 테스트 체크리스트
+    url: https://github.com/Milonea/VEA/blob/main/docs/INTEGRATION_TEST_CHECKLIST.md
+    about: Windows + Premiere Pro 27.0 실기 검증 절차와 실행 기록표를 확인합니다.
