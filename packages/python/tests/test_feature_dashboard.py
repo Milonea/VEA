@@ -27,28 +27,48 @@ dashboard = _load_generator_module()
 
 
 class FeatureDashboardParsingTests(unittest.TestCase):
-    def test_parses_canonical_feature_support_matrix_row_count_and_statuses(self) -> None:
-        matrix_path = ROOT / "docs" / "FEATURE_SUPPORT_MATRIX.md"
-        rows = dashboard.parse_feature_matrix(matrix_path.read_text(encoding="utf-8"))
+    def test_parses_synthetic_fixture_row_count_and_status_counts(self) -> None:
+        sample = """# 합성 기능 지원표
 
-        self.assertEqual(len(rows), 21)
+| 기능 | 현재 상태 | 검증 근거 / 남은 작업 |
+| --- | --- | --- |
+| 공통 계약 v1 | 구현 | JSON Schema 및 Fixture 검사 |
+| 기본 프로파일 | 설정 완료 | 단위 테스트 통과 |
+| 미디어 분석 CLI | 코드 이전 | 엔진 회귀 테스트 |
+| Premiere UXP 패널 | 코드 이전, host 검증 대기 | 실기기 체크리스트 대기 |
+| Premiere 릴리스 준비 | Pending host validation | 실기기 검증 미수행 |
+| Whisper MLX | 미구현 | 실행 경로 미확인 |
+| 개인 확장팩 | 공개 코어에서 제외 | 로컬 Workspace 보관 |
+| 신규 실험 항목 | 실험 중 | 상태 분류 확인 필요 |
+"""
+        rows = dashboard.parse_feature_matrix(sample)
+
+        self.assertEqual(len(rows), 8)
         self.assertEqual(rows[0].index, 1)
-        self.assertEqual(rows[-1].index, 21)
+        self.assertEqual(rows[-1].index, 8)
 
         counts = Counter(row.status_key for row in rows)
         self.assertEqual(
             counts,
             Counter(
                 {
-                    "implemented": 7,
-                    "migrated": 6,
-                    "pending_host": 5,
-                    "not_implemented": 2,
+                    "implemented": 2,
+                    "migrated": 1,
+                    "pending_host": 2,
+                    "not_implemented": 1,
                     "out_of_scope": 1,
+                    "unclassified": 1,
                 }
             ),
         )
-        self.assertEqual(counts["unclassified"], 0)
+
+    def test_canonical_feature_support_matrix_has_no_unclassified_rows(self) -> None:
+        matrix_path = ROOT / "docs" / "FEATURE_SUPPORT_MATRIX.md"
+        rows = dashboard.parse_feature_matrix(matrix_path.read_text(encoding="utf-8"))
+
+        self.assertGreater(len(rows), 0)
+        unclassified = [row for row in rows if row.status_key == "unclassified"]
+        self.assertEqual(unclassified, [])
 
     def test_unknown_status_is_classified_as_unclassified(self) -> None:
         sample = """# 테스트 표

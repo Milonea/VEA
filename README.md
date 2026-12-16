@@ -8,14 +8,14 @@
 VEA는 영상 분석 엔진과 편집기 자동화를 공통 데이터 계약으로 연결하는 범용 프레임워크입니다. 저장소는 MIT License로 배포합니다. 원본 미디어, 개인 프로젝트, 직접 제작·수정하는 이미지·음원·MOGRT와 로컬 확장팩은 사용자 Workspace에 두며 공개 저장소에 포함하지 않습니다.
 
 - **원본 비파괴:** 원본 미디어와 기존 시퀀스를 덮어쓰거나 삭제하지 않고, 복제본/REVIEW 사본과 체크포인트 기반으로 작업합니다.
-- **Fail-closed 승인·Readback:** Dry-run과 동일 계획을 공유하며 `ApprovalRecord` 결속 검증과 쓰기 뒤 readback 확인 없이는 편집 변경을 확정하지 않습니다.
+- **Fail-closed 승인·Readback:** Dry-run과 동일 계획을 공유하는 공통 안전 모듈(`ApprovalRecord` 결속 검증·`premiere-insert-readback.js` 사후 검증)은 합성 호스트 검증 완료 상태이며, 실제 Premiere UXP Adapter 연결·실기 검증은 대기 중입니다([Premiere 통합 안내](docs/PREMIERE_INTEGRATION.md)).
 - **크로스플랫폼 계약 검증:** macOS·Windows·Python·JavaScript 경계를 버전 지정 JSON Schema와 공용 Fixture, 자동 회귀 테스트로 함께 검증합니다.
 
 ```mermaid
 flowchart LR
   A["Analyze (vea CLI · FFprobe)"] --> B["Plan (Dry-run · Edit Plan)"]
-  B --> C["Preflight / Approval (Fail-closed)"]
-  C --> D["Premiere UXP (REVIEW 사본 · Readback)"]
+  B --> C["Preflight / Approval (공통 모듈 · 합성 호스트 검증 완료)"]
+  C --> D["Premiere UXP (REVIEW 사본 · 실제 Adapter 연결/실기 검증 대기)"]
 ```
 
 ## 구성
