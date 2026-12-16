@@ -1,0 +1,110 @@
+name: 호스트 실기 검증 결과 제보
+description: docs/INTEGRATION_TEST_CHECKLIST.md 기준 Windows·macOS·Premiere Pro 실기기 검증 결과를 기록합니다.
+title: "[실기 검증] "
+labels: ["host-validation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이 양식은 [`docs/INTEGRATION_TEST_CHECKLIST.md`](https://github.com/Milonea/VEA/blob/main/docs/INTEGRATION_TEST_CHECKLIST.md) 및 [`docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md`](https://github.com/Milonea/VEA/blob/main/docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md)의 실기 검증 결과를 남기기 위한 템플릿입니다.
+
+        - **CI 통과 ≠ 실기기 검증**: 실제로 실행하지 않은 항목을 `PASS`로 적지 말고 `SKIPPED`·`미실행`·`수동 확인 대기`로 구분해 주세요.
+        - **합성 미디어 전용**: 실제 원본 영상, 프로젝트 파일, 토큰, 사용자 이름이 포함된 절대 경로는 첨부하지 마세요.
+
+  - type: input
+    id: commit_sha
+    attributes:
+      label: 검증한 Git 커밋 SHA
+      description: "`git rev-parse HEAD` 전체 또는 7자리 이상 SHA를 입력해 주세요."
+      placeholder: "예: 0c73863"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: host_os
+    attributes:
+      label: 호스트 운영체제
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: host_details
+    attributes:
+      label: 호스트 환경 상세 (OS 빌드 / 개발자 모드 / Premiere / UXP / GPU)
+      description: 체크리스트 §0.1~0.2 항목을 한 줄로 요약해 주세요.
+      placeholder: "예: Win11 24H2, 개발자 모드 켬, Premiere Pro 27.0.1, UDT 2.x, RTX 4070"
+    validations:
+      required: true
+
+  - type: input
+    id: toolchain_versions
+    attributes:
+      label: 런타임 버전 (Python / Node.js / FFmpeg / FFprobe)
+      description: 체크리스트 §0.5 항목을 적어 주세요.
+      placeholder: "예: Python 3.12.x, Node 22.x, FFmpeg 7.x, FFprobe 7.x"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: overall_status
+    attributes:
+      label: 전체 검증 판정
+      options:
+        - PASS (전 항목 실기 통과)
+        - PARTIAL (일부 SKIPPED / 미실행 / 수동 확인 대기)
+        - FAIL (실패 항목 있음)
+    validations:
+      required: true
+
+  - type: textarea
+    id: checklist_table
+    attributes:
+      label: 체크리스트 §9 실행 기록표 결과
+      description: 단계 0~8별 결과(`PASS` / `FAIL` / `SKIPPED(사유)` / `미실행` / `수동 확인 대기`)와 실제 반환 코드·관찰을 기재해 주세요.
+      value: |
+        | 단계 | 결과 | 실제 코드·관찰 |
+        | --- | --- | --- |
+        | 0 준비 | 미실행 | |
+        | 1 저장소 자동 검사 | 미실행 | |
+        | 2 합성 미디어 | 미실행 | |
+        | 3 CFR 러프컷 | 미실행 | |
+        | 4 VFR → CFR proxy | 미실행 | |
+        | 5 Premiere 가져오기 | 미실행 | |
+        | 6 자막·Smart Silence | 미실행 | |
+        | 7 UXP 패널 | 미실행 | |
+        | 8 복구·Workspace·Extension | 미실행 | |
+    validations:
+      required: true
+
+  - type: textarea
+    id: integrity_notes
+    attributes:
+      label: 원본 SHA-256 불변 확인 및 실패·특이사항
+      description: 합성 입력 파일의 실행 전·후 SHA-256 일치 여부, 실패 시 재현 단계 및 오류 문구를 적어 주세요.
+    validations:
+      required: false
+
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: "`vea doctor --json` 출력 (선택)"
+      description: 사용자 경로를 `<REDACT_PATH>`로 마스킹한 뒤 선택적으로 첨부할 수 있습니다.
+      render: json
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: validation_rules
+    attributes:
+      label: 실기 검증 기록 규칙 확인
+      options:
+        - label: 합성 미디어만 사용했으며 원본 파일·프로젝트·토큰·개인 경로가 포함되지 않았습니다.
+          required: true
+        - label: 실행하지 않은 단계를 PASS로 표기하지 않고 SKIPPED·미실행·수동 확인 대기로 구분했습니다.
+          required: true

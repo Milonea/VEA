@@ -27,3 +27,5 @@
 | Windows/Premiere/GPU/Apple Silicon 릴리스 준비 | Pending host validation | 이 실행 환경에서 실기기 검증 수행하지 않음. 절차는 [통합 실기 테스트 체크리스트](INTEGRATION_TEST_CHECKLIST.md) |
 
 `PENDING_HOST_VALIDATION`는 자동화 검증만으로 완료 처리하지 않는 호스트·하드웨어 검증 상태입니다.
+
+정적 HTML 상태판([`docs/feature-support-dashboard.html`](feature-support-dashboard.html))은 이 문서를 정본으로 삼아 `python3 tools/generate_feature_dashboard.py`로 생성하는 파생 산출물입니다. 상태를 변경할 때는 이 마크다운 표를 수정한 뒤 HTML을 재생성합니다.

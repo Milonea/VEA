@@ -1,6 +1,22 @@
 # VEA — Video Editing Automation
 
+[![validate](https://github.com/Milonea/VEA/actions/workflows/validate.yml/badge.svg)](https://github.com/Milonea/VEA/actions/workflows/validate.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](engine/pyproject.toml)
+[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](package.json)
+
 VEA는 영상 분석 엔진과 편집기 자동화를 공통 데이터 계약으로 연결하는 범용 프레임워크입니다. 저장소는 MIT License로 배포합니다. 원본 미디어, 개인 프로젝트, 직접 제작·수정하는 이미지·음원·MOGRT와 로컬 확장팩은 사용자 Workspace에 두며 공개 저장소에 포함하지 않습니다.
+
+- **원본 비파괴:** 원본 미디어와 기존 시퀀스를 덮어쓰거나 삭제하지 않고, 복제본/REVIEW 사본과 체크포인트 기반으로 작업합니다.
+- **Fail-closed 승인·Readback:** Dry-run과 동일 계획을 공유하는 공통 안전 모듈(`ApprovalRecord` 결속 검증·`premiere-insert-readback.js` 사후 검증)은 합성 호스트 검증 완료 상태이며, 실제 Premiere UXP Adapter 연결·실기 검증은 대기 중입니다([Premiere 통합 안내](docs/PREMIERE_INTEGRATION.md)).
+- **크로스플랫폼 계약 검증:** macOS·Windows·Python·JavaScript 경계를 버전 지정 JSON Schema와 공용 Fixture, 자동 회귀 테스트로 함께 검증합니다.
+
+```mermaid
+flowchart LR
+  A["Analyze (vea CLI · FFprobe)"] --> B["Plan (Dry-run · Edit Plan)"]
+  B --> C["Preflight / Approval (공통 모듈 · 합성 호스트 검증 완료)"]
+  C --> D["Premiere UXP (REVIEW 사본 · 실제 Adapter 연결/실기 검증 대기)"]
+```
 
 ## 구성
 
@@ -11,7 +27,7 @@ VEA는 영상 분석 엔진과 편집기 자동화를 공통 데이터 계약으
 | Editing Plans | `packages/javascript/editing-plans` | Timeline Plan, Recipe, 이미지·자막·무음 편집 계획기 | Node.js 회귀 테스트; `set_text` action 계약 결정 대기 |
 | Editor Integration | `integrations/premiere` | Smart Silence UXP 검토 패널, Preflight·Dry-run·승인 공통 모듈 | 단위·Mock 테스트; 실제 Premiere host 검증 대기 |
 
-CI 통과는 실제 Premiere·GPU·Apple Silicon·외장 SSD 검증을 뜻하지 않습니다. 기능별 상태는 [기능 지원표](docs/FEATURE_SUPPORT_MATRIX.md), 남은 작업은 [TODO.md](TODO.md), 변경 내역은 [CHANGELOG.md](CHANGELOG.md)에 있습니다.
+CI 통과는 실제 Premiere·GPU·Apple Silicon·외장 SSD 검증을 뜻하지 않습니다. 기능별 상태는 [기능 지원표](docs/FEATURE_SUPPORT_MATRIX.md)([정적 상태판 HTML](docs/feature-support-dashboard.html)), 남은 작업은 [TODO.md](TODO.md), 변경 내역은 [CHANGELOG.md](CHANGELOG.md)에 있습니다.
 
 ## 빠른 시작
 
@@ -29,7 +45,24 @@ python tools/check_public_hygiene.py
 python tools/check_policy_integrity.py
 ```
 
-위 명령은 CI(`.github/workflows/validate.yml`)와 같은 전체 검증 세트입니다. FFmpeg와 FFprobe는 미디어 기능 실행 시 별도 설치가 필요합니다. Whisper는 선택 의존성이므로 필요한 환경에서만 설치합니다.
+로컬 통합 검증 진입점을 사용하면 계약·JavaScript 빠른 검사나 범위별 전체 검증을 한 번에 실행할 수 있습니다.
+
+```bash
+# JavaScript 테스트 + 계약 Schema 검증 빠른 실행
+npm run check
+
+# 범위별 로컬 검증 (contracts | engine | js | all)
+python tools/validate.py --scope contracts
+python tools/validate.py --scope engine
+python tools/validate.py --scope js
+python tools/validate.py --scope all
+
+# 기능 지원 상태판 정적 HTML 재생성 및 정본 동기화 확인
+python tools/generate_feature_dashboard.py
+python tools/generate_feature_dashboard.py --check
+```
+
+위 전체 명령은 CI(`.github/workflows/validate.yml`)와 같은 검증 세트입니다. FFmpeg와 FFprobe는 미디어 기능 실행 시 별도 설치가 필요합니다. Whisper는 선택 의존성이므로 필요한 환경에서만 설치합니다.
 
 ```bash
 python -m pip install -e './engine[macos]'
@@ -57,7 +90,7 @@ macOS는 코드 개발과 경량 전처리, Windows는 실제 제작과 Premiere
 - 사용: [편집자용 E2E 가이드](docs/EDITOR_GUIDE.md), [Premiere 자막 검증 JSON 작성 절차](docs/PREMIERE_SUBTITLE_VERIFICATION.md), [복구 런북](docs/RECOVERY_RUNBOOK.md)
 - 설치·플랫폼: [크로스플랫폼·macOS 개발](docs/CROSS_PLATFORM_DEVELOPMENT.md), [Windows 프로덕션](docs/WINDOWS_PRODUCTION.md), [외부 Workspace](docs/EXTERNAL_WORKSPACE.md)
 - 구조·계약: [아키텍처](docs/ARCHITECTURE.md), [작업 요청·결과 계약](docs/AGENT_INTEGRATION_CONTRACT.md), [Extension 개발](docs/EXTENSION_DEVELOPMENT.md), [Recipe 개발](docs/RECIPE_DEVELOPMENT.md), [Premiere 통합](docs/PREMIERE_INTEGRATION.md)
-- 검증: [통합 실기 테스트 체크리스트](docs/INTEGRATION_TEST_CHECKLIST.md), [Windows host 검증 체크리스트](docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md)
+- 상태·검증: [기능 지원표](docs/FEATURE_SUPPORT_MATRIX.md), [기능 지원 상태판 HTML](docs/feature-support-dashboard.html), [통합 실기 테스트 체크리스트](docs/INTEGRATION_TEST_CHECKLIST.md), [Windows host 검증 체크리스트](docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md)
 - 공개 경계: [보안·개인정보](docs/SECURITY_PRIVACY.md), [라이선스·원본 권리 결정 기록](docs/LICENSE_PROVENANCE.md), [Migration Matrix](docs/MIGRATION_MATRIX.md)
 
 ## 기여

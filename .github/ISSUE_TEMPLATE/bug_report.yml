@@ -1,0 +1,87 @@
+name: 버그 리포트
+description: vea CLI, 공통 계약, 편집 계획, Premiere UXP 패널 등의 오류를 제보합니다.
+title: "[버그] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        공개 저장소입니다. **원본 미디어, Premiere 프로젝트, 토큰/API 키, 사용자 이름이 들어간 절대 경로**는 반드시 제거·마스킹한 뒤 작성해 주세요. 자세한 공개 경계는 `docs/SECURITY_PRIVACY.md`를 참고하세요.
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 운영체제 (OS)
+      description: 문제가 발생한 운영체제와 아키텍처를 선택해 주세요.
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - 기타 (아래 설명에 기재)
+    validations:
+      required: true
+
+  - type: input
+    id: premiere_version
+    attributes:
+      label: Premiere Pro 버전
+      description: Premiere 연동과 관련된 경우 정확한 버전을 적어 주세요. CLI·계약 단독 실행이면 `미사용`으로 적습니다.
+      placeholder: "예: 27.0.1 / 미사용 (CLI·계약만 실행)"
+    validations:
+      required: false
+
+  - type: input
+    id: vea_ref
+    attributes:
+      label: VEA 버전 또는 Git 커밋 SHA
+      description: "`vea --version` 또는 `git rev-parse --short HEAD` 출력을 적어 주세요."
+      placeholder: "예: 0.1.0 (0c73863)"
+    validations:
+      required: false
+
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: "`vea doctor --json` 출력"
+      description: |
+        터미널에서 `vea doctor --json`을 실행한 출력을 붙여 넣어 주세요.
+        사용자 이름이 포함된 로컬 경로는 `<REDACT_PATH>`로 마스킹해 주세요.
+      placeholder: |
+        {
+          "schema_version": 1,
+          "vea_version": "0.1.0",
+          "operating_system": { "name": "...", "architecture": "..." }
+        }
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro_steps
+    attributes:
+      label: 재현 단계 및 실행 명령
+      description: 문제를 재현하는 최소 명령과 입력 조건(합성 미디어 기준)을 적어 주세요.
+      placeholder: |
+        1. 실행 명령: `vea ...`
+        2. 입력 조건: CFR 29.97fps 합성 미디어
+        3. 관찰된 동작: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 기대 결과 vs 실제 결과
+      description: 기대한 동작, 실제 반환 코드(`$LASTEXITCODE` / `$?`), 오류 메시지를 적어 주세요.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: hygiene_confirm
+    attributes:
+      label: 공개 저장소 안전 확인
+      options:
+        - label: 원본 미디어·Premiere 프로젝트·토큰·사용자 이름이 포함된 로컬 경로를 제거했음을 확인했습니다.
+          required: true
