@@ -68,7 +68,10 @@ def validate_project(
         if selection_path.is_file():
             try:
                 selection = json.loads(selection_path.read_text(encoding="utf-8"))
-                selected_indexes = [int(value) for value in selection.get("selected_global_stream_indexes", [])]
+                selected = selection.get("transcribe_global_stream_indexes")
+                if selected is None:
+                    selected = selection.get("selected_global_stream_indexes", [])
+                selected_indexes = [int(value) for value in selected]
             except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError):
                 selected_indexes = []
         if selected_indexes:

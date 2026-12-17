@@ -48,8 +48,8 @@ CFR 생성 명령은 리뷰에서 실행해 지정 구간(3~5초·11~13초)에 M
 
 | # | 확인 | 기대 결과 |
 | --- | --- | --- |
-| 2.1 | `vea inspect cfr_src.mp4` | 영상 FPS `30000/1001`, VFR 의심 `False`, 오디오 스트림 전체 인덱스 1·2 |
-| 2.2 | `vea inspect vfr_src.mp4` | VFR 의심 `True`, `r_frame_rate` 30, 평균 FPS는 30이 아닌 분수 |
+| 2.1 | `vea inspect cfr_src.mp4 --output cfr_inspect.json` | 영상 FPS `30000/1001`, VFR 의심 `False`, 오디오 스트림 전체 인덱스 1·2와 각 이름/채널 표시, `cfr_inspect.json`의 `diagnostics`에 디코딩 오류 없음 |
+| 2.2 | `vea inspect vfr_src.mp4` | VFR 의심 `True`, `r_frame_rate` 30, 평균 FPS는 30이 아닌 분수, CFR proxy 복구 안내 |
 
 ## 3. CFR 러프컷 흐름 (A, 3.3만 M)
 
@@ -59,10 +59,11 @@ vea prepare --source <IT>\cfr_src.mp4 --instructions "00:00:01~00:00:05 유지`n
 
 | # | 명령·조작 | 기대 결과 |
 | --- | --- | --- |
-| 3.1 | 위 `prepare` | 코드 2(보이스 미선택). “미리듣기 6개 생성” 출력. `05_AUDIO\previews\`에 오디오 스트림 2개 × 시작 지점 3곳(0·4·7초, 각 12초)으로 `audio_00_global_1_at_00000.wav`·`_at_00004`·`_at_00007`, `audio_01_global_2_at_00000.wav`·`_at_00004`·`_at_00007` 6개. `04_ROUGHCUT\roughcut.xml`·`edit_map.json` 생성 |
+| 3.1 | 위 `prepare` | 코드 2(전사 대상 미선택). “미리듣기 6개 생성” 출력. `05_AUDIO\previews\`에 오디오 스트림 2개 × 시작 지점 3곳(0·4·7초, 각 12초)으로 미리듣기 6개, `03_ANALYSIS\media_preflight.json`, `04_ROUGHCUT\roughcut.xml`·`edit_map.json` 생성 |
 | 3.2 | `edit_map.json` 확인 | `fps`가 `30000/1001`, `duration_frames` 240(4초 컷 2개) |
 | 3.3 (M) | 미리듣기 6개를 들어 보고 Mic(440Hz, 중간 무음) 스트림 확인 | `audio_00_global_1_*` 3개는 440Hz에 무음 구간이 있고(0초 시작본은 3~5초·11초 이후, 4초 시작본은 처음 1초와 7~9초, 7초 시작본은 4~6초), `audio_01_global_2_*` 3개는 880Hz가 끊김 없이 이어짐. 전체 스트림 인덱스 1이 Mic |
-| 3.4 | `vea select-audio <IT>\cfr_proj --streams 1` → `vea resume <IT>\cfr_proj` | 둘 다 코드 0, `05_AUDIO\roughcut_voice.wav` 생성 |
+| 3.4 (하위 호환) | `vea select-audio <IT>\cfr_proj --streams 1` → `vea resume <IT>\cfr_proj` | 둘 다 코드 0, `voice_selection.json`에서 전사/출력 모두 `[1]`, `legacy_fallback_used`가 true, `roughcut_voice.wav` 생성, XML에서 Mic 활성 |
+| 3.4a (분리 선택) | 복사한 프로젝트에서 `vea select-audio <IT>\cfr_proj_split --transcribe-streams 1 --output-streams 2` → `vea resume <IT>\cfr_proj_split` | 전사 `[1]`, 출력 `[2]`; `roughcut_voice.wav`에는 Mic만 포함, XML에서는 Game만 활성 |
 | 3.5 | `vea verify <IT>\cfr_proj` → `vea report <IT>\cfr_proj` | 둘 다 코드 0, `10_REPORTS\validation.md`·`codex_handoff.md` 갱신 |
 | 3.6 | `vea export-timeline-ir <IT>\cfr_proj` | 코드 0, `04_ROUGHCUT\timeline_ir.json`. 트랙 `video-1`·`audio-1`·`audio-2`, 영상 클립 `(0,120)`·`(120,240)` 근처 정수 프레임, 파일 안에 로컬 절대 경로 없음 |
 | 3.7 | 같은 명령을 한 번 더 | 코드 1, “이미 무언가가 있어 쓰지 않았습니다 … 새 경로를 --output으로 지정” 안내. `timeline_ir.json` 바이트·수정 시각 그대로 |
@@ -78,9 +79,9 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 
 | # | 명령 | 기대 결과 |
 | --- | --- | --- |
-| 4.1 | 위 `prepare` | 코드 2, `possible_vfr` 안내. 안내 끝에 “지정한 보이스 스트림 [1]은 03_ANALYSIS/pending_voice_selection.json에 기록” 문구, 파일 생성 |
+| 4.1 | 위 `prepare` | 코드 2, `possible_vfr` 안내. 전사 `[1]`과 출력 `[1]`을 `03_ANALYSIS/pending_voice_selection.json`에 각각 기록, 파일 생성 |
 | 4.2 | `vea cfr-proxy <IT>\vfr_src.mp4 --project-dir <IT>\vfr_proj` | 코드 0. “출력 FPS 30/1을 자동 선택했습니다(규칙 standard_r_frame_rate …)” 출력. `01_SOURCE\vfr_src_cfr_source-fps.mp4`와 `.vea-cfr-map.json` 생성, sidecar `fps_selection.mode`가 `auto` |
-| 4.3 | `vea resume <IT>\vfr_proj` | 코드 0. “VFR 원본에서 고른 보이스(… 오디오 순번 [0])를 CFR proxy 전체 스트림 [1]로 이어서 사용합니다” 출력. 보이스를 다시 고를 필요 없음 |
+| 4.3 | `vea resume <IT>\vfr_proj` | 코드 0. VFR 원본에서 각각 고른 전사/출력 오디오 순번을 CFR proxy 글로벌 인덱스로 이어 적용. 다시 고를 필요 없음 |
 | 4.4 | `04_ROUGHCUT\edit_map.json` | `fps`가 `30/1`(이전 1~3차의 1590/89 같은 값이 아님), `03_ANALYSIS\cfr_time_map.json` 존재 |
 | 4.5 | 새 폴더로 `prepare ... --fps 25 --audio-streams 1` → `cfr-proxy`(`--fps` 없이) → `resume` | `cfr-proxy`가 “프로젝트 요청의 시퀀스 FPS 25로 CFR proxy를 만듭니다” 출력, 파일명 `_cfr_25-1.mp4`, `resume` 코드 0 |
 | 4.6 | `vfr_src.mp4` SHA-256 재확인 | 2단계 값과 같음 |

@@ -4,10 +4,10 @@
 
 | 기능 | 현재 상태 | 검증 근거 / 남은 작업 |
 | --- | --- | --- |
-| 공통 contracts v1: Project/Asset/Stream/Timeline/Edit Plan/Recipe/Transcript/Extension/Agent | 구현 | JSON Schema, 합성 Fixture, Python/JavaScript 검사 |
+| 공통 contracts v1: Project/Asset/Stream/AudioSelection/Timeline/Edit Plan/Recipe/Transcript/Extension/Agent | 구현 | JSON Schema, 합성 Fixture, Python/JavaScript 검사 |
 | Python 계약 검사 및 JavaScript 계약 검사 | 구현 | 공통 Fixture 검증 및 안전 불변식 단위 테스트 |
 | 기존 vea CLI | 코드 이전 | 명령 호환성을 유지; 엔진 pytest 회귀 테스트 실행 필요 |
-| VEA FFprobe/FFmpeg 미디어 분석, 다중 오디오, 전처리와 FCP7 XML | 코드 이전 | source test 이전; 실제 코덱·대용량 미디어 테스트 별도 |
+| VEA FFprobe/FFmpeg 미디어 분석, 전사·출력 오디오 선택, 전처리와 FCP7 XML | 코드 이전 | R1 스트림 분리·하위 호환·샘플 디코딩 사전 진단 엔진 회귀 테스트; 실제 코덱·대용량 미디어 및 Premiere 가져오기는 별도 |
 | 타임코드, CFR/VFR mapping, 자막, Glossary, checkpoint, version/report | 코드 이전 | 엔진 단위 회귀 테스트; 실제 파일과 cross-OS 검사 별도 |
 | Whisper CPU/CUDA | 코드 이전, host 검증 대기 | optional dependencies와 capability 검사; 실제 CPU/CUDA 런타임 미검증 |
 | Whisper MLX | 미구현 | 원본에서도 backend 실행 경로가 확인되지 않음 |

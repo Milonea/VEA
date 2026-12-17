@@ -6,6 +6,21 @@
   "$ref": "#/$defs/ProjectManifest",
   "$defs": {
     "SchemaVersion": { "type": "integer", "const": 1 },
+    "AudioSelection": {
+      "description": "Separates audio streams used for transcription from streams enabled in the Premiere output sequence. Legacy single-selection files are mapped to both lists by the VEA CLI.",
+      "type": "object",
+      "properties": {
+        "schema_version": { "$ref": "#/$defs/SchemaVersion" },
+        "transcribe_global_stream_indexes": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "uniqueItems": true },
+        "output_global_stream_indexes": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "uniqueItems": true },
+        "track_signature": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "source_fingerprint": { "type": "object" },
+        "selected_by_user": { "type": "boolean" },
+        "legacy_fallback_used": { "type": "boolean" }
+      },
+      "required": ["schema_version", "transcribe_global_stream_indexes", "output_global_stream_indexes", "track_signature", "source_fingerprint", "selected_by_user", "legacy_fallback_used"],
+      "additionalProperties": false
+    },
     "Rational": {
       "type": "object",
       "properties": {

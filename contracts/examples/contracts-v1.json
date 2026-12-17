@@ -1,5 +1,6 @@
 {
   "SchemaVersion": 1,
+  "AudioSelection": { "schema_version": 1, "transcribe_global_stream_indexes": [1], "output_global_stream_indexes": [2], "track_signature": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source_fingerprint": { "size_bytes": 123456, "mtime_ns": 1786867200000000000 }, "selected_by_user": true, "legacy_fallback_used": false },
   "Rational": { "numerator": 30000, "denominator": 1001 },
   "Timecode": { "format": "drop_frame", "value": "00:01:00;02", "nominal_frame_rate": 30 },
   "TrackReference": { "track_id": "video-1", "kind": "video", "index": 0, "name": "V1" },
