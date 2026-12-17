@@ -293,3 +293,76 @@ def test_project_register_result_requires_matching_saved_copy_and_keeps_split_un
     assert manifest["smart_silence_split"]["split_api_available"] is False
     assert manifest["smart_silence_split"]["split_all_tracks_api_available"] is False
     assert manifest["smart_silence_split"]["track_edit_api_availability"]["audioTrackItem"]["createSetOutPointAction"] is True
+
+
+def _write_preserving_roughcut(project: Path, *, status: str = "valid") -> None:
+    # Clip 2 (sequence 1.5–3 s) is an explicit client preservation; the caption
+    # gap 1.0–2.0 s crosses into it.
+    (project / "04_ROUGHCUT" / "edit_map.json").write_text(
+        json.dumps(
+            {
+                "fps": {"numerator": 30, "denominator": 1},
+                "duration_frames": 90,
+                "clips": [
+                    {"source_file": "s.mkv", "source_in_frame": 0, "source_out_frame": 45,
+                     "timeline_start_frame": 0, "timeline_end_frame": 45, "ordering": 1, "preserve": False},
+                    {"source_file": "s.mkv", "source_in_frame": 90, "source_out_frame": 135,
+                     "timeline_start_frame": 45, "timeline_end_frame": 90, "ordering": 2, "preserve": True},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (project / "03_ANALYSIS").mkdir(exist_ok=True)
+    (project / "03_ANALYSIS" / "instructions.json").write_text(
+        json.dumps(
+            {
+                "edits": [
+                    {"ordering": 1, "action": "keep", "source_in": "0", "source_out": "1.5", "validation_status": "valid"},
+                    {"ordering": 2, "action": "keep", "source_in": "3", "source_out": "4.5", "preserve": True,
+                     "validation_status": status},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_silence_split_keeps_preserved_instruction_range_out_of_split_plan(tmp_path):
+    project, _, _ = _project(tmp_path)
+    _write_preserving_roughcut(project)
+
+    assert _run(project) == 0
+
+    plan = json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text(encoding="utf-8"))
+    assert plan["analysis"]["candidates"] == []
+    protected = plan["analysis"]["protected_candidates"]
+    assert [item["protected_by_orderings"] for item in protected] == [[2]]
+    assert protected[0]["split_api_required"] is False
+    manifest = json.loads((project / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["smart_silence_split"]["protected_candidate_count"] == 1
+    report = (project / "10_REPORTS" / "silence_split_validation.md").read_text(encoding="utf-8")
+    assert "의뢰서 보존 구간으로 제외한 후보" in report
+
+
+def test_silence_split_is_blocked_while_instructions_conflict(tmp_path):
+    project, _, _ = _project(tmp_path)
+    _write_preserving_roughcut(project, status="conflict")
+
+    assert _run(project) == 2
+
+    plan = json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text(encoding="utf-8"))
+    assert plan["validation_status"] == "needs_review"
+    assert plan["analysis"]["blocked"] is True
+    assert plan["analysis"]["candidates"] == []
+    assert plan["analysis"]["issues"][-1]["code"] == "instruction_conflict_unresolved"
+
+
+def test_changed_instructions_invalidate_silence_split_cache(tmp_path):
+    project, _, _ = _project(tmp_path)
+    assert _run(project) == 0
+    _write_preserving_roughcut(project)
+    # The cached analysis must not be reused once preservation changes.
+    with pytest.raises(FileExistsError):
+        _run(project)
+    assert _run(project, "--overwrite") == 0

@@ -59,6 +59,9 @@ class EditDecision:
     mute_audio: bool = False
     interpretation_status: str = "interpreted"
     validation_status: str = "pending"
+    # R3: an explicit client "preserve" request. Automatic cuts such as
+    # Smart Silence candidates must never split or remove inside this range.
+    preserve: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -73,6 +76,7 @@ class EditDecision:
             "padding_before_seconds": str(self.padding_before),
             "padding_after_seconds": str(self.padding_after),
             "mute_audio": self.mute_audio,
+            "preserve": self.preserve,
             "interpretation_status": self.interpretation_status,
             "validation_status": self.validation_status,
         }
@@ -93,6 +97,7 @@ class EditDecision:
             mute_audio=bool(data.get("mute_audio", False)),
             interpretation_status=str(data.get("interpretation_status", "interpreted")),
             validation_status=str(data.get("validation_status", "pending")),
+            preserve=data.get("preserve") is True,
         )
 
 
@@ -143,6 +148,7 @@ class TimelineClip:
     notes: str = ""
     ordering: int = 0
     mute_audio: bool = False
+    preserve: bool = False
 
     @property
     def duration_frames(self) -> int:
@@ -162,4 +168,5 @@ class TimelineClip:
             "notes": self.notes,
             "ordering": self.ordering,
             "mute_audio": self.mute_audio,
+            "preserve": self.preserve,
         }

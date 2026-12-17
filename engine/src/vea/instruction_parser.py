@@ -12,6 +12,7 @@ from .timecode import parse_timecode
 
 _TIME_TOKEN = re.compile(r"(?<![\d:])(?:\d{1,3}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3}|[:;]\d{1,2})?(?![\d:])")
 _RANGE_SEP = re.compile(r"(?:~|〜|～|–|—|\bto\b|\buntil\b|부터|까지)", re.IGNORECASE)
+_CLAUSE_SEP = re.compile(r"[,;/，、；]")
 _MEDIA_SUFFIX = re.compile(r"\.(?:mkv|mp4|mov|mxf|webm|avi)\b", re.IGNORECASE)
 
 _KEEP_WORDS = ("유지", "사용", "포함", "살려", "보존", "keep", "use", "include", "retain")
@@ -28,17 +29,51 @@ _AFTER_PADDING = re.compile(rf"(?:뒤|후)\s*{_PADDING_NUMBER}\s*(?:여유|패�
 _AUDIO_MUTE_WORDS = ("음소거", "소리 끄", "오디오 끄", "mute audio", "mute sound", "mute")
 
 
-def _action(text: str, has_range: bool) -> tuple[str, str]:
+# R3: an explicit "do not cut" request is a preservation instruction, not a
+# deletion. Strip these phrases before looking for delete verbs so that
+# "삭제하지 말고 유지" is not read as "삭제".
+_NEGATED_DELETE = re.compile(
+    r"(?:삭제|제거|제외|빼|자르|잘라|컷)\s*(?:하지|되지|지)?\s*(?:말|마(?:세요|십시오|라)?(?![가-힣])|않|금지|불가)"
+    r"|(?:삭제|제거|제외|컷)\s*(?:없이|금지|불가)"
+    r"|\b(?:do\s+not|don't|never|no)\s+(?:remove|delete|omit|exclude|cut|trim|split)\b",
+    re.IGNORECASE,
+)
+_PRESERVE_WORDS = ("보존", "그대로", "원본 유지", "무음 포함", "무음도 유지", "무음 유지", "preserve", "protect", "as is", "as-is")
+_CONFLICT_ISSUE = "유지(보존)와 삭제 지시가 함께 있어 의도를 확정할 수 없습니다. 검토 전까지 실행을 막습니다."
+
+
+def _intent(text: str) -> tuple[str, bool, bool]:
+    """Return the stripped lowercase text, an explicit-preserve flag, and a negation flag."""
     lower = text.casefold()
-    if any(word in lower for word in _DELETE_WORDS):
-        return "delete", "interpreted"
-    if any(word in lower for word in _CUT_WORDS):
-        return ("cut_at" if not has_range else "unknown"), ("interpreted" if not has_range else "needs_review")
+    negated = bool(_NEGATED_DELETE.search(lower))
+    stripped = _NEGATED_DELETE.sub(" ", lower)
+    preserve = negated or any(word in stripped for word in _PRESERVE_WORDS)
+    return stripped, preserve, negated
+
+
+def _action(text: str, has_range: bool) -> tuple[str, str]:
+    action, interpretation, _preserve, _conflict = _classify(text, has_range)
+    return action, interpretation
+
+
+def _classify(text: str, has_range: bool) -> tuple[str, str, bool, bool]:
+    """Classify one instruction context: (action, interpretation, preserve, conflict)."""
+    lower, preserve, _negated = _intent(text)
+    deletes = any(word in lower for word in _DELETE_WORDS)
     keep_words = tuple(word for word in _KEEP_WORDS if word != "사용")
     explicit_use = re.search(r"(?<![가-힣])사용(?:해|하세요|해주세요|하십시오)?(?![가-힣])", lower)
-    if any(word in lower for word in keep_words) or explicit_use:
-        return "keep", "interpreted"
-    return "unknown", "needs_review"
+    keeps = preserve or any(word in lower for word in keep_words) or bool(explicit_use)
+    if deletes and keeps:
+        # R3: keep/preserve and delete in the same instruction contradict each
+        # other. Never pick one silently.
+        return "unknown", "needs_review", False, True
+    if deletes:
+        return "delete", "interpreted", False, False
+    if any(word in lower for word in _CUT_WORDS) and not preserve:
+        return ("cut_at" if not has_range else "unknown"), ("interpreted" if not has_range else "needs_review"), False, False
+    if keeps:
+        return "keep", "interpreted", preserve, False
+    return "unknown", "needs_review", False, False
 
 
 def _fraction_time(value: Any, fps: FrameRate | None) -> Fraction:
@@ -106,10 +141,26 @@ def _from_structured(
         line = str(row.get("original_instruction") or row.get("instruction") or "")
         row_source = row.get("source_file") or source_file
         action = str(row.get("action") or "").casefold().replace(" ", "_")
-        if action in ("use", "include", "retain"):
+        preserve = False
+        if action in ("preserve", "protect", "keep_as_is"):
+            action, preserve = "keep", True
+        elif action in ("use", "include", "retain"):
             action = "keep"
         elif action in ("remove", "omit", "exclude"):
             action = "delete"
+        conflict = False
+        preserve_value = row.get("preserve", row.get("protected"))
+        if preserve_value is not None and preserve_value != "":
+            try:
+                if _bool_value(preserve_value):
+                    preserve = True
+            except ValueError:
+                result.issues.append(f"행 {order}: preserve 값을 해석하지 못했습니다: {preserve_value!r}")
+                conflict = True
+        if preserve and action in {"delete", "cut_at"}:
+            # R3: "preserve" and "delete/cut" on the same row contradict.
+            result.issues.append(f"행 {order}: {_CONFLICT_ISSUE}")
+            conflict = True
         try:
             start = _fraction_time(row.get("source_in", row.get("in")), fps)
             end_value = row.get("source_out", row.get("out"))
@@ -159,7 +210,9 @@ def _from_structured(
             padding_before=padding_before,
             padding_after=padding_after,
             mute_audio=mute_audio,
-            interpretation_status=interpretation,
+            interpretation_status="needs_review" if conflict else interpretation,
+            validation_status="conflict" if conflict else "pending",
+            preserve=preserve and action == "keep" and not conflict,
         )
         result.edits.append(edit)
     _validate(result, duration)
@@ -236,14 +289,28 @@ def _parse_text(
                 pairs = [(matches[0], matches[1])]
             for pair_index, (left, right) in enumerate(pairs):
                 start_text, end_text = left.group(), right.group()
-                context = line[max(0, left.start() - 40) : min(len(line), right.end() + 80)]
-                action, interpretation = _action(context, has_range=True)
+                # Bound each range's context by its neighbours so that
+                # "A 유지, B 삭제" does not read B's verb into A (R3).
+                lower_bound = pairs[pair_index - 1][1].end() if pair_index else 0
+                upper_bound = pairs[pair_index + 1][0].start() if pair_index + 1 < len(pairs) else len(line)
+                before = list(_CLAUSE_SEP.finditer(line, lower_bound, left.start()))
+                if pair_index and before:
+                    lower_bound = before[-1].end()
+                after = _CLAUSE_SEP.search(line, right.end(), upper_bound)
+                if pair_index + 1 < len(pairs) and after:
+                    upper_bound = after.start()
+                context = line[max(lower_bound, left.start() - 40) : min(upper_bound, right.end() + 80)]
+                action, interpretation, preserve, conflict = _classify(context, has_range=True)
+                if len(pairs) > 1 and action == "unknown" and not conflict:
+                    # "삭제: A, B" applies the shared verb to every range,
+                    # unless the line as a whole is contradictory.
+                    action, interpretation, preserve, conflict = _classify(line, has_range=True)
                 mute_audio = _mutes_audio(context)
-                if action == "unknown" and mute_audio:
+                if action == "unknown" and mute_audio and not conflict:
                     # A clear range-scoped audio mute instruction retains the
                     # video segment and disables its audio in the timeline.
                     action, interpretation = "keep", "interpreted"
-                if action == "unknown" and global_keep:
+                if action == "unknown" and global_keep and not conflict:
                     action, interpretation = "keep", "interpreted"
                 label = line[right.end() :].strip(" \t-–—:：,，.。")
                 label = re.sub(
@@ -257,7 +324,9 @@ def _parse_text(
                 except ValueError as exc:
                     result.issues.append(f"줄 {line_number}: {exc}")
                     continue
-                if action == "unknown":
+                if conflict:
+                    result.issues.append(f"줄 {line_number}: {_CONFLICT_ISSUE}")
+                elif action == "unknown":
                     result.issues.append(f"줄 {line_number}: 구간의 유지/삭제 의도가 불명확합니다. 임의 적용하지 않았습니다.")
                 padding_before, padding_after = _line_padding(line)
                 result.edits.append(
@@ -274,6 +343,8 @@ def _parse_text(
                         padding_after=padding_after,
                         mute_audio=mute_audio,
                         interpretation_status=interpretation,
+                        validation_status="conflict" if conflict else "pending",
+                        preserve=preserve,
                     )
                 )
         else:
@@ -305,12 +376,25 @@ def _parse_text(
     return result
 
 
+BLOCKING_VALIDATION_STATUSES = frozenset({"conflict", "invalid", "invalid_order", "invalid_padding", "out_of_range", "overlap"})
+
+
+def blocking_edits(edits: list[EditDecision]) -> list[EditDecision]:
+    """Edits whose conflict or invalid time range must stop execution until reviewed (R3)."""
+    return [edit for edit in edits if edit.validation_status in BLOCKING_VALIDATION_STATUSES]
+
+
 def _validate(result: InstructionSet, duration: Fraction | None) -> None:
     valid_ranges: list[EditDecision] = []
     seen: set[tuple[Fraction, Fraction | None, str, str | None]] = set()
     seen_orderings: set[int] = set()
     needs_review = False
+    cut_points: list[EditDecision] = []
     for edit in result.edits:
+        if edit.validation_status == "conflict":
+            # Set by the parser when one instruction both keeps and deletes.
+            needs_review = True
+            continue
         if edit.interpretation_status == "needs_review" or edit.action == "unknown":
             needs_review = True
         if edit.ordering <= 0 or edit.ordering in seen_orderings:
@@ -326,6 +410,7 @@ def _validate(result: InstructionSet, duration: Fraction | None) -> None:
                 needs_review = True
             else:
                 edit.validation_status = "valid"
+                cut_points.append(edit)
             continue
         if edit.source_out is None:
             edit.validation_status = "needs_review"
@@ -358,13 +443,46 @@ def _validate(result: InstructionSet, duration: Fraction | None) -> None:
         edit.validation_status = "valid"
         valid_ranges.append(edit)
     ordered = sorted(valid_ranges, key=lambda item: (item.source_file or "", item.source_in, item.source_out or Fraction(0)))
-    for previous, current in zip(ordered, ordered[1:]):
-        previous_end = (previous.source_out or previous.source_in) + previous.padding_after
-        current_start = current.source_in - current.padding_before
-        if previous.source_file == current.source_file and previous_end and current_start < previous_end:
-            previous.validation_status = current.validation_status = "overlap"
-            result.issues.append(f"지시 {previous.ordering}과 {current.ordering}: 앞뒤 여유를 포함한 구간도 겹치는 구간입니다.")
+
+    def effective(edit: EditDecision) -> tuple[Fraction, Fraction]:
+        return edit.source_in - edit.padding_before, (edit.source_out or edit.source_in) + edit.padding_after
+
+    # Compare every pair, not only neighbours: one long range can overlap
+    # several later ranges.
+    for index, previous in enumerate(ordered):
+        for current in ordered[index + 1 :]:
+            if previous.source_file != current.source_file:
+                continue
+            previous_start, previous_end = effective(previous)
+            current_start, current_end = effective(current)
+            if not (current_start < previous_end and previous_start < current_end):
+                continue
             needs_review = True
+            if {previous.action, current.action} == {"keep", "delete"}:
+                # R3: keep/preserve versus delete on the same source time is a
+                # contradiction. Block instead of letting either side win.
+                previous.validation_status = current.validation_status = "conflict"
+                kept = previous if previous.action == "keep" else current
+                kind = "보존" if kept.preserve else "유지"
+                result.issues.append(
+                    f"지시 {previous.ordering}과 {current.ordering}: {kind} 구간과 삭제 구간이 겹쳐 서로 충돌합니다. 검토 전까지 실행을 막습니다."
+                )
+                continue
+            for edit in (previous, current):
+                if edit.validation_status != "conflict":
+                    edit.validation_status = "overlap"
+            result.issues.append(f"지시 {previous.ordering}과 {current.ordering}: 앞뒤 여유를 포함한 구간도 겹치는 구간입니다.")
+    for cut in cut_points:
+        for kept in ordered:
+            if not kept.preserve or kept.action != "keep" or kept.source_file != cut.source_file:
+                continue
+            start, end = effective(kept)
+            if start < cut.source_in < end:
+                cut.validation_status = kept.validation_status = "conflict"
+                result.issues.append(
+                    f"지시 {cut.ordering}: 컷 지점이 보존 지시 {kept.ordering}의 구간 안에 있어 충돌합니다. 검토 전까지 실행을 막습니다."
+                )
+                needs_review = True
     result.interpretation_status = "needs_review" if needs_review else "interpreted"
     result.validation_status = "needs_review" if needs_review else "valid"
 

@@ -531,6 +531,54 @@ def test_xmeml_has_independent_video_and_audio_clips(synthetic_media, tmp_path):
     assert root.findtext(".//sequence/duration") == "45"
 
 
+def test_prepare_blocks_conflicting_instructions_until_reviewed(synthetic_media, tmp_path, capsys):
+    project = tmp_path / "conflict project"
+    code = main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:02 무음 포함 그대로 보존\n00:00:01~00:00:02 삭제\n00:00:02~00:00:03 유지",
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+        ]
+    )
+    assert code == 2
+    # The valid third range must not silently become a partial rough cut.
+    assert not (project / "04_ROUGHCUT" / "edit_map.json").exists()
+    assert not (project / "04_ROUGHCUT" / "roughcut.xml").exists()
+    instructions = json.loads((project / "03_ANALYSIS" / "instructions.json").read_text(encoding="utf-8"))
+    assert [edit["validation_status"] for edit in instructions["edits"]] == ["conflict", "conflict", "valid"]
+    assert instructions["edits"][0]["preserve"] is True
+    checkpoint = json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))
+    assert checkpoint["stages"]["timeline"]["status"] == "needs_review"
+    assert "instruction_conflict" in (project / "10_REPORTS" / "validation.md").read_text(encoding="utf-8")
+    assert "러프컷 생성을 막았습니다" in capsys.readouterr().out
+
+
+def test_prepare_records_preserved_ranges_in_edit_map(synthetic_media, tmp_path):
+    project = tmp_path / "preserve project"
+    code = main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:01 유지\n00:00:01~00:00:02 자르지 말고 그대로 보존",
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+        ]
+    )
+    assert code == 0
+    edit_map = json.loads((project / "04_ROUGHCUT" / "edit_map.json").read_text(encoding="utf-8"))
+    assert [clip["preserve"] for clip in edit_map["clips"]] == [False, True]
+
+
 def test_prepare_builds_manifest_edit_map_audio_and_checkpoint(synthetic_media, tmp_path):
     project = tmp_path / "video project"
     external_config = tmp_path / "local-config.toml"

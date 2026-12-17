@@ -2,6 +2,10 @@
 
 이 문서는 공개 저장소에서 실제 구현·검증된 변경만 기록합니다. 아직 릴리스 태그는 만들지 않았습니다.
 
+## Unreleased — 2026-12-17
+
+- R3 의뢰서와 자동 컷의 충돌 처리(AMO-13): 의뢰문의 명시적 보존(`보존`, `그대로`, `삭제하지 말고`, `컷 금지`, `preserve` 등, 구조화 의뢰문의 `preserve`)을 `instructions.json`과 `edit_map.json`에 `preserve=true`로 기록하고, `silence-split`은 보존 클립과 겹치는 무음 후보를 분할 목록에서 빼 `protected_candidates`로만 남깁니다. UXP 분할 계획도 보존 후보를 거부합니다. 유지·삭제가 함께 있는 지시, 유지/보존과 삭제의 겹침, 보존 구간 안의 컷 지점은 `conflict`로, 역전·범위 초과·겹침 구간과 함께 `prepare`에서 코드 2로 막아 일부 구간만으로 러프컷을 만들지 않습니다. 파서 버전을 올려 기존 해석 캐시를 다시 계산합니다.
+
 ## Unreleased — 2026-12-15
 
 - 삽입된 Premiere TrackItem의 시작·끝을 TickTime tick 정수로 다시 읽는 `premiere-insert-readback.js`와 duration 적용 후 readback 헬퍼를 추가했습니다. 불일치는 `residual_mutation="present"`, 읽기 실패는 `"unknown"` 및 사용자 확인 필요로 fail-closed 보고하며, 합성 호스트 테스트를 추가했습니다. 실제 UXP Adapter 연결과 Windows·Premiere 실기 확인은 대기 중입니다(Issue #22, 위험 근거는 `docs/PREMIERE_INTEGRATION.md`).

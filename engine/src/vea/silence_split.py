@@ -304,6 +304,115 @@ def analyze_caption_gaps(
     }
 
 
+_BLOCKING_INSTRUCTION_STATUSES = frozenset({"conflict", "invalid", "invalid_order", "invalid_padding", "out_of_range", "overlap"})
+
+
+def _block_analysis(analysis: dict[str, Any], issue: dict[str, Any]) -> dict[str, Any]:
+    analysis.setdefault("issues", []).append(issue)
+    analysis.update(status="needs_review", blocked=True, candidate_count=0, candidates=[])
+    return analysis
+
+
+def apply_instruction_guards(
+    analysis: dict[str, Any],
+    *,
+    edit_map: dict[str, Any] | None,
+    instructions: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Apply client instructions to automatic silence candidates (R3).
+
+    An explicit preservation request wins over silence removal: candidates
+    that touch a preserved clip leave the split list and are kept only as a
+    review record. Unresolved instruction conflicts, or preserved ranges that
+    the current edit map does not carry, block the plan until reviewed.
+    """
+    edits = instructions.get("edits", []) if isinstance(instructions, dict) else []
+    if not isinstance(edits, list):
+        edits = []
+    edits = [edit for edit in edits if isinstance(edit, dict)]
+    blocked = [edit for edit in edits if edit.get("validation_status") in _BLOCKING_INSTRUCTION_STATUSES]
+    if blocked:
+        orderings = ", ".join(str(edit.get("ordering")) for edit in blocked)
+        return _block_analysis(
+            analysis,
+            {
+                "code": "instruction_conflict_unresolved",
+                "message": f"의뢰서 지시 {orderings}이(가) 충돌하거나 시간 범위가 잘못되어 무음 후보 적용을 막았습니다. 의뢰문 검토 후 roughcut을 다시 실행하세요.",
+            },
+        )
+    preserved_edits = [
+        edit
+        for edit in edits
+        if edit.get("preserve") is True and edit.get("action") == "keep" and edit.get("validation_status") == "valid"
+    ]
+    clips = (edit_map or {}).get("clips", []) if isinstance(edit_map, dict) else []
+    preserved_clips: list[tuple[int, int, int]] = []
+    for clip in clips if isinstance(clips, list) else []:
+        if not isinstance(clip, dict) or clip.get("preserve") is not True:
+            continue
+        try:
+            preserved_clips.append(
+                (int(clip["timeline_start_frame"]), int(clip["timeline_end_frame"]), int(clip.get("ordering", 0)))
+            )
+        except (KeyError, TypeError, ValueError):
+            return _block_analysis(
+                analysis,
+                {"code": "preserved_clip_unreadable", "message": "보존 클립의 시퀀스 프레임을 읽을 수 없어 무음 후보 적용을 막았습니다."},
+            )
+    if preserved_edits and not preserved_clips:
+        return _block_analysis(
+            analysis,
+            {
+                "code": "preserve_ranges_missing_from_edit_map",
+                "message": "의뢰서의 보존 구간이 현재 edit_map에 없습니다. roughcut을 다시 실행해 보존 구간을 반영하세요.",
+            },
+        )
+    if analysis.get("blocked") or not preserved_clips:
+        analysis.setdefault("protected_candidates", [])
+        analysis.setdefault("protected_candidate_count", 0)
+        return analysis
+    kept: list[dict[str, Any]] = []
+    protected: list[dict[str, Any]] = []
+    for candidate in analysis.get("candidates", []):
+        try:
+            start, end = int(candidate["start_frame"]), int(candidate["end_frame"])
+        except (KeyError, TypeError, ValueError):
+            return _block_analysis(
+                analysis,
+                {"code": "candidate_frames_unreadable", "message": "무음 후보의 프레임을 읽을 수 없어 보존 구간과 비교하지 못했습니다."},
+            )
+        owners = sorted({ordering for clip_start, clip_end, ordering in preserved_clips if start < clip_end and clip_start < end})
+        if not owners:
+            kept.append(candidate)
+            continue
+        protected.append(
+            {
+                **candidate,
+                "validation_status": "protected_by_instruction",
+                "split_api_required": False,
+                "protected_by_instruction": True,
+                "protected_by_orderings": owners,
+                "notes": [
+                    *candidate.get("notes", []),
+                    f"의뢰서 보존 지시 {', '.join(map(str, owners))}이(가) 무음 제거보다 우선해 분할 후보에서 제외했습니다.",
+                ],
+            }
+        )
+    analysis["candidates"] = kept
+    analysis["candidate_count"] = len(kept)
+    analysis["protected_candidates"] = protected
+    analysis["protected_candidate_count"] = len(protected)
+    if protected:
+        analysis.setdefault("issues", []).append(
+            {
+                "code": "instruction_preserve_applied",
+                "count": len(protected),
+                "message": f"의뢰서 보존 구간과 겹치는 무음 후보 {len(protected)}개를 분할하지 않고 검토 기록으로만 남겼습니다.",
+            }
+        )
+    return analysis
+
+
 def read_whisper_json(path: str | Path) -> list[dict[str, Any]]:
     source = Path(path)
     try:

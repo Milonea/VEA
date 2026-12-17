@@ -223,6 +223,7 @@ def _relink_project(
                 notes=str(clip.get("notes", "")),
                 ordering=int(clip.get("ordering", 0)),
                 mute_audio=bool(clip.get("mute_audio", False)),
+                preserve=clip.get("preserve") is True,
             )
         )
     fps_data = edit_map.get("fps", {})
