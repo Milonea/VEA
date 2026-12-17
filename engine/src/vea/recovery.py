@@ -172,9 +172,9 @@ _ENTRIES = [
     ),
     _entry(
         "LICENSE_ACTIVATION_TAMPERED", "error", 3,
-        ("인증 기록이 손상되었습니다", "라이선스 폴더의 activation.json이 없거나 라이선스와 맞지 않습니다.",
+        ("인증 기록이 손상되었습니다", "라이선스 폴더의 installation.json이 손상되었거나 인증 기록이 라이선스와 맞지 않습니다.",
          ["원래 라이선스 파일로 `vea license activate <라이선스 파일>`을 다시 실행합니다(새 인증 기록을 씁니다)."]),
-        ("Activation record is damaged", "activation.json in the license folder is missing or does not match the license.",
+        ("Activation record is damaged", "installation.json in the license folder is damaged, or its activation record does not match the license.",
          ["Run `vea license activate <license file>` again with the original license file (writes a new record)."]),
     ),
     _entry(

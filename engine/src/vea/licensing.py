@@ -39,8 +39,11 @@ KEYRING_SCHEMA = "vea-license-keyring-v1"
 PRODUCT = "vea"
 EDITIONS = ("trial", "standard")
 ENVIRONMENTS = ("production", "sandbox")
-LICENSE_FILE = "license.json"
-ACTIVATION_FILE = "activation.json"
+INSTALLATION_SCHEMA = "vea-license-installation-v1"
+# One file holds the signed license text and its activation record, so a new
+# activation replaces both in a single atomic rename: an interrupted or failed
+# write leaves the previous installation exactly as it was.
+INSTALLATION_FILE = "installation.json"
 SANDBOX_KEYRING_ENV = "VEA_LICENSE_SANDBOX_KEYRING"
 LICENSE_HOME_ENV = "VEA_LICENSE_HOME"
 CLOCK_SKEW = timedelta(minutes=5)
@@ -351,6 +354,30 @@ def _invalid(error: LicenseError, payload: Mapping[str, Any] | None = None) -> L
     return status
 
 
+def _write_installation(path: Path, raw: bytes, record: Mapping[str, Any]) -> None:
+    document = {
+        "schema": INSTALLATION_SCHEMA,
+        "license": raw.decode("utf-8"),
+        "activation": dict(record),
+    }
+    atomic_write_bytes(path, json.dumps(document, ensure_ascii=False, indent=2).encode("utf-8") + b"\n")
+
+
+def _read_installation(path: Path) -> tuple[bytes, dict[str, Any]]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise LicenseError("LICENSE_ACTIVATION_TAMPERED", "인증 설치 파일(installation.json)을 읽을 수 없습니다.") from None
+    if (
+        not isinstance(document, dict)
+        or document.get("schema") != INSTALLATION_SCHEMA
+        or not isinstance(document.get("license"), str)
+        or not isinstance(document.get("activation"), dict)
+    ):
+        raise LicenseError("LICENSE_ACTIVATION_TAMPERED", "인증 설치 파일의 형식이 맞지 않습니다.")
+    return document["license"].encode("utf-8"), document["activation"]
+
+
 def check_installed(
     *,
     home: Path | None = None,
@@ -362,22 +389,17 @@ def check_installed(
     """Re-verify the activated license from local files only (no network)."""
     moment = _now(now)
     folder = home or license_home()
-    license_path, activation_path = folder / LICENSE_FILE, folder / ACTIVATION_FILE
-    if not license_path.is_file():
+    installation_path = folder / INSTALLATION_FILE
+    if not installation_path.is_file():
         return _invalid(LicenseError("LICENSE_MISSING", "인증된 라이선스가 없습니다."))
     payload: dict[str, Any] | None = None
     try:
         trusted = load_keyring() if keyring is None else keyring
-        raw = license_path.read_bytes()
+        raw, activation = _read_installation(installation_path)
         document = parse_document(raw)
         payload = dict(document["payload"])
-        try:
-            activation = json.loads(activation_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise LicenseError("LICENSE_ACTIVATION_TAMPERED", "인증 기록(activation.json)이 없거나 손상되었습니다.") from None
         if (
-            not isinstance(activation, dict)
-            or activation.get("schema") != ACTIVATION_SCHEMA
+            activation.get("schema") != ACTIVATION_SCHEMA
             or activation.get("record_hash") != _record_hash(activation)
             or activation.get("license_sha256") != hashlib.sha256(raw).hexdigest()
             or activation.get("license_id") != payload["license_id"]
@@ -399,7 +421,7 @@ def check_installed(
         updated["last_verified_at"] = format_time(moment)
         updated["record_hash"] = _record_hash(updated)
         try:
-            atomic_write_bytes(activation_path, json.dumps(updated, ensure_ascii=False, indent=2).encode("utf-8") + b"\n")
+            _write_installation(installation_path, raw, updated)
         except OSError:
             pass  # a read-only folder must not block an otherwise valid offline run
     return _status_from_payload(payload, moment)
@@ -442,10 +464,9 @@ def activate(
     }
     record["record_hash"] = _record_hash(record)
     folder.mkdir(parents=True, exist_ok=True)
-    # License first, record second: an interrupted activation leaves a record
-    # mismatch (re-run activate), never a record that vouches for another file.
-    atomic_write_bytes(folder / LICENSE_FILE, raw)
-    atomic_write_bytes(folder / ACTIVATION_FILE, json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8") + b"\n")
+    # License text and record switch together (one atomic rename); on any
+    # failure the previous installation is untouched and stays valid.
+    _write_installation(folder / INSTALLATION_FILE, raw, record)
     return _status_from_payload(payload, moment)
 
 

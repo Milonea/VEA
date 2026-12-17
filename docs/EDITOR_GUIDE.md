@@ -390,7 +390,7 @@ vea project index <PROJECT>
 | `premiere-handoff verify` | 관측 기록, 인계 묶음 | `10_REPORTS/premiere_handoff_verification.json`·`.md` | 확인 없이 교체 |
 | `sample create` | 없음(FFmpeg 시험 신호) | 지정한 새 폴더의 합성 원본·의뢰문·`sample.json`·`README.txt` | 폴더가 비어 있지 않으면 거부 |
 | `diagnostics export` | 환경, 라이선스 상태, 프로젝트의 `checkpoint.json`·`project.json`·`10_REPORTS/validation.json`(전사문은 옵션) | `--output` ZIP 하나 | 동의 없으면 쓰지 않음, 기존 파일 거부. 원본 미디어·의뢰문은 읽지 않음 |
-| `license activate` | 라이선스 파일 | 사용자 라이선스 폴더의 `license.json`·`activation.json` | 검증을 통과한 경우에만 교체. 유효한 구매 라이선스를 시험판으로 바꾸지 않음 |
+| `license activate` | 라이선스 파일 | 사용자 라이선스 폴더의 `installation.json`(서명 문서와 인증 기록 한 파일) | 검증을 통과한 경우에만 한 번의 원자적 교체로 바꿈. 쓰기 실패 시 기존 설치 유지. 유효한 구매 라이선스를 시험판으로 바꾸지 않음 |
 | UXP 패널 | 기준 `.prproj` | `08_PREMIERE`의 새 REVIEW 사본 | 기준본은 Save As로 보존 |
 
 공통으로, 엔진이 정하는 기본 출력 경로는 프로젝트 폴더 안이며, 엔진은 원본 미디어를 지우지 않습니다. ffmpeg 출력은 프로젝트 폴더 안의 임시 파일에 쓴 뒤 교체합니다. 엔진은 `.prproj`를 해시 계산용으로 읽기만 합니다.

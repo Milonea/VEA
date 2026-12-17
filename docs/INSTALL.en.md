@@ -99,8 +99,8 @@ vea diagnostics export --output <diagnostics.zip> --project-dir <project folder>
 
 1. It first lists what is included and excluded. Without consent no file is created (`DIAGNOSTICS_CONSENT_REQUIRED`). Answer `y` in the terminal or pass `--yes` to record consent.
 2. Excluded by default: source video, audio, images and Premiere projects (always), client requests (always), transcripts and subtitles (by default), user name, host name and absolute paths (masked), e-mail addresses (always masked).
-3. Included: an environment summary (OS, Python, VEA version), environment check results, license state (license ID hashed), project stage status and error codes.
-4. If transcripts or real paths are really needed, choose `--include-transcripts` or `--include-paths` yourself. The choice is recorded in the bundle's consent record.
+3. Included: an environment summary (OS, Python, VEA version), environment check results, license state (license ID hashed), project stage names, statuses, error kinds (exception names) and validation issue codes. Error sentences themselves can hold paths or transcript text, so they are left out.
+4. If transcripts are really needed, choose `--include-transcripts` yourself. Even then only `.srt`, `.vtt` and `.json` files directly inside the `07_TRANSCRIPTS` folder are added; client request folders (any letter case) and parsed requests never are. `--include-paths` stops masking transcript file names and user and host names. The choice is recorded in the bundle's consent record.
 5. An existing file with the same name is never overwritten (`DIAGNOSTICS_OUTPUT_EXISTS`).
 
 Check: `diagnostics.json` in the ZIP (contract `vea-diagnostics-bundle-v1`) lists included files with hashes, excluded items and the consent record.
@@ -250,7 +250,7 @@ List every error code with `vea recover --list --lang en`; `vea recover <code> -
 
 ### LICENSE_ACTIVATION_TAMPERED
 
-**Activation record is damaged** — activation.json in the license folder is missing or does not match the license.
+**Activation record is damaged** — installation.json in the license folder is damaged, or its activation record does not match the license.
 
 1. Run `vea license activate <license file>` again with the original license file (writes a new record).
 

@@ -128,11 +128,10 @@ def test_default_bundle_excludes_media_requests_transcripts_and_identifying_path
         "identifying_paths": "redacted_by_default",
         "network": "not_used",
     }
-    # still useful: stage status, error type and placeholders, validation codes
+    # still useful: stage status, exception class only, validation codes
     stage = summary["checkpoint"]["stages"]["transcribe"]
-    assert stage["status"] == "failed" and stage["error"].startswith("FileNotFoundError: <SOURCE>")
-    assert "<EMAIL>" in stage["error"] and "<HOME>" in stage["error"]
-    assert summary["checkpoint"]["errors"][0]["error"] == "OSError: <PROJECT>/05_AUDIO/x.wav"
+    assert (stage["status"], stage["error_type"]) == ("failed", "FileNotFoundError")
+    assert summary["checkpoint"]["errors"] == [{"stage": "transcribe", "at": None, "error_type": "OSError"}]
     assert summary["validation_issues"] == [{"severity": "warning", "code": "subtitle_gap"}]
     assert summary["file_counts"] == {"client_request": 1, "project_file": 3, "source_media": 2, "transcript": 2}
 
@@ -162,10 +161,12 @@ def test_transcripts_and_paths_only_by_explicit_option(tmp_path, project):
     assert manifest["consent"]["options"] == {"include_transcripts": True, "include_paths": False}
 
     output2 = tmp_path / "with-paths.zip"
-    assert main(["diagnostics", "export", "--output", str(output2), "--project-dir", str(project["root"]), "--yes", "--include-paths"]) == 0
+    assert main(["diagnostics", "export", "--output", str(output2), "--project-dir", str(project["root"]), "--yes", "--include-paths", "--include-transcripts"]) == 0
     data = _all_bytes(output2)
-    assert str(project["source"]).encode() in data
-    assert TRANSCRIPT_MARKER.encode() not in data and MEDIA_MARKER not in data
+    # --include-paths keeps real transcript file names; the project summary never carries free text
+    assert b"project/transcripts/07_TRANSCRIPTS/transcript_reviewed.srt" in data
+    assert str(project["source"]).encode() not in data
+    assert MEDIA_MARKER not in data and REQUEST_MARKER.encode() not in data
     assert EMAIL.encode() not in data  # e-mail addresses are masked even with --include-paths
 
 
@@ -220,3 +221,170 @@ def test_classification():
     assert diagnostics.classify(Path("07_TRANSCRIPTS/x.json")) == "transcript"
     assert diagnostics.classify(Path("04_ROUGHCUT/roughcut.srt")) == "transcript"
     assert diagnostics.classify(Path("04_ROUGHCUT/edit_map.json")) == "project_file"
+
+
+# ---------------------------------------------------------------------------
+# review HOLD 1: only fixed stage/status/error-code fields leave the machine
+
+
+def test_free_form_errors_and_spaced_external_paths_never_reach_the_default_zip(tmp_path, project):
+    external = "/Volumes/Ext SSD/Secret Client Show/raw take 03.mov"
+    windows = "E:" + "\\Client Work\\Show Name\\cut 1.mp4"
+    checkpoint = json.loads((project["root"] / "checkpoint.json").read_text(encoding="utf-8"))
+    checkpoint["stages"]["transcribe"]["error"] = (
+        f"RuntimeError: {external} 처리 실패 — '{TRANSCRIPT_MARKER}' / 의뢰: {REQUEST_MARKER} ({windows})"
+    )
+    checkpoint["stages"]["Secret Client stage"] = {"status": "failed", "error": "ValueError: x"}
+    checkpoint["current_stage"] = f"{external}"
+    checkpoint["errors"].append({"stage": "Show Name", "at": "2026-12-01T00:00:00Z", "error": f"{external}: no type"})
+    (project["root"] / "checkpoint.json").write_text(json.dumps(checkpoint), encoding="utf-8")
+    validation = {"issues": [{"severity": f"see {external}", "code": f"bad code {REQUEST_MARKER}"}]}
+    (project["root"] / "10_REPORTS" / "validation.json").write_text(json.dumps(validation), encoding="utf-8")
+
+    code, output = _export(tmp_path, project, "--yes")
+    assert code == 0
+    extracted = tmp_path / "extracted"
+    with zipfile.ZipFile(output) as archive:
+        archive.extractall(extracted)
+    text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(extracted.rglob("*")) if path.is_file())
+    for fragment in (
+        "Ext SSD", "Secret Client", "raw take", "Client Work", "Show Name", "cut 1",
+        TRANSCRIPT_MARKER, REQUEST_MARKER, "처리 실패", "no type", "bad code",
+    ):
+        assert fragment not in text, fragment
+    summary = json.loads((extracted / "project" / "summary.json").read_text(encoding="utf-8"))
+    stages = summary["checkpoint"]["stages"]
+    assert stages["transcribe"]["error_type"] == "RuntimeError"
+    assert "Secret Client stage" not in stages and summary["checkpoint"]["current_stage"] is None
+    assert summary["checkpoint"]["errors"][-1] == {"stage": None, "at": "2026-12-01T00:00:00Z", "error_type": "unclassified"}
+    assert summary["validation_issues"] == [{"severity": "other", "code": None}]
+    # every string value in the summary is a fixed token, timestamp or count key
+    def strings(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                yield key
+                yield from strings(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from strings(child)
+        elif isinstance(value, str):
+            yield value
+    assert all(" " not in item and "/" not in item and "\\" not in item for item in strings(summary))
+
+
+# ---------------------------------------------------------------------------
+# review HOLD 2: client requests stay out even with --include-transcripts
+
+
+def test_include_transcripts_never_exports_client_requests_or_unlisted_files(tmp_path, project):
+    root = project["root"]
+    extras = {
+        "02_instructions/notes.srt": "REQ-LOWER-SRT",
+        "02_Instructions/transcript_request.json": "REQ-MIXED-JSON",
+        "sub/02_INSTRUCTIONS/whisper.vtt": "REQ-NESTED-VTT",
+        "03_ANALYSIS/instructions.json": "REQ-PARSED",
+        "04_ROUGHCUT/roughcut_cut.srt": "SRT-OUTSIDE-TRANSCRIPTS",
+        "07_TRANSCRIPTS/notes.txt": "TXT-IN-TRANSCRIPTS",
+        "07_TRANSCRIPTS/nested/deep.srt": "NESTED-TRANSCRIPT",
+        "07_transcripts/lower.srt": "LOWER-TRANSCRIPT-DIR-OK",
+    }
+    for relative, marker in extras.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(marker, encoding="utf-8")
+
+    code, output = _export(tmp_path, project, "--yes", "--include-transcripts")
+    assert code == 0
+    data = _all_bytes(output)
+    for marker in ("REQ-LOWER-SRT", "REQ-MIXED-JSON", "REQ-NESTED-VTT", "REQ-PARSED", REQUEST_MARKER,
+                   "SRT-OUTSIDE-TRANSCRIPTS", "TXT-IN-TRANSCRIPTS", "NESTED-TRANSCRIPT"):
+        assert marker.encode() not in data, marker
+    assert TRANSCRIPT_MARKER.encode() in data
+    with zipfile.ZipFile(output) as archive:
+        manifest = json.loads(archive.read("diagnostics.json"))
+    excluded = {item["category"]: item["files"] for item in manifest["excluded"]}
+    assert excluded["client_request"] == 5
+    # 07_TRANSCRIPTS/transcript_reviewed.srt is shared; the folder name matches case-insensitively
+    shared = [item["name"] for item in manifest["contents"] if item["category"] == "transcript"]
+    assert len(shared) == 2
+
+
+@pytest.mark.parametrize(
+    "relative, category",
+    [
+        ("02_instructions/a.srt", "client_request"),
+        ("02_Instructions/transcript.json", "client_request"),
+        ("x/02_INSTRUCTIONS/whisper.vtt", "client_request"),
+        ("03_ANALYSIS/instructions.json", "client_request"),
+        ("02_INSTRUCTIONS/request.json", "client_request"),
+        ("07_transcripts/a.json", "transcript"),
+        ("02_instructions/a.mp4", "source_media"),
+    ],
+)
+def test_classification_is_case_insensitive_and_request_first(relative, category):
+    assert diagnostics.classify(Path(relative)) == category
+
+
+def test_exportable_transcripts_are_limited_to_format_and_folder():
+    assert diagnostics.exportable_transcript(Path("07_TRANSCRIPTS/a.srt"))
+    assert diagnostics.exportable_transcript(Path("07_transcripts/b.json"))
+    assert not diagnostics.exportable_transcript(Path("07_TRANSCRIPTS/a.txt"))
+    assert not diagnostics.exportable_transcript(Path("07_TRANSCRIPTS/x/a.srt"))
+    assert not diagnostics.exportable_transcript(Path("04_ROUGHCUT/a.srt"))
+    assert not diagnostics.exportable_transcript(Path("02_instructions/a.srt"))
+
+
+# ---------------------------------------------------------------------------
+# review HOLD 4: no overwrite on volumes without hard links
+
+
+def _plan():
+    return diagnostics.plan_bundle(setup_report={}, license_status={"state": "missing"})
+
+
+def test_fallback_without_hard_links_refuses_a_name_created_after_the_check(tmp_path, monkeypatch):
+    target = tmp_path / "race.zip"
+
+    def link_unsupported_after_race(_src, dst):
+        Path(dst).write_bytes(b"someone else's file")  # appears right after the existence check
+        raise OSError(1, "Operation not permitted (no hard links)")
+
+    monkeypatch.setattr(diagnostics.os, "link", link_unsupported_after_race)
+    with pytest.raises(diagnostics.DiagnosticsError) as error:
+        diagnostics.write_bundle(_plan(), target, consent_method="flag")
+    assert error.value.code == "DIAGNOSTICS_OUTPUT_EXISTS"
+    assert target.read_bytes() == b"someone else's file"
+    assert [path.name for path in tmp_path.iterdir()] == ["race.zip"]  # temp file removed
+
+
+def test_fallback_without_hard_links_writes_a_new_file_exclusively(tmp_path, monkeypatch):
+    def no_links(_src, _dst):
+        raise OSError(1, "Operation not permitted (no hard links)")
+
+    monkeypatch.setattr(diagnostics.os, "link", no_links)
+    target = tmp_path / "fat.zip"
+    result = diagnostics.write_bundle(_plan(), target, consent_method="flag")
+    with zipfile.ZipFile(target) as archive:
+        assert "diagnostics.json" in archive.namelist()
+    assert result["bytes"] == target.stat().st_size
+    assert [path.name for path in tmp_path.iterdir()] == ["fat.zip"]
+
+
+def test_fallback_write_failure_removes_only_its_own_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(diagnostics.os, "link", lambda _s, _d: (_ for _ in ()).throw(OSError(1, "no links")))
+    real_fdopen = diagnostics.os.fdopen
+    calls = {"count": 0}
+
+    def fdopen(fd, *args, **kwargs):
+        calls["count"] += 1
+        handle = real_fdopen(fd, *args, **kwargs)
+        if calls["count"] == 2:  # the exclusive target, not the temp file
+            handle.close()
+            raise OSError(28, "No space left on device (simulated)")
+        return handle
+
+    monkeypatch.setattr(diagnostics.os, "fdopen", fdopen)
+    target = tmp_path / "full.zip"
+    with pytest.raises(OSError):
+        diagnostics.write_bundle(_plan(), target, consent_method="flag")
+    assert list(tmp_path.iterdir()) == []

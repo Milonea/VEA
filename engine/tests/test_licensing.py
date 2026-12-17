@@ -158,19 +158,23 @@ def test_clock_skew_and_last_valid_moment():
 # activation and offline re-verification
 
 
+def _installation(home):
+    return json.loads((home / licensing.INSTALLATION_FILE).read_text(encoding="utf-8"))
+
+
 def test_activation_then_offline_recheck_uses_local_files_only(tmp_path, machine, offline):
     home = tmp_path / "home"
     path = write(tmp_path / "trial.json", issue())
     status = licensing.activate(path, home=home, keyring=keyring(), now=T0)
     assert (status.valid, status.edition, status.days_remaining) == (True, "trial", 14)
-    record = json.loads((home / licensing.ACTIVATION_FILE).read_text(encoding="utf-8"))
+    record = _installation(home)["activation"]
     assert record["license_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     # the record stores only a salted hash of the machine identity
     assert "test-machine-A" not in json.dumps(record)
     path.unlink()  # the original e-mail attachment is not needed after activation
     later = licensing.check_installed(home=home, keyring=keyring(), now=T0 + timedelta(days=3))
     assert later.valid and later.days_remaining == 11
-    record = json.loads((home / licensing.ACTIVATION_FILE).read_text(encoding="utf-8"))
+    record = _installation(home)["activation"]
     assert record["last_verified_at"] == "2026-12-04T09:00:00Z"
 
 
@@ -179,19 +183,25 @@ def test_missing_license_and_activation_record_problems(tmp_path, machine):
     assert licensing.check_installed(home=home, keyring=keyring(), now=T0).code == "LICENSE_MISSING"
     licensing.activate(write(tmp_path / "l.json", issue()), home=home, keyring=keyring(), now=T0)
 
-    record_path = home / licensing.ACTIVATION_FILE
-    original = record_path.read_text(encoding="utf-8")
-    record = json.loads(original)
-    record["last_verified_at"] = "2030-01-01T00:00:00Z"  # edited without fixing the hash
-    record_path.write_text(json.dumps(record), encoding="utf-8")
+    path = home / licensing.INSTALLATION_FILE
+    original = path.read_text(encoding="utf-8")
+    installation = json.loads(original)
+    installation["activation"]["last_verified_at"] = "2030-01-01T00:00:00Z"  # edited without fixing the hash
+    path.write_text(json.dumps(installation), encoding="utf-8")
     assert licensing.check_installed(home=home, keyring=keyring(), now=T0).code == "LICENSE_ACTIVATION_TAMPERED"
-    record_path.unlink()
+    path.write_text("{not json", encoding="utf-8")
     assert licensing.check_installed(home=home, keyring=keyring(), now=T0).code == "LICENSE_ACTIVATION_TAMPERED"
-    record_path.write_text(original, encoding="utf-8")
+    installation = json.loads(original)
+    del installation["activation"]
+    path.write_text(json.dumps(installation), encoding="utf-8")
+    assert licensing.check_installed(home=home, keyring=keyring(), now=T0).code == "LICENSE_ACTIVATION_TAMPERED"
+    path.write_text(original, encoding="utf-8")
     assert licensing.check_installed(home=home, keyring=keyring(), now=T0).valid
 
     # Swapping in another validly signed license still breaks the record link.
-    (home / licensing.LICENSE_FILE).write_text(json.dumps(issue(license_id="trial-9999")), encoding="utf-8")
+    installation = json.loads(original)
+    installation["license"] = json.dumps(issue(license_id="trial-9999"))
+    path.write_text(json.dumps(installation), encoding="utf-8")
     assert licensing.check_installed(home=home, keyring=keyring(), now=T0).code == "LICENSE_ACTIVATION_TAMPERED"
 
 
@@ -245,12 +255,59 @@ def test_expired_trial_upgrade_to_purchase_and_no_downgrade(tmp_path, machine):
 def test_failed_activation_keeps_the_installed_license(tmp_path, machine):
     home = tmp_path / "home"
     licensing.activate(write(tmp_path / "ok.json", issue(edition="standard")), home=home, keyring=keyring(), now=T0)
-    before = {name: (home / name).read_bytes() for name in (licensing.LICENSE_FILE, licensing.ACTIVATION_FILE)}
+    before = {path.name: path.read_bytes() for path in home.iterdir()}
     broken = issue(edition="standard", license_id="standard-0002")
     broken["payload"]["license_id"] = "standard-0003"
     with pytest.raises(licensing.LicenseError):
         licensing.activate(write(tmp_path / "bad.json", broken), home=home, keyring=keyring(), now=T0)
-    assert {name: (home / name).read_bytes() for name in before} == before
+    assert {path.name: path.read_bytes() for path in home.iterdir()} == before
+
+
+def test_write_failure_during_renewal_keeps_the_purchased_installation_valid(tmp_path, machine, monkeypatch, offline):
+    """Review HOLD 3: the new license text and record switch together or not at all."""
+    home = tmp_path / "home"
+    licensing.activate(write(tmp_path / "old.json", issue(edition="standard", max_version="0.9")), home=home, keyring=keyring(), now=T0)
+    before = {path.name: path.read_bytes() for path in home.iterdir()}
+    renewal = write(tmp_path / "new.json", issue(edition="standard", license_id="standard-0002", max_version="1.9"))
+    real_write = licensing.atomic_write_bytes
+    calls = []
+
+    def failing_write(path, payload):
+        calls.append(Path(path).name)
+        raise OSError("disk full (simulated)")
+
+    monkeypatch.setattr(licensing, "atomic_write_bytes", failing_write)
+    with pytest.raises(OSError):
+        licensing.activate(renewal, home=home, keyring=keyring(), now=T0 + timedelta(days=1))
+    assert calls == [licensing.INSTALLATION_FILE]  # a single write carries both parts
+    assert {path.name: path.read_bytes() for path in home.iterdir()} == before
+    monkeypatch.setattr(licensing, "atomic_write_bytes", real_write)
+    status = licensing.check_installed(home=home, keyring=keyring(), now=T0 + timedelta(days=2))
+    assert (status.valid, status.license_id) == (True, "standard-0001")
+    # the renewal succeeds once the disk recovers, and both parts move together
+    assert licensing.activate(renewal, home=home, keyring=keyring(), now=T0 + timedelta(days=3)).license_id == "standard-0002"
+    installation = _installation(home)
+    assert json.loads(installation["license"])["payload"]["license_id"] == installation["activation"]["license_id"] == "standard-0002"
+
+
+def test_interrupted_rename_leaves_previous_installation(tmp_path, machine, monkeypatch):
+    home = tmp_path / "home"
+    licensing.activate(write(tmp_path / "old.json", issue(edition="standard")), home=home, keyring=keyring(), now=T0)
+    before = (home / licensing.INSTALLATION_FILE).read_bytes()
+    import vea.checkpoint as checkpoint_module
+
+    def crash(_src, _dst):
+        raise OSError("power loss before rename (simulated)")
+
+    monkeypatch.setattr(checkpoint_module.os, "replace", crash)
+    with pytest.raises(OSError):
+        licensing.activate(write(tmp_path / "new.json", issue(edition="standard", license_id="standard-0002")), home=home, keyring=keyring(), now=T0)
+    monkeypatch.undo()
+    machine_id = "test-machine-A"
+    monkeypatch.setattr(licensing, "_machine_identifier", lambda: machine_id)
+    assert (home / licensing.INSTALLATION_FILE).read_bytes() == before
+    assert [path.name for path in home.iterdir()] == [licensing.INSTALLATION_FILE]  # temp file cleaned up
+    assert licensing.check_installed(home=home, keyring=keyring(), now=T0).license_id == "standard-0001"
 
 
 # ---------------------------------------------------------------------------

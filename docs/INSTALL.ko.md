@@ -99,8 +99,8 @@ vea diagnostics export --output <진단.zip> --project-dir <프로젝트 폴더>
 
 1. 먼저 포함·제외 목록을 보여 줍니다. 동의하지 않으면 파일을 만들지 않습니다(`DIAGNOSTICS_CONSENT_REQUIRED`). 터미널에서 `y`로 답하거나 `--yes`를 붙이면 동의한 것으로 기록합니다.
 2. 기본 제외: 원본 영상·음성·이미지·Premiere 프로젝트(항상 제외), 의뢰문(항상 제외), 전사문·자막(기본 제외), 사용자 이름·호스트 이름·절대 경로(가림 처리), 이메일 주소(항상 가림).
-3. 포함: 환경 요약(OS·Python·VEA 버전), 환경 검사 결과, 라이선스 상태(라이선스 ID는 해시), 프로젝트 단계 상태와 오류 코드.
-4. 전사문이나 실제 경로가 꼭 필요하면 `--include-transcripts`, `--include-paths`로 직접 고릅니다. 이 선택도 진단 파일의 동의 기록에 남습니다.
+3. 포함: 환경 요약(OS·Python·VEA 버전), 환경 검사 결과, 라이선스 상태(라이선스 ID는 해시), 프로젝트 단계 이름·상태·오류 종류(예외 이름)와 검증 이슈 코드. 오류 문장 자체는 경로나 전사문을 담을 수 있어 넣지 않습니다.
+4. 전사문이 꼭 필요하면 `--include-transcripts`로 직접 고릅니다. 이때도 `07_TRANSCRIPTS` 폴더 바로 아래의 `.srt`·`.vtt`·`.json`만 들어가고, 의뢰문 폴더(대소문자 무관)와 해석된 의뢰문은 들어가지 않습니다. `--include-paths`는 전사 파일 이름과 사용자·호스트 이름을 가리지 않습니다. 이 선택도 진단 파일의 동의 기록에 남습니다.
 5. 같은 이름의 파일이 있으면 덮어쓰지 않습니다(`DIAGNOSTICS_OUTPUT_EXISTS`).
 
 확인: ZIP 안의 `diagnostics.json`(계약 `vea-diagnostics-bundle-v1`)에 포함 파일 목록·해시, 제외 항목, 동의 기록이 있습니다.
@@ -250,7 +250,7 @@ vea diagnostics export --output <진단.zip> --project-dir <프로젝트 폴더>
 
 ### LICENSE_ACTIVATION_TAMPERED
 
-**인증 기록이 손상되었습니다** — 라이선스 폴더의 activation.json이 없거나 라이선스와 맞지 않습니다.
+**인증 기록이 손상되었습니다** — 라이선스 폴더의 installation.json이 손상되었거나 인증 기록이 라이선스와 맞지 않습니다.
 
 1. 원래 라이선스 파일로 `vea license activate <라이선스 파일>`을 다시 실행합니다(새 인증 기록을 씁니다).
 

@@ -7,8 +7,12 @@ sends it themselves.
 
 Excluded by default:
 - source media and editor project files: never included, no option;
-- client request text (``02_INSTRUCTIONS``): never included;
-- transcripts and subtitles: only with ``--include-transcripts``;
+- client request text (``02_INSTRUCTIONS`` in any letter case, parsed
+  ``instructions.json``): never included;
+- transcripts and subtitles: only with ``--include-transcripts``, and only
+  ``.srt``/``.vtt``/``.json`` directly inside ``07_TRANSCRIPTS``;
+- free-form error text: never included; the project summary keeps fixed
+  stage names, statuses, timestamps and exception class names only;
 - identifying paths, user name, host name: replaced with placeholders unless
   ``--include-paths``; e-mail addresses are always replaced.
 """
@@ -31,6 +35,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from . import __version__
+from .checkpoint import STAGE_STATUSES
 
 SCHEMA = "vea-diagnostics-bundle-v1"
 MANIFEST_NAME = "diagnostics.json"
@@ -43,6 +48,16 @@ MEDIA_SUFFIXES = {
 TRANSCRIPT_SUFFIXES = {".srt", ".vtt", ".ass", ".ssa"}
 TRANSCRIPT_DIRS = {"07_TRANSCRIPTS", "06_TRANSCRIPTS", "transcripts"}
 CLIENT_REQUEST_DIRS = {"02_INSTRUCTIONS"}
+_CLIENT_REQUEST_DIRS_FOLDED = {item.casefold() for item in CLIENT_REQUEST_DIRS}
+_TRANSCRIPT_DIRS_FOLDED = {item.casefold() for item in TRANSCRIPT_DIRS}
+# Parsed requests (03_ANALYSIS/instructions.json) and request copies hold client text too.
+_CLIENT_REQUEST_NAMES = ("client_request", "instructions", "request.")
+EXPORTABLE_TRANSCRIPT_DIR = "07_TRANSCRIPTS"
+EXPORTABLE_TRANSCRIPT_SUFFIXES = {".srt", ".vtt", ".json"}
+_SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_ERROR_TYPE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]{0,63})(?::|$)")
+_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+ISSUE_SEVERITIES = {"error", "warning", "info"}
 MAX_TRANSCRIPT_BYTES = 5 * 1024 * 1024
 _ZIP_DATE = (2020, 1, 1, 0, 0, 0)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -139,18 +154,34 @@ def _safe_host() -> str:
 
 
 def classify(relative: Path) -> str:
+    """Category of a project file; the most private category wins.
+
+    Folder names are compared case-insensitively so ``02_instructions`` on a
+    case-insensitive volume is still a client request, and client requests
+    are decided before any transcript rule.
+    """
     suffix = relative.suffix.casefold()
-    parts = relative.parts
+    folders = [part.casefold() for part in relative.parts[:-1]]
+    name = relative.name.casefold()
     if suffix in MEDIA_SUFFIXES:
         return "source_media"
-    if parts and parts[0] in CLIENT_REQUEST_DIRS:
+    if any(folder in _CLIENT_REQUEST_DIRS_FOLDED for folder in folders) or name.startswith(_CLIENT_REQUEST_NAMES):
         return "client_request"
-    if suffix in TRANSCRIPT_SUFFIXES or (parts and parts[0] in TRANSCRIPT_DIRS):
+    if suffix in TRANSCRIPT_SUFFIXES or any(folder in _TRANSCRIPT_DIRS_FOLDED for folder in folders):
         return "transcript"
-    name = relative.name.casefold()
     if "transcript" in name or "whisper" in name or name.startswith("subtitle"):
         return "transcript"
     return "project_file"
+
+
+def exportable_transcript(relative: Path) -> bool:
+    """Only transcript formats directly inside the transcript folder can be shared."""
+    return (
+        classify(relative) == "transcript"
+        and len(relative.parts) == 2
+        and relative.parts[0].casefold() == EXPORTABLE_TRANSCRIPT_DIR.casefold()
+        and relative.suffix.casefold() in EXPORTABLE_TRANSCRIPT_SUFFIXES
+    )
 
 
 def _read_json(path: Path) -> Any:
@@ -160,29 +191,53 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def _project_summary(project: Path, redactor: Redactor, categories: Mapping[str, int]) -> dict[str, Any]:
+def _token(value: Any) -> str | None:
+    """A fixed identifier (stage, status, code) or None; never free text."""
+    return value if isinstance(value, str) and _SAFE_TOKEN.match(value) else None
+
+
+def _timestamp(value: Any) -> str | None:
+    return value if isinstance(value, str) and _TIMESTAMP.match(value) else None
+
+
+def _error_type(value: Any) -> str | None:
+    """Keep only the exception class name of ``"TypeName: message"``."""
+    if not value:
+        return None
+    match = _ERROR_TYPE.match(str(value))
+    return match.group(1) if match else "unclassified"
+
+
+def _project_summary(project: Path, categories: Mapping[str, int]) -> dict[str, Any]:
+    """Shareable project state: fixed stages, statuses and error codes only.
+
+    Checkpoint errors are stored as free exception text (paths, file names,
+    quoted transcript or request text), so none of that text is copied: only
+    the exception class name survives.
+    """
     summary: dict[str, Any] = {"file_counts": dict(sorted(categories.items()))}
     checkpoint = _read_json(project / "checkpoint.json")
     if isinstance(checkpoint, Mapping):
         stages = checkpoint.get("stages") if isinstance(checkpoint.get("stages"), Mapping) else {}
+        status = lambda value: value if value in STAGE_STATUSES else ("other" if value else None)  # noqa: E731
         summary["checkpoint"] = {
-            "version": checkpoint.get("version"),
-            "current_stage": checkpoint.get("current_stage"),
+            "version": checkpoint.get("version") if isinstance(checkpoint.get("version"), int) else None,
+            "current_stage": _token(checkpoint.get("current_stage")),
             "stages": {
-                str(name): {
-                    "status": stage.get("status"),
-                    "started_at": stage.get("started_at"),
-                    "finished_at": stage.get("finished_at"),
-                    "error": redactor.text(str(stage["error"])) if stage.get("error") else None,
+                name: {
+                    "status": status(stage.get("status")),
+                    "started_at": _timestamp(stage.get("started_at")),
+                    "finished_at": _timestamp(stage.get("finished_at")),
+                    "error_type": _error_type(stage.get("error")),
                 }
-                for name, stage in stages.items()
-                if isinstance(stage, Mapping)
+                for name, stage in ((_token(key), value) for key, value in stages.items())
+                if name is not None and isinstance(stage, Mapping)
             },
             "errors": [
                 {
-                    "stage": item.get("stage"),
-                    "at": item.get("at"),
-                    "error": redactor.text(str(item.get("error"))),
+                    "stage": _token(item.get("stage")),
+                    "at": _timestamp(item.get("at")),
+                    "error_type": _error_type(item.get("error")),
                 }
                 for item in (checkpoint.get("errors") or [])[-20:]
                 if isinstance(item, Mapping)
@@ -192,16 +247,23 @@ def _project_summary(project: Path, redactor: Redactor, categories: Mapping[str,
     if isinstance(validation, Mapping):
         # Issue messages can quote transcript text; keep only severity and code.
         summary["validation_issues"] = [
-            {"severity": issue.get("severity"), "code": issue.get("code")}
+            {
+                "severity": issue.get("severity") if issue.get("severity") in ISSUE_SEVERITIES else "other",
+                "code": _token(issue.get("code")),
+            }
             for issue in validation.get("issues") or []
             if isinstance(issue, Mapping)
         ]
     project_info = _read_json(project / "project.json")
     if isinstance(project_info, Mapping):
         summary["project"] = {
-            "schema_version": project_info.get("schema_version"),
-            "project_structure_version": project_info.get("project_structure_version"),
-            "progress_status": project_info.get("progress_status"),
+            "schema_version": project_info.get("schema_version") if isinstance(project_info.get("schema_version"), int) else None,
+            "project_structure_version": (
+                project_info.get("project_structure_version")
+                if isinstance(project_info.get("project_structure_version"), int)
+                else None
+            ),
+            "progress_status": _token(project_info.get("progress_status")),
         }
     return summary
 
@@ -283,13 +345,17 @@ def plan_bundle(
         counts: dict[str, int] = {}
         for relative, category in files:
             counts[category] = counts.get(category, 0) + 1
-        add("project/summary.json", "project_summary", _project_summary(project, redactor, counts))
+        add("project/summary.json", "project_summary", _project_summary(project, counts))
         for relative, category in files:
             if category in {"source_media", "client_request"}:
                 excluded[category]["files"] += 1
             elif category == "transcript":
                 path = project / relative
-                if not include_transcripts or path.stat().st_size > MAX_TRANSCRIPT_BYTES:
+                if (
+                    not include_transcripts
+                    or not exportable_transcript(relative)
+                    or path.stat().st_size > MAX_TRANSCRIPT_BYTES
+                ):
                     excluded["transcript"]["files"] += 1
                     continue
                 if include_paths:
@@ -339,6 +405,26 @@ def _build_zip(plan: BundlePlan, *, consent: Mapping[str, Any], created_at: date
     return buffer.getvalue()
 
 
+def _write_exclusive(target: Path, payload: bytes) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, flags, 0o600)
+    except FileExistsError:
+        raise DiagnosticsError("DIAGNOSTICS_OUTPUT_EXISTS", "같은 이름의 파일이 이미 있습니다.") from None
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        # Only the file this call created is removed; nothing else had that name.
+        try:
+            os.unlink(target)
+        except OSError:
+            pass
+        raise
+
+
 def write_bundle(
     plan: BundlePlan,
     output: str | Path,
@@ -373,9 +459,9 @@ def write_bundle(
         except FileExistsError:
             raise DiagnosticsError("DIAGNOSTICS_OUTPUT_EXISTS", "같은 이름의 파일이 이미 있습니다.") from None
         except OSError:
-            if target.exists():
-                raise DiagnosticsError("DIAGNOSTICS_OUTPUT_EXISTS", "같은 이름의 파일이 이미 있습니다.") from None
-            os.replace(temporary, target)  # file systems without hard links (FAT/exFAT)
+            # No hard links (FAT/exFAT): reserve the name with an exclusive
+            # create, which the OS refuses atomically if anything appeared there.
+            _write_exclusive(target, payload)
     finally:
         try:
             os.unlink(temporary)
