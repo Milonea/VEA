@@ -260,6 +260,13 @@ List every error code with `vea recover --list --lang en`; `vea recover <code> -
 
 1. Nothing to do. Check the purchased license with `vea license status`.
 
+### LICENSE_INSTALL_BUSY
+
+**Another VEA run is writing the license** — A license activation or check is running in another window or job. The installed license is unchanged.
+
+1. Wait until the other VEA run finishes.
+2. Run `vea license activate <license file>` again.
+
 ### SAMPLE_TARGET_NOT_EMPTY
 
 **Sample folder is not empty** — To avoid overwriting files, only a new or empty folder is used.

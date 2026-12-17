@@ -129,10 +129,11 @@ def test_default_bundle_excludes_media_requests_transcripts_and_identifying_path
         "network": "not_used",
     }
     # still useful: stage status, exception class only, validation codes
-    stage = summary["checkpoint"]["stages"]["transcribe"]
-    assert (stage["status"], stage["error_type"]) == ("failed", "FileNotFoundError")
-    assert summary["checkpoint"]["errors"] == [{"stage": "transcribe", "at": None, "error_type": "OSError"}]
-    assert summary["validation_issues"] == [{"severity": "warning", "code": "subtitle_gap"}]
+    stages = {item["stage"]: item for item in summary["checkpoint"]["stages"]}
+    # "transcribe" alone is not a stage VEA writes, so it is not shared by name
+    assert set(stages) == {"media_probe"} and summary["checkpoint"]["unlisted_stages"] == 1
+    assert summary["checkpoint"]["errors"] == [{"stage": None, "at": None, "error_type": "OSError"}]
+    assert summary["validation_issues"] == [{"severity": "warning", "code": "other"}]
     assert summary["file_counts"] == {"client_request": 1, "project_file": 3, "source_media": 2, "transcript": 2}
 
 
@@ -231,7 +232,8 @@ def test_free_form_errors_and_spaced_external_paths_never_reach_the_default_zip(
     external = "/Volumes/Ext SSD/Secret Client Show/raw take 03.mov"
     windows = "E:" + "\\Client Work\\Show Name\\cut 1.mp4"
     checkpoint = json.loads((project["root"] / "checkpoint.json").read_text(encoding="utf-8"))
-    checkpoint["stages"]["transcribe"]["error"] = (
+    checkpoint["stages"]["transcribe_chunk_0001"] = {"status": "failed", "error": None}
+    checkpoint["stages"]["transcribe_chunk_0001"]["error"] = (
         f"RuntimeError: {external} 처리 실패 — '{TRANSCRIPT_MARKER}' / 의뢰: {REQUEST_MARKER} ({windows})"
     )
     checkpoint["stages"]["Secret Client stage"] = {"status": "failed", "error": "ValueError: x"}
@@ -253,11 +255,11 @@ def test_free_form_errors_and_spaced_external_paths_never_reach_the_default_zip(
     ):
         assert fragment not in text, fragment
     summary = json.loads((extracted / "project" / "summary.json").read_text(encoding="utf-8"))
-    stages = summary["checkpoint"]["stages"]
-    assert stages["transcribe"]["error_type"] == "RuntimeError"
+    stages = {item["stage"]: item for item in summary["checkpoint"]["stages"]}
+    assert stages["transcribe_chunk_0001"]["error_type"] == "RuntimeError"
     assert "Secret Client stage" not in stages and summary["checkpoint"]["current_stage"] is None
-    assert summary["checkpoint"]["errors"][-1] == {"stage": None, "at": "2026-12-01T00:00:00Z", "error_type": "unclassified"}
-    assert summary["validation_issues"] == [{"severity": "other", "code": None}]
+    assert summary["checkpoint"]["errors"][-1] == {"stage": None, "at": "2026-12-01T00:00:00Z", "error_type": "other"}
+    assert summary["validation_issues"] == [{"severity": "other", "code": "other"}]
     # every string value in the summary is a fixed token, timestamp or count key
     def strings(value):
         if isinstance(value, dict):
@@ -388,3 +390,68 @@ def test_fallback_write_failure_removes_only_its_own_file(tmp_path, monkeypatch)
     with pytest.raises(OSError):
         diagnostics.write_bundle(_plan(), target, consent_method="flag")
     assert list(tmp_path.iterdir()) == []
+
+
+# ---------------------------------------------------------------------------
+# review HOLD (2nd): damaged checkpoints and unlisted names
+
+
+def test_damaged_checkpoint_values_do_not_stop_the_export(tmp_path, project):
+    root = project["root"]
+    checkpoint = {
+        "version": "1",
+        "current_stage": ["media_probe"],
+        "stages": {
+            "media_probe": {"status": [], "started_at": 5, "finished_at": {"x": 1}, "error": ["boom"]},
+            "xml_export": {"status": {"a": 1}, "error": 42},
+            "audio_roughcut": "not a mapping",
+            "AcmeClient2026": {"status": "completed"},
+            "ProjectX7": {"status": "failed", "error": "AcmeClient2026Error: leaked"},
+            "transcribe_AcmeClient2026_chunk_0003": {"status": "completed", "error": None},
+            "glossary_revert_0123456789ab": {"status": "skipped"},
+        },
+        "errors": {"not": "a list"},
+    }
+    (root / "checkpoint.json").write_text(json.dumps(checkpoint), encoding="utf-8")
+    (root / "10_REPORTS" / "validation.json").write_text(
+        json.dumps({"issues": [{"severity": [], "code": {"x": 1}}, {"severity": "error", "code": "AcmeClient2026"}, "junk"]}),
+        encoding="utf-8",
+    )
+    (root / "project.json").write_text(json.dumps({"schema_version": True, "progress_status": ["prepared"]}), encoding="utf-8")
+
+    code, output = _export(tmp_path, project, "--yes")
+    assert code == 0
+    data = _all_bytes(output)
+    for marker in (b"AcmeClient2026", b"ProjectX7", b"leaked", b"boom"):
+        assert marker not in data, marker
+    with zipfile.ZipFile(output) as archive:
+        summary = json.loads(archive.read("project/summary.json"))
+    stages = {item["stage"]: item for item in summary["checkpoint"]["stages"]}
+    assert set(stages) == {"media_probe", "xml_export", "transcribe_named_chunk_0003", "glossary_revert"}
+    assert stages["media_probe"] == {"stage": "media_probe", "status": "other", "started_at": None, "finished_at": None, "error_type": "other"}
+    assert stages["xml_export"]["status"] == "other" and stages["xml_export"]["error_type"] == "other"
+    assert stages["glossary_revert"]["status"] == "skipped"
+    assert summary["checkpoint"]["unlisted_stages"] == 3
+    assert summary["checkpoint"]["version"] is None and summary["checkpoint"]["current_stage"] is None
+    assert summary["checkpoint"]["errors"] == []
+    assert summary["validation_issues"] == [{"severity": "other", "code": "other"}, {"severity": "error", "code": "other"}]
+    assert summary["project"] == {"schema_version": None, "project_structure_version": None, "progress_status": "other"}
+
+
+def test_allowlists_cover_what_vea_writes():
+    import re as _re
+
+    source_root = REPOSITORY_ROOT / "engine" / "src" / "vea"
+    written_stages, written_codes = set(), set()
+    for module in source_root.glob("*.py"):
+        text = module.read_text(encoding="utf-8")
+        written_stages.update(_re.findall(r'checkpoint\.(?:start|complete|fail)\(\s*"([a-z_]+)"', text))
+        written_codes.update(_re.findall(r'ValidationIssue\(\s*"[a-z_]+",\s*"([a-z_]+)"', text, _re.S))
+    written_stages.update(f"{name}_disk_preflight" for name in ("prepare", "audio", "handoff"))
+    assert written_stages and written_stages <= diagnostics.KNOWN_STAGES
+    assert written_codes and written_codes <= diagnostics.KNOWN_ISSUE_CODES
+    for name in ("transcribe_chunk_0007", "transcribe_custom_name_chunk_0007", "glossary_revert_0123456789ab"):
+        assert diagnostics._stage_name(name) is not None
+    assert diagnostics._stage_name("transcribe_chunk_7") is None
+    assert diagnostics._error_type("MediaToolError: x") == "MediaToolError"
+    assert diagnostics._error_type("AcmeClient: x") == "other"

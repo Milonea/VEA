@@ -19,6 +19,7 @@ Excluded by default:
 
 from __future__ import annotations
 
+import builtins
 import getpass
 import hashlib
 import io
@@ -54,10 +55,8 @@ _TRANSCRIPT_DIRS_FOLDED = {item.casefold() for item in TRANSCRIPT_DIRS}
 _CLIENT_REQUEST_NAMES = ("client_request", "instructions", "request.")
 EXPORTABLE_TRANSCRIPT_DIR = "07_TRANSCRIPTS"
 EXPORTABLE_TRANSCRIPT_SUFFIXES = {".srt", ".vtt", ".json"}
-_SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _ERROR_TYPE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]{0,63})(?::|$)")
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
-ISSUE_SEVERITIES = {"error", "warning", "info"}
 MAX_TRANSCRIPT_BYTES = 5 * 1024 * 1024
 _ZIP_DATE = (2020, 1, 1, 0, 0, 0)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -191,9 +190,66 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def _token(value: Any) -> str | None:
-    """A fixed identifier (stage, status, code) or None; never free text."""
-    return value if isinstance(value, str) and _SAFE_TOKEN.match(value) else None
+# Allowlists: only values VEA itself writes are shared; anything else (a
+# hand-edited or corrupted file, a name built from user text) is dropped or
+# reported as "other", never copied.
+KNOWN_STAGES = frozenset({
+    "media_probe", "media_preflight", "audio_previews", "instruction_parse", "timeline",
+    "xml_export", "audio_roughcut", "handoff", "relink", "silence_split_analysis",
+    "vfr_conversion", "silence_split_review", "prepare_disk_preflight", "audio_disk_preflight", "handoff_disk_preflight",
+})
+# Stage names with a variable part: the variable part may come from user text,
+# so it is replaced by a fixed label.
+_STAGE_PATTERNS = (
+    (re.compile(r"^transcribe_chunk_(\d{4})$"), "transcribe_chunk_{0}"),
+    (re.compile(r"^transcribe_.+_chunk_(\d{4})$"), "transcribe_named_chunk_{0}"),
+    (re.compile(r"^glossary_revert_[0-9a-f]{12}$"), "glossary_revert"),
+)
+KNOWN_ISSUE_CODES = frozenset({
+    "instruction_ambiguity", "instruction_conflict", "invalid_instruction_json", "invalid_manifest",
+    "invalid_manifest_asset", "invalid_manifest_assets", "invalid_project_json", "invalid_xml",
+    "invalid_xml_root", "manifest_asset_hash_mismatch", "manifest_asset_hash_missing",
+    "manifest_asset_missing", "manifest_asset_size_mismatch", "manifest_asset_unreadable",
+    "manifest_missing", "manifest_path_escape", "missing_required_file", "no_resolved_ranges",
+    "no_video_clips", "possible_vfr", "relink_content_not_verified", "voice_duration_mismatch",
+    "voice_probe_failed", "voice_roughcut_not_generated", "voice_track_unselected", "xml_not_generated",
+    # media preflight diagnostics copied into validation reports
+    "audio_metadata_incomplete", "audio_preview_failed", "audio_track_empty", "audio_tracks_missing",
+    "ffmpeg_missing", "frame_rate_missing", "video_decode_failed", "video_stream_missing",
+})
+ISSUE_SEVERITIES = frozenset({"error", "warning", "needs_review", "info"})
+PROGRESS_STATUSES = frozenset({
+    "initialized", "in_progress", "preparing", "prepared", "prepared_needs_review",
+    "transcription_complete_review_pending", "premiere_review_pending",
+})
+KNOWN_ERROR_TYPES = frozenset(
+    {name for name, value in vars(builtins).items() if isinstance(value, type) and issubclass(value, BaseException)}
+    | {
+        "AmbiguousWorkspaceError", "BackendUnavailableError", "ClientProfileError", "ConfigError",
+        "DiagnosticsError", "HandoffError", "HardLinkUnsupportedError", "LicenseError", "MediaToolError",
+        "RelinkError", "SampleError", "TimelineError", "TimelineExportError", "WorkspaceError",
+        "WorkspaceNotFoundError", "CalledProcessError", "TimeoutExpired", "JSONDecodeError",
+    }
+)
+
+
+def _allowed(value: Any, allowed: frozenset[str]) -> str | None:
+    """Type-checked allowlist lookup: absent → None, anything unknown → "other"."""
+    if value is None:
+        return None
+    return value if isinstance(value, str) and value in allowed else "other"
+
+
+def _stage_name(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if value in KNOWN_STAGES:
+        return value
+    for pattern, label in _STAGE_PATTERNS:
+        match = pattern.match(value)
+        if match:
+            return label.format(*match.groups())
+    return None
 
 
 def _timestamp(value: Any) -> str | None:
@@ -201,69 +257,79 @@ def _timestamp(value: Any) -> str | None:
 
 
 def _error_type(value: Any) -> str | None:
-    """Keep only the exception class name of ``"TypeName: message"``."""
+    """Keep only a known exception class name from ``"TypeName: message"``."""
     if not value:
         return None
-    match = _ERROR_TYPE.match(str(value))
-    return match.group(1) if match else "unclassified"
+    match = _ERROR_TYPE.match(value) if isinstance(value, str) else None
+    if match and match.group(1) in KNOWN_ERROR_TYPES:
+        return match.group(1)
+    return "other"
 
 
 def _project_summary(project: Path, categories: Mapping[str, int]) -> dict[str, Any]:
-    """Shareable project state: fixed stages, statuses and error codes only.
+    """Shareable project state: allowlisted stages, statuses and codes only.
 
     Checkpoint errors are stored as free exception text (paths, file names,
     quoted transcript or request text), so none of that text is copied: only
-    the exception class name survives.
+    a known exception class name survives. Malformed values (wrong types,
+    unknown names) are dropped or reported as "other" so a damaged project
+    still produces a bundle.
     """
     summary: dict[str, Any] = {"file_counts": dict(sorted(categories.items()))}
     checkpoint = _read_json(project / "checkpoint.json")
     if isinstance(checkpoint, Mapping):
-        stages = checkpoint.get("stages") if isinstance(checkpoint.get("stages"), Mapping) else {}
-        status = lambda value: value if value in STAGE_STATUSES else ("other" if value else None)  # noqa: E731
-        summary["checkpoint"] = {
-            "version": checkpoint.get("version") if isinstance(checkpoint.get("version"), int) else None,
-            "current_stage": _token(checkpoint.get("current_stage")),
-            "stages": {
-                name: {
-                    "status": status(stage.get("status")),
+        raw_stages = checkpoint.get("stages") if isinstance(checkpoint.get("stages"), Mapping) else {}
+        stages: list[dict[str, Any]] = []
+        unlisted = 0
+        for key, stage in raw_stages.items():
+            name = _stage_name(key)
+            if name is None or not isinstance(stage, Mapping):
+                unlisted += 1
+                continue
+            stages.append(
+                {
+                    "stage": name,
+                    "status": _allowed(stage.get("status"), STAGE_STATUSES),
                     "started_at": _timestamp(stage.get("started_at")),
                     "finished_at": _timestamp(stage.get("finished_at")),
                     "error_type": _error_type(stage.get("error")),
                 }
-                for name, stage in ((_token(key), value) for key, value in stages.items())
-                if name is not None and isinstance(stage, Mapping)
-            },
+            )
+        errors = checkpoint.get("errors") if isinstance(checkpoint.get("errors"), list) else []
+        summary["checkpoint"] = {
+            "version": checkpoint.get("version") if type(checkpoint.get("version")) is int else None,
+            "current_stage": _stage_name(checkpoint.get("current_stage")),
+            "stages": stages,
+            "unlisted_stages": unlisted,
             "errors": [
                 {
-                    "stage": _token(item.get("stage")),
+                    "stage": _stage_name(item.get("stage")),
                     "at": _timestamp(item.get("at")),
                     "error_type": _error_type(item.get("error")),
                 }
-                for item in (checkpoint.get("errors") or [])[-20:]
+                for item in errors[-20:]
                 if isinstance(item, Mapping)
             ],
         }
     validation = _read_json(project / "10_REPORTS" / "validation.json")
     if isinstance(validation, Mapping):
+        issues = validation.get("issues") if isinstance(validation.get("issues"), list) else []
         # Issue messages can quote transcript text; keep only severity and code.
         summary["validation_issues"] = [
             {
-                "severity": issue.get("severity") if issue.get("severity") in ISSUE_SEVERITIES else "other",
-                "code": _token(issue.get("code")),
+                "severity": _allowed(issue.get("severity"), ISSUE_SEVERITIES),
+                "code": _allowed(issue.get("code"), KNOWN_ISSUE_CODES),
             }
-            for issue in validation.get("issues") or []
+            for issue in issues
             if isinstance(issue, Mapping)
         ]
     project_info = _read_json(project / "project.json")
     if isinstance(project_info, Mapping):
+        integer = lambda value: value if type(value) is int else None  # noqa: E731
         summary["project"] = {
-            "schema_version": project_info.get("schema_version") if isinstance(project_info.get("schema_version"), int) else None,
-            "project_structure_version": (
-                project_info.get("project_structure_version")
-                if isinstance(project_info.get("project_structure_version"), int)
-                else None
-            ),
-            "progress_status": _token(project_info.get("progress_status")),
+            "schema_version": integer(project_info.get("schema_version")),
+            "project_structure_version": integer(project_info.get("project_structure_version")),
+            "progress_status": _allowed(project_info.get("progress_status"), PROGRESS_STATUSES),
         }
     return summary
 

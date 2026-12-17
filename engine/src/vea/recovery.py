@@ -184,6 +184,13 @@ _ENTRIES = [
         ("A purchased license is not replaced by a trial", "A valid purchased license is already activated.",
          ["Nothing to do. Check the purchased license with `vea license status`."]),
     ),
+    _entry(
+        "LICENSE_INSTALL_BUSY", "error", 3,
+        ("다른 VEA 실행이 라이선스를 쓰고 있습니다", "다른 창이나 작업에서 라이선스 인증 또는 확인이 진행 중입니다. 설치된 라이선스는 바뀌지 않았습니다.",
+         ["다른 VEA 실행이 끝날 때까지 기다립니다.", "`vea license activate <라이선스 파일>`을 다시 실행합니다."]),
+        ("Another VEA run is writing the license", "A license activation or check is running in another window or job. The installed license is unchanged.",
+         ["Wait until the other VEA run finishes.", "Run `vea license activate <license file>` again."]),
+    ),
     # --- sample project and diagnostics ---------------------------------------
     _entry(
         "SAMPLE_TARGET_NOT_EMPTY", "error", 2,

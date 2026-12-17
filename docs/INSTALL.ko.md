@@ -260,6 +260,13 @@ vea diagnostics export --output <진단.zip> --project-dir <프로젝트 폴더>
 
 1. 추가 작업이 필요 없습니다. `vea license status`로 구매 라이선스 상태를 확인합니다.
 
+### LICENSE_INSTALL_BUSY
+
+**다른 VEA 실행이 라이선스를 쓰고 있습니다** — 다른 창이나 작업에서 라이선스 인증 또는 확인이 진행 중입니다. 설치된 라이선스는 바뀌지 않았습니다.
+
+1. 다른 VEA 실행이 끝날 때까지 기다립니다.
+2. `vea license activate <라이선스 파일>`을 다시 실행합니다.
+
 ### SAMPLE_TARGET_NOT_EMPTY
 
 **샘플 폴더가 비어 있지 않습니다** — 기존 파일을 덮어쓰지 않기 위해 비어 있거나 없는 폴더만 사용합니다.

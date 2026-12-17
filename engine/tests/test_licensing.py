@@ -306,7 +306,7 @@ def test_interrupted_rename_leaves_previous_installation(tmp_path, machine, monk
     machine_id = "test-machine-A"
     monkeypatch.setattr(licensing, "_machine_identifier", lambda: machine_id)
     assert (home / licensing.INSTALLATION_FILE).read_bytes() == before
-    assert [path.name for path in home.iterdir()] == [licensing.INSTALLATION_FILE]  # temp file cleaned up
+    assert sorted(path.name for path in home.iterdir()) == [licensing.INSTALLATION_LOCK_FILE, licensing.INSTALLATION_FILE]  # temp file cleaned up
     assert licensing.check_installed(home=home, keyring=keyring(), now=T0).license_id == "standard-0001"
 
 
@@ -394,3 +394,50 @@ def test_license_status_json_and_error_exit_codes(tmp_path, release_build, machi
     sandbox = write(tmp_path / "s.json", issue(environment="sandbox"))
     assert main(["license", "activate", str(sandbox)]) == 3  # release build ignores sandbox keys
     assert "LICENSE_UNTRUSTED_KEY" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# review HOLD (2nd): a stale status check must not undo a finished purchase activation
+
+
+def test_trial_status_check_racing_a_purchase_does_not_restore_the_trial(tmp_path, machine, monkeypatch):
+    home = tmp_path / "home"
+    licensing.activate(write(tmp_path / "trial.json", issue()), home=home, keyring=keyring(), now=T0)
+    purchased = write(tmp_path / "standard.json", issue(edition="standard", license_id="standard-0001"))
+    fired = []
+
+    def purchase_completes_meanwhile(_path):
+        # The status check has verified the trial; the purchase lands before it records.
+        if not fired:
+            fired.append(True)
+            licensing.activate(purchased, home=home, keyring=keyring(), now=T0 + timedelta(days=2))
+
+    monkeypatch.setattr(licensing, "_before_record_update", purchase_completes_meanwhile)
+    stale = licensing.check_installed(home=home, keyring=keyring(), now=T0 + timedelta(days=3))
+    assert fired and stale.edition == "trial"  # the result it already computed
+    monkeypatch.setattr(licensing, "_before_record_update", lambda _path: None)
+
+    installation = _installation(home)
+    assert json.loads(installation["license"])["payload"]["license_id"] == "standard-0001"
+    assert installation["activation"]["license_id"] == "standard-0001"
+    # later offline checks keep returning the purchase
+    later = licensing.check_installed(home=home, keyring=keyring(), now=T0 + timedelta(days=30))
+    assert (later.valid, later.edition, later.license_id) == (True, "standard", "standard-0001")
+
+
+def test_record_update_and_activation_share_one_lock(tmp_path, machine, monkeypatch):
+    home = tmp_path / "home"
+    licensing.activate(write(tmp_path / "trial.json", issue()), home=home, keyring=keyring(), now=T0)
+    before = (home / licensing.INSTALLATION_FILE).read_bytes()
+    monkeypatch.setattr(licensing, "INSTALLATION_LOCK_TIMEOUT_SECONDS", 0.1)
+    with licensing._installation_lock(home):
+        # an activation waiting on the lock gives up with its own recovery code
+        with pytest.raises(licensing.LicenseError) as error:
+            licensing.activate(write(tmp_path / "std.json", issue(edition="standard")), home=home, keyring=keyring(), now=T0)
+        assert error.value.code == "LICENSE_INSTALL_BUSY"
+        # a status check still answers, but skips its write instead of racing
+        status = licensing.check_installed(home=home, keyring=keyring(), now=T0 + timedelta(days=1))
+        assert status.valid
+    assert (home / licensing.INSTALLATION_FILE).read_bytes() == before
+    licensing.check_installed(home=home, keyring=keyring(), now=T0 + timedelta(days=1))
+    assert _installation(home)["activation"]["last_verified_at"] == "2026-12-02T09:00:00Z"

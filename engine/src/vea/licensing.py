@@ -22,11 +22,13 @@ import os
 import platform
 import re
 import sys
+import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from . import __version__
 from . import distribution_build
@@ -44,6 +46,10 @@ INSTALLATION_SCHEMA = "vea-license-installation-v1"
 # activation replaces both in a single atomic rename: an interrupted or failed
 # write leaves the previous installation exactly as it was.
 INSTALLATION_FILE = "installation.json"
+# Activation and the last-verified update are read-modify-write steps on the
+# same file; this OS lock serializes them across processes.
+INSTALLATION_LOCK_FILE = ".installation.lock"
+INSTALLATION_LOCK_TIMEOUT_SECONDS = 10.0
 SANDBOX_KEYRING_ENV = "VEA_LICENSE_SANDBOX_KEYRING"
 LICENSE_HOME_ENV = "VEA_LICENSE_HOME"
 CLOCK_SKEW = timedelta(minutes=5)
@@ -354,6 +360,71 @@ def _invalid(error: LicenseError, payload: Mapping[str, Any] | None = None) -> L
     return status
 
 
+class InstallationBusy(Exception):
+    """Another VEA process holds the license installation lock."""
+
+
+@contextmanager
+def _installation_lock(folder: Path, timeout: float = INSTALLATION_LOCK_TIMEOUT_SECONDS) -> Iterator[None]:
+    """OS advisory lock (flock / msvcrt.locking); released by the OS if the process dies."""
+    folder.mkdir(parents=True, exist_ok=True)
+    handle = open(folder / INSTALLATION_LOCK_FILE, "a+b")
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise InstallationBusy() from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+def _record_last_verified(path: Path, raw: bytes, verified: Mapping[str, Any], moment: datetime) -> None:
+    """Advance last_verified_at only if the installation is still the one verified.
+
+    Re-read under the lock: if an activation replaced the license in the
+    meantime, this (older) check must not write its license text back.
+    """
+    try:
+        with _installation_lock(path.parent, timeout=1.0):
+            try:
+                current_raw, current = _read_installation(path)
+            except LicenseError:
+                return
+            if current_raw != raw or current.get("record_hash") != verified.get("record_hash"):
+                return
+            updated = dict(current)
+            updated["last_verified_at"] = format_time(moment)
+            updated["record_hash"] = _record_hash(updated)
+            _write_installation(path, current_raw, updated)
+    except (InstallationBusy, OSError):
+        pass  # a busy or read-only folder must not block an otherwise valid offline run
+
+
 def _write_installation(path: Path, raw: bytes, record: Mapping[str, Any]) -> None:
     document = {
         "schema": INSTALLATION_SCHEMA,
@@ -376,6 +447,10 @@ def _read_installation(path: Path) -> tuple[bytes, dict[str, Any]]:
     ):
         raise LicenseError("LICENSE_ACTIVATION_TAMPERED", "인증 설치 파일의 형식이 맞지 않습니다.")
     return document["license"].encode("utf-8"), document["activation"]
+
+
+def _before_record_update(_path: Path) -> None:
+    """Test seam: runs between verification and the last-verified update."""
 
 
 def check_installed(
@@ -417,13 +492,8 @@ def check_installed(
     except LicenseError as error:
         return _invalid(error, payload)
     if record and moment > last_seen:
-        updated = dict(activation)
-        updated["last_verified_at"] = format_time(moment)
-        updated["record_hash"] = _record_hash(updated)
-        try:
-            _write_installation(installation_path, raw, updated)
-        except OSError:
-            pass  # a read-only folder must not block an otherwise valid offline run
+        _before_record_update(installation_path)
+        _record_last_verified(installation_path, raw, activation, moment)
     return _status_from_payload(payload, moment)
 
 
@@ -445,28 +515,32 @@ def activate(
         raise LicenseError("LICENSE_FILE_INVALID", "라이선스 파일을 읽을 수 없습니다.") from None
     document = parse_document(raw)
     payload = verify_document(document, keyring=trusted, now=moment, version=version)
-    current = check_installed(home=folder, keyring=trusted, now=moment, version=version, record=False)
-    if (
-        current.valid
-        and current.edition == "standard"
-        and payload["edition"] == "trial"
-        and current.license_id != payload["license_id"]
-    ):
-        raise LicenseError("LICENSE_DOWNGRADE_REFUSED", "구매 라이선스가 유효하므로 시험판으로 바꾸지 않습니다.")
-    record: dict[str, Any] = {
-        "schema": ACTIVATION_SCHEMA,
-        "license_id": payload["license_id"],
-        "license_sha256": hashlib.sha256(raw).hexdigest(),
-        "machine_binding": machine_binding(payload["license_id"]),
-        "activated_at": format_time(moment),
-        "last_verified_at": format_time(moment),
-        "activated_with_version": version,
-    }
-    record["record_hash"] = _record_hash(record)
-    folder.mkdir(parents=True, exist_ok=True)
-    # License text and record switch together (one atomic rename); on any
-    # failure the previous installation is untouched and stays valid.
-    _write_installation(folder / INSTALLATION_FILE, raw, record)
+    try:
+        with _installation_lock(folder):
+            current = check_installed(home=folder, keyring=trusted, now=moment, version=version, record=False)
+            if (
+                current.valid
+                and current.edition == "standard"
+                and payload["edition"] == "trial"
+                and current.license_id != payload["license_id"]
+            ):
+                raise LicenseError("LICENSE_DOWNGRADE_REFUSED", "구매 라이선스가 유효하므로 시험판으로 바꾸지 않습니다.")
+            record: dict[str, Any] = {
+                "schema": ACTIVATION_SCHEMA,
+                "license_id": payload["license_id"],
+                "license_sha256": hashlib.sha256(raw).hexdigest(),
+                "machine_binding": machine_binding(payload["license_id"]),
+                "activated_at": format_time(moment),
+                "last_verified_at": format_time(moment),
+                "activated_with_version": version,
+            }
+            record["record_hash"] = _record_hash(record)
+            folder.mkdir(parents=True, exist_ok=True)
+            # License text and record switch together (one atomic rename); on any
+            # failure the previous installation is untouched and stays valid.
+            _write_installation(folder / INSTALLATION_FILE, raw, record)
+    except InstallationBusy:
+        raise LicenseError("LICENSE_INSTALL_BUSY", "다른 VEA 실행이 라이선스 설치를 쓰고 있습니다.") from None
     return _status_from_payload(payload, moment)
 
 
