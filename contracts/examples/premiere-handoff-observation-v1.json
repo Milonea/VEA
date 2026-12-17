@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "approval_id": "plan-0123456789abcdef0123.1a2b3c4d",
+  "plan_id": "plan-0123456789abcdef0123",
+  "binding_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "environment": {
+    "premiere_version": "Premiere Pro 26.0 (build 0)",
+    "os": "macOS 27.2 (Apple Silicon)",
+    "machine": "validation workstation",
+    "vea_version": "0.1.0"
+  },
+  "input": {
+    "source_identifier": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "xml_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+    "srt_sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+  },
+  "checkpoints": [
+    { "id": "cut-first", "video_source_frame": 0, "audio_source_frame": 0, "subtitle_start_frame": 0, "subtitle_end_frame": 24 },
+    { "id": "cut-middle", "video_source_frame": 45, "audio_source_frame": 45, "subtitle_start_frame": 30, "subtitle_end_frame": 54 },
+    { "id": "cut-last", "video_source_frame": 75, "audio_source_frame": 76, "subtitle_start_frame": null, "subtitle_end_frame": null }
+  ],
+  "track_order": [
+    { "track": "V1", "source": "video" },
+    { "track": "A1", "source": "audio", "source_audio_ordinal": 0, "enabled": true },
+    { "track": "A2", "source": "audio", "source_audio_ordinal": 1, "enabled": false }
+  ],
+  "mute_ranges": [
+    { "track": "A2", "start_frame": 0, "end_frame": 60 }
+  ],
+  "reproduction": [
+    "vea premiere-handoff build <PROJECT>",
+    "Premiere: File > Import roughcut.xml, then import roughcut_cut.srt onto the new sequence",
+    "Read the source frame in the Source Monitor at each checkpoint and the caption in/out frames"
+  ],
+  "evidence": [
+    { "label": "Checkpoint screenshots (private evidence store)", "link": "evidence://r5/run-01/screenshots" }
+  ]
+}

@@ -22,6 +22,7 @@
 - [ ] Windows CPU/CUDA 전사, 대용량·장시간 처리, checkpoint 재개(체크리스트 S·H 단계)
 - [ ] Premiere UXP 패널 설치, REVIEW 사본, 버전 등록, Persistent Token, MOGRT, XML(체크리스트 P 단계)
 - [ ] 외장 Workspace macOS↔Windows 교차 재개(체크리스트 W 단계), Apple Silicon 8GB
+- [ ] R5 인계 묶음(`vea premiere-handoff`)의 실제 Premiere 가져오기와 검사점 1프레임 이내·트랙 순서·음소거 범위 대조(체크리스트 5A 단계)
 - [ ] `export-timeline-ir` 하드 링크 공개: Windows NTFS·FAT/exFAT 동작(macOS FAT 거부는 확인됨)
 
 ## 수동 단계로 유지 (Premiere 27.0 API 부재)
