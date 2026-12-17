@@ -124,6 +124,26 @@ def test_overlapping_corrections_can_be_reverted_together() -> None:
     assert [item["status"] for item in updated] == ["reverted", "reverted"]
 
 
+def test_revert_tracks_original_locations_when_terms_repeat_after_exclusion() -> None:
+    segments = [SubtitleSegment(start=0.0, end=1.0, text="A B")]
+    corrections = apply_glossary_corrections(
+        segments,
+        [
+            {"before": "A", "after": "X", "term": "첫째", "rule": "첫째 규칙"},
+            {"before": "B", "after": "A", "term": "둘째", "rule": "둘째 규칙"},
+            {"before": "A", "after": "C", "term": "셋째", "rule": "셋째 규칙"},
+        ],
+        source_identity="repeated-term-after-exclusion",
+    )
+    assert segments[0].text == "X C"
+
+    result, updated = revert_glossary_corrections(segments, corrections, [corrections[0]["id"]])
+
+    assert result[0].text == "A C"
+    assert segments[0].text == "X C"
+    assert [item["status"] for item in updated] == ["reverted", "applied", "applied"]
+
+
 def test_individual_revert_targets_the_correct_duplicate_term() -> None:
     segments = [SubtitleSegment(start=0.0, end=1.0, text="단어, 단어")]
     corrections = apply_glossary_corrections(

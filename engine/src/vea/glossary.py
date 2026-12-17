@@ -156,6 +156,8 @@ def apply_glossary_corrections(
                         "after": text,
                         "before_term": before_term,
                         "after_term": after_term,
+                        "before_start": start,
+                        "before_end": end,
                         "before_occurrence": occurrence,
                         "after_occurrence": after_occurrence,
                         "status": "applied",
@@ -212,33 +214,84 @@ def revert_glossary_corrections(
         strict: bool,
     ) -> tuple[str, dict[str, str]]:
         text = source_text
+        original_text = source_text
+        # Map each character in the original correction timeline to its current
+        # position in the rebuilt text. Removed corrections leave unmapped
+        # replacement characters, so later rules cannot drift onto a different
+        # identical term after an earlier edit is excluded.
+        original_to_current: list[int | None] = list(range(len(source_text)))
         statuses: dict[str, str] = {}
         for record in sorted(records, key=lambda item: int(item.get("sequence", 0))):
             record_id = str(record["id"])
             status = str(record.get("status", "applied"))
-            if record_id in excluded:
-                statuses[record_id] = "reverted"
-                continue
-            if status != "applied":
-                statuses[record_id] = status
-                continue
             try:
                 before_term = str(record["before_term"])
                 after_term = str(record["after_term"])
-                occurrence = int(record["before_occurrence"])
+                record_before = record["before"]
+                if not isinstance(record_before, str) or record_before != original_text:
+                    raise ValueError("교정 기록의 변경 전 문장이 순서와 일치하지 않습니다.")
+                raw_start = record.get("before_start")
+                if isinstance(raw_start, int) and not isinstance(raw_start, bool):
+                    start = raw_start
+                elif raw_start is None:
+                    occurrence = int(record["before_occurrence"])
+                    matches = list(re.finditer(re.escape(before_term), original_text))
+                    if occurrence < 0 or occurrence >= len(matches):
+                        raise ValueError("교정 기록의 원문 위치가 유효하지 않습니다.")
+                    start = matches[occurrence].start()
+                else:
+                    raise ValueError("교정 기록의 원문 위치가 유효하지 않습니다.")
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError("교정 기록에 원문 위치 정보가 없어 취소할 수 없습니다.") from exc
-            if not before_term or occurrence < 0:
+            if not before_term or start < 0 or start + len(before_term) > len(original_text):
                 raise ValueError("교정 기록의 원문 위치가 유효하지 않아 취소할 수 없습니다.")
-            matches = list(re.finditer(re.escape(before_term), text))
-            if occurrence >= len(matches):
-                if strict:
-                    raise ValueError(f"교정 {record_id}를 원본 교정 기록에서 재현할 수 없습니다.")
-                statuses[record_id] = "not_reapplied"
-                continue
-            start, end = matches[occurrence].span()
-            text = text[:start] + after_term + text[end:]
-            statuses[record_id] = "applied"
+            end = start + len(before_term)
+            if original_text[start:end] != before_term:
+                raise ValueError(f"교정 {record_id}의 기록된 원문 범위가 일치하지 않습니다.")
+            raw_end = record.get("before_end")
+            if raw_end is not None and (
+                not isinstance(raw_end, int) or isinstance(raw_end, bool) or raw_end != end
+            ):
+                raise ValueError(f"교정 {record_id}의 기록된 종료 위치가 일치하지 않습니다.")
+
+            apply_record = status == "applied" and record_id not in excluded
+            target_start: int | None = None
+            if apply_record:
+                mapped = original_to_current[start:end]
+                if mapped and all(position is not None for position in mapped):
+                    positions = [int(position) for position in mapped]
+                    if positions == list(range(positions[0], positions[0] + len(positions))):
+                        candidate = positions[0]
+                        if text[candidate : candidate + len(before_term)] == before_term:
+                            target_start = candidate
+                if target_start is None:
+                    if strict:
+                        raise ValueError(f"교정 {record_id}의 대상 위치를 현재 문장에서 안전하게 재현할 수 없습니다.")
+                    statuses[record_id] = "not_reapplied"
+                    apply_record = False
+
+            if apply_record and target_start is not None:
+                text = text[:target_start] + after_term + text[target_start + len(before_term) :]
+                statuses[record_id] = "applied"
+                current_delta = len(after_term) - len(before_term)
+                replacement_map: list[int | None] = list(
+                    range(target_start, target_start + len(after_term))
+                )
+            else:
+                if record_id in excluded:
+                    statuses[record_id] = "reverted"
+                elif status != "applied":
+                    statuses[record_id] = status
+                current_delta = 0
+                replacement_map = [None] * len(after_term)
+
+            suffix = original_to_current[end:]
+            if current_delta:
+                suffix = [position + current_delta if position is not None else None for position in suffix]
+            original_to_current = original_to_current[:start] + replacement_map + suffix
+            original_text = original_text[:start] + after_term + original_text[end:]
+            if record.get("after") != original_text:
+                raise ValueError(f"교정 {record_id}의 변경 후 기록이 재현되지 않습니다.")
         return text, statuses
 
     # Reconstruct and compare the current transcript first. If a person edited
