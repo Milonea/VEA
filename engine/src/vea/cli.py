@@ -719,11 +719,6 @@ def _persist_audio_selection(root: Path, selection: dict[str, Any]) -> None:
     """Write the current split choice to project metadata and its legacy path."""
     target = root / "03_ANALYSIS" / "voice_selection.json"
     atomic_write_json(target, selection)
-    tracks_path = root / "03_ANALYSIS" / "tracks.json"
-    if tracks_path.is_file():
-        tracks = _json_read(tracks_path)
-        tracks["audio_selection"] = selection
-        atomic_write_json(tracks_path, tracks)
     project_path = root / "project.json"
     if project_path.is_file():
         metadata = _json_read(project_path)
@@ -942,7 +937,16 @@ def _command_prepare(args: argparse.Namespace) -> int:
         args.sample_rate = int(project_settings.get("audio_sample_rate", 48000))
     if args.crossfade_ms is None:
         args.crossfade_ms = int(project_settings.get("audio_crossfade_ms", 5))
-    args.hash_media = bool(args.hash_media or project_settings.get("hash_media", False))
+    resume_hash_media_policy = getattr(args, "resume_hash_media_policy", None)
+    if isinstance(resume_hash_media_policy, bool):
+        # Resume the fingerprint policy recorded with the original request. A
+        # newer default must not turn a legacy stat fingerprint into a new
+        # SHA-256 fingerprint before its saved audio selection is validated.
+        if bool(args.hash_media) and not resume_hash_media_policy:
+            print("재개는 저장된 입력 지문 정책을 유지합니다. hash_media 전환은 적용하지 않았습니다.")
+        args.hash_media = resume_hash_media_policy
+    else:
+        args.hash_media = bool(args.hash_media or project_settings.get("hash_media", True))
     args.include_source = bool(args.include_source or project_settings.get("copy_source_to_package", False))
     if args.fps is None:
         args.fps = project_settings.get("sequence_fps")
@@ -1040,6 +1044,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
     }
     atomic_write_json(info_path, media.to_dict())
     atomic_write_json(tracks_path, tracks_data)
+    checkpoint.complete("media_probe", {"audio_stream_count": len(media.audio_streams), "duration": media.duration})
     _print_media_summary(media)
 
     cfr_conversion = _load_cfr_conversion_map(source, project_dir)
@@ -1157,11 +1162,16 @@ def _command_prepare(args: argparse.Namespace) -> int:
             f"원본 FPS({source_rate.value})와 시퀀스 FPS({fps.value})가 다릅니다. "
             "VEA 0.1은 두 프레임레이트가 같은 소스만 지원합니다. 소스와 같은 FPS를 사용하거나 먼저 CFR 변환본을 준비하세요."
         )
+    if selection["selected_by_user"] or transcribe_selected or output_selected:
+        # Persist the split R1 choice before parser/timeline work can be
+        # interrupted, so resume does not silently lose a reviewed selection.
+        _persist_audio_selection(project_dir, selection)
     instructions_path = project_dir / "03_ANALYSIS" / "instructions.json"
     parse_signature = canonical_hash(
         {
             "instruction_text": instruction_text,
             "source_file": str(source),
+            "source_fingerprint": source_fp,
             "fps": fps.to_json(),
             "duration_seconds": str(Fraction(str(media.duration))),
             "parser_version": 5,
@@ -1269,6 +1279,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
             "edits": [edit.to_dict() for edit in parsed.edits],
             "fps": fps.to_json(),
             "output_audio_global_stream_indexes": output_selected,
+            "sequence_name": title,
             "format": "xmeml-v5-sequence-format-audio-links-v4",
         }
     )
@@ -1294,11 +1305,12 @@ def _command_prepare(args: argparse.Namespace) -> int:
     )
 
     if transcribe_selected:
+        voice_tracks_path = project_dir / "05_AUDIO" / "voice_tracks.json"
         audio_outputs = [
             project_dir / "05_AUDIO" / f"voice_stream_{audio.audio_ordinal:02d}_global_{audio.global_index}.wav"
             for audio in media.audio_streams
             if audio.global_index in transcribe_selected
-        ] + [project_dir / "05_AUDIO" / "roughcut_voice.wav"]
+        ] + [project_dir / "05_AUDIO" / "roughcut_voice.wav", voice_tracks_path]
         audio_signature = canonical_hash(
             {
                 "source": source_fp,
@@ -1322,7 +1334,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
                 )
                 track_data = _json_read(project_dir / "03_ANALYSIS" / "tracks.json")
                 atomic_write_json(
-                    project_dir / "05_AUDIO" / "voice_tracks.json",
+                    voice_tracks_path,
                     {
                         "schema_version": 1,
                         "transcribe_global_stream_indexes": transcribe_selected,
@@ -1406,7 +1418,7 @@ def _command_audio(args: argparse.Namespace) -> int:
         args.sample_rate = int(project_settings.get("audio_sample_rate", 48000))
     if args.crossfade_ms is None:
         args.crossfade_ms = int(project_settings.get("audio_crossfade_ms", 5))
-    args.hash_media = bool(args.hash_media or project_settings.get("hash_media", False))
+    args.hash_media = bool(args.hash_media or project_settings.get("hash_media", True))
     media, clips, fps = _load_project_media(root)
     transcribe_override = getattr(args, "transcribe_streams", None)
     legacy_streams = getattr(args, "streams", None)
@@ -1468,6 +1480,8 @@ def _command_audio(args: argparse.Namespace) -> int:
 
 def _command_handoff(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
+    config = _load_config(None, root)
+    args.hash_media = bool(args.hash_media or config.get("project", {}).get("hash_media", True))
     media, clips, fps = _load_project_media(root)
     if args.include_source:
         _run_disk_preflight(
@@ -2608,12 +2622,28 @@ def _command_premiere_video_only_xml(args: argparse.Namespace) -> int:
     return 0
 
 
+def _saved_hash_media_policy(root: Path, request: dict[str, Any]) -> bool | None:
+    value = request.get("hash_media")
+    if isinstance(value, bool):
+        return value
+    try:
+        metadata = _json_read(root / "project.json")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+    source_fingerprint = metadata.get("source_fingerprint") if isinstance(metadata, dict) else None
+    hash_mode = source_fingerprint.get("hash_mode") if isinstance(source_fingerprint, dict) else None
+    if hash_mode in {"stat", "sha256"}:
+        return hash_mode == "sha256"
+    return None
+
+
 def _command_resume(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
     request_path = root / "02_INSTRUCTIONS" / "request.json"
     if not request_path.is_file():
         raise FileNotFoundError("재개할 요청 정보가 없습니다. vea prepare부터 실행하세요.")
     request = _json_read(request_path)
+    resume_hash_media_policy = _saved_hash_media_policy(root, request)
     if args.transcribe:
         transcribe_args = argparse.Namespace(
             project_dir=str(root),
@@ -2648,6 +2678,7 @@ def _command_resume(args: argparse.Namespace) -> int:
         fps=request.get("fps"),
         include_source=bool(request.get("include_source", False)),
         hash_media=bool(args.hash_media or request.get("hash_media", False)),
+        resume_hash_media_policy=resume_hash_media_policy,
         sample_rate=args.sample_rate,
         crossfade_ms=args.crossfade_ms,
         audio_streams=None,
@@ -2673,6 +2704,7 @@ def _command_roughcut(args: argparse.Namespace) -> int:
         fps=request.get("fps"),
         include_source=bool(request.get("include_source", False)),
         hash_media=bool(args.hash_media or request.get("hash_media", False)),
+        resume_hash_media_policy=_saved_hash_media_policy(root, request),
         sample_rate=None,
         crossfade_ms=None,
         audio_streams=None,
@@ -2906,7 +2938,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--sample-rate", type=int)
         command.add_argument("--crossfade-ms", type=int)
         command.add_argument("--include-source", action="store_true", help="원본 영상의 사본을 프로젝트에 포함")
-        command.add_argument("--hash-media", action="store_true", help="대용량 원본 전체 SHA-256 계산")
+        command.add_argument("--hash-media", action="store_true", help="대용량 원본 전체 SHA-256 계산 (기본 설정도 SHA-256)")
         command.add_argument("--config", help="TOML 설정 파일")
 
     command = sub.add_parser("receive", help="외주 원본과 의뢰문 접수 후 준비")

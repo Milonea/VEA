@@ -116,10 +116,10 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 - `vea receive`는 `prepare`와 같은 옵션과 handler를 씁니다.
 - `--project-dir`을 주지 않으면 Workspace의 프로젝트 루트에 `<원본 이름>_VEA` 폴더를 만듭니다. 같은 원본을 쓰는 기존 프로젝트가 하나 있으면 그 폴더를 재사용하고, 여러 개면 멈춥니다.
 - 이 명령은 probe → VFR 판정 → 의뢰문 파싱 → 타임라인 → (보이스가 선택되어 있으면) 보이스 오디오 → `roughcut.xml` → 전달 패키지와 검증까지 진행합니다.
-- `hash_media` 기본값은 `false`입니다. 경로·크기·수정시각 지문은 바이트 동일성 증명이 아닙니다. 바이트 동일성 증명이 필요한 인계에서는 최초 접수 때 아래처럼 전체 해시를 기록합니다.
+- `hash_media` 기본값은 `true`이며, 입력 지문과 인계 검증은 원본 전체의 SHA-256을 사용합니다. 대용량 원본에서 처리 속도를 우선해야 할 때만 프로젝트 설정에 `hash_media = false`를 지정할 수 있습니다. 이 빠른 모드는 경로·크기·수정시각을 확인하므로 내용 동일성을 증명하지 않습니다. 기존 승인은 입력 지문이 달라지면 다시 받아야 합니다.
 
   ```bash
-  vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-root <WORKSPACE> --hash-media
+  vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-root <WORKSPACE>
   ```
 
 - 원본 FPS와 시퀀스 FPS(`--fps`)가 다르면 실패합니다.
@@ -152,7 +152,7 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 - `03_ANALYSIS/cfr_time_map.json`은 `cfr-proxy`가 아니라 그다음 `resume`(또는 `prepare`)이 sidecar를 읽어 만듭니다.
 - 프로젝트가 이미 있으면 `cfr-proxy`가 `project.json`과 `02_INSTRUCTIONS/request.json`의 원본을 proxy로 바꿉니다.
 - `resume`은 `02_INSTRUCTIONS/request.json`에 저장된 요청(원본 경로, 의뢰문 파일, 제목, `fps`, `include_source`, `hash_media`, 설정 파일)으로 `prepare`를 다시 실행합니다. 명령줄에서 의뢰문이나 FPS를 새로 받지 않습니다.
-- 단, `resume --config`는 저장된 설정 파일보다 우선하고, `--hash-media`는 저장된 값과 OR로 적용됩니다. `--sample-rate`, `--crossfade-ms`, `--profile`도 재개 명령에서 지정할 수 있습니다.
+- `resume`과 `roughcut`은 요청에 저장된 `hash_media` 정책을 유지합니다. 구형 요청에 이 값이 없으면 `project.json`의 저장된 입력 지문 모드(`stat` 또는 `sha256`)를 따르므로, 기본값 변경만으로 기존 오디오 선택이 무효화되지 않습니다. `--hash-media`로 재개 중 저장 정책을 바꾸지는 않습니다. `resume --config`는 저장된 설정 파일보다 우선하고, `--sample-rate`, `--crossfade-ms`, `--profile`도 재개 명령에서 지정할 수 있습니다.
 - 그래서 처음 `prepare`에 `--fps`를 줬다면(또는 설정의 `project.sequence_fps`) `request.json`에 그 값이 남아 있습니다. `cfr-proxy`를 `--fps` 없이 실행하면 그 값을 그대로 쓰고 “프로젝트 요청의 시퀀스 FPS …로 CFR proxy를 만듭니다”를 출력합니다. `--fps`를 직접 줄 때는 같은 값을 고르세요. proxy FPS와 시퀀스 FPS가 다르면 `resume`이 실패합니다.
 - **기본 FPS 선택 규칙**(`--fps`도 `request.json`의 FPS도 없을 때): VFR 원본의 FFprobe 평균 FPS는 1590/89(약 17.87)처럼 시퀀스에 쓸 수 없는 값이 나올 수 있어 그대로 쓰지 않습니다. 표준값(23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60) 중 ① 평균과 1% 이내인 값, ② 없으면 컨테이너 기준 `r_frame_rate`가 표준값일 때 그 값, ③ 둘 다 아니면 평균 이상인 가장 작은 표준값(최대 60)을 고릅니다. 고른 값과 규칙은 출력과 sidecar의 `fps_selection`에 남습니다. 원하는 값이 다르면 `--fps`로 지정합니다.
 - **미디어 사전 진단:** `inspect`와 `prepare`는 FPS·VFR 의심 여부, 각 오디오 스트림 이름·채널 수·샘플레이트를 표시하고 FFmpeg로 영상 프레임과 오디오 샘플을 디코딩해 확인합니다. 미지원 코덱, 디코딩 실패, 비어 있는 트랙은 `media_preflight.json`과 검증 보고서에 원인과 재인코딩/트랙 재선택 방법을 기록합니다. 선택한 스트림에 문제가 있으면 의뢰문 분석 전에 준비를 보류합니다. OBS 게임음 트랙은 후보 정보만 제공하며 자동으로 전사하지 않으므로 미리 듣고 전사 대상을 골라야 합니다.
@@ -411,7 +411,7 @@ vea report <PROJECT>
 vea relink <PROJECT> --source <새 원본 경로>
 ```
 
-- 저장된 SHA-256이 있으면 새 파일과 비교하고, 다르면 거부합니다. `prepare --hash-media`로 만든 프로젝트가 여기에 해당합니다.
+- 저장된 SHA-256이 있으면 새 파일과 비교하고, 다르면 거부합니다. 기본 설정으로 만든 프로젝트는 SHA-256을 저장합니다.
 - 저장된 SHA-256이 없어도 manifest가 가리키는 프로젝트 내부 패키지 원본 사본의 SHA가 새 원본과 같으면 플래그 없이 성공하며 `sha256_verified_against_package_copy`로 기록합니다. 기술 구성 검사도 통과해야 합니다.
 - 저장된 SHA와 패키지 사본 어느 쪽으로도 바이트 동일성을 증명할 수 없을 때에만, 기술 구성이 일치하고 사람이 같은 원본임을 확인한 뒤 `--confirm-structural-match`를 붙입니다.
 - 스트림 구성이 다르면 거부합니다. PR #7 백업·복구 경계와 5.2의 3번 진단 절차를 확인합니다.

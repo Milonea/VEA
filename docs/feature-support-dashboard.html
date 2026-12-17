@@ -575,14 +575,14 @@
           </td>
           <td class="col-evidence" data-label="검증 근거 / 남은 작업">R1 스트림 분리·하위 호환·샘플 디코딩 사전 진단 엔진 회귀 테스트; 실제 코덱·대용량 미디어 및 Premiere 가져오기는 별도</td>
         </tr>
-        <tr data-status="migrated" data-search="타임코드, cfr/vfr mapping, 자막, glossary, checkpoint, version/report 코드 이전 코드 이전 엔진 단위 회귀 테스트; 실제 파일과 cross-os 검사 별도">
+        <tr data-status="migrated" data-search="타임코드, cfr/vfr mapping, 자막, glossary, checkpoint, version/report 코드 이전, r6 체크포인트 무결성 강화 코드 이전 sha-256 기본 입력 지문, 대상·단계 상태·산출물 해시 검증; 합성 중단 후 재개 회귀 테스트; 실제 파일과 cross-os 검사 별도">
           <td class="col-index" data-label="#">5</td>
           <td class="col-feature" data-label="기능">타임코드, CFR/VFR mapping, 자막, Glossary, checkpoint, version/report</td>
           <td class="col-status" data-label="현재 상태">
             <span class="status-badge status-migrated"><span class="status-dot" aria-hidden="true"></span>코드 이전</span>
-            <div class="raw-status">코드 이전</div>
+            <div class="raw-status">코드 이전, R6 체크포인트 무결성 강화</div>
           </td>
-          <td class="col-evidence" data-label="검증 근거 / 남은 작업">엔진 단위 회귀 테스트; 실제 파일과 cross-OS 검사 별도</td>
+          <td class="col-evidence" data-label="검증 근거 / 남은 작업">SHA-256 기본 입력 지문, 대상·단계 상태·산출물 해시 검증; 합성 중단 후 재개 회귀 테스트; 실제 파일과 cross-OS 검사 별도</td>
         </tr>
         <tr data-status="pending_host" data-search="whisper cpu/cuda 코드 이전, host 검증 대기 호스트 검증 대기 optional dependencies와 capability 검사; 실제 cpu/cuda 런타임 미검증">
           <td class="col-index" data-label="#">6</td>
@@ -620,14 +620,14 @@
           </td>
           <td class="col-evidence" data-label="검증 근거 / 남은 작업">순수 JS 테스트; 설치·토큰·시퀀스 동작 미재검증</td>
         </tr>
-        <tr data-status="implemented" data-search="premiere preflight / dry-run / 결속 승인(`approvalrecord`) 공통 안전 모듈 구현 구현됨 합성 mock 테스트(네 결속 요소 변경·변조 기록 차단); 실제 uxp adapter 미연결">
+        <tr data-status="implemented" data-search="premiere preflight / dry-run / 결속 승인(`approvalrecord`) 공통 안전 모듈 구현 구현됨 합성 mock 테스트(계획·대상·입력·작업 변경 및 변조 기록 차단; dry-run 결속을 apply에서 재검증); 실제 uxp adapter 미연결">
           <td class="col-index" data-label="#">10</td>
           <td class="col-feature" data-label="기능">Premiere Preflight / Dry-run / 결속 승인(<code>ApprovalRecord</code>)</td>
           <td class="col-status" data-label="현재 상태">
             <span class="status-badge status-implemented"><span class="status-dot" aria-hidden="true"></span>구현됨</span>
             <div class="raw-status">공통 안전 모듈 구현</div>
           </td>
-          <td class="col-evidence" data-label="검증 근거 / 남은 작업">합성 Mock 테스트(네 결속 요소 변경·변조 기록 차단); 실제 UXP Adapter 미연결</td>
+          <td class="col-evidence" data-label="검증 근거 / 남은 작업">합성 Mock 테스트(계획·대상·입력·작업 변경 및 변조 기록 차단; Dry-run 결속을 apply에서 재검증); 실제 UXP Adapter 미연결</td>
         </tr>
         <tr data-status="migrated" data-search="프로젝트별 media import cache, error sanitization 공통 모듈 이전 코드 이전 node.js 단위 테스트; premiere 성능 검증 대기">
           <td class="col-index" data-label="#">11</td>

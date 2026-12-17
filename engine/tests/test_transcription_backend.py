@@ -8,6 +8,7 @@ code before the backend split (origin/main 25fb9e5) with the same fakes.
 from __future__ import annotations
 
 import json
+import hashlib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -541,6 +542,8 @@ def _make_legacy(project: Path) -> None:
         chunk_json.write_text(json.dumps(chunk, ensure_ascii=False, indent=2), encoding="utf-8")
         stage["metadata"].pop("backend")
         stage["metadata"].pop("backend_version")
+        stage.pop("output_fingerprints", None)
+        stage.pop("target", None)
         index = stage["metadata"]["chunk_index"]
         # Old signature formula: requested + chunk position, no backend.
         start = index * chunk["requested"]["chunk_seconds"]
@@ -628,6 +631,74 @@ def test_same_version_rerun_is_plain_cache_hit(tmp_path, monkeypatch) -> None:
         {"chunk_index": 0, "backend": "faster-whisper", "backend_version": "1.1.1", "source": "checkpoint"},
         {"chunk_index": 1, "backend": "faster-whisper", "backend_version": "1.1.1", "source": "checkpoint"},
     ]
+
+
+def test_chunk_output_hash_mismatch_retranscribes_instead_of_reusing(tmp_path, monkeypatch) -> None:
+    _, _, project = run_scenario(tmp_path, monkeypatch, "single_chunk", transcriber.transcribe_project)
+    chunk_path = project / "07_TRANSCRIPTS" / ".chunks" / "chunk_0000.json"
+    chunk = json.loads(chunk_path.read_text(encoding="utf-8"))
+    chunk["segments"][0]["text"] = "tampered result"
+    chunk_path.write_text(json.dumps(chunk, ensure_ascii=False), encoding="utf-8")
+
+    result, factory = _rerun(project, monkeypatch, "single_chunk")
+    assert [call[0] for call in factory.calls] == ["load", "transcribe"]
+    assert result["metadata"]["chunk_backends"][0]["source"] == "computed"
+    stage = json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))["stages"]["transcribe_chunk_0000"]
+    assert stage["output_fingerprints"][0]["sha256"]
+
+
+def test_interrupted_transcription_resumes_completed_chunk_without_duplicate_segments(tmp_path, monkeypatch) -> None:
+    scenario = "cpu_two_chunks_words"
+    _, _, baseline = run_scenario(tmp_path / "baseline", monkeypatch, scenario, transcriber.transcribe_project)
+
+    project = tmp_path / "recovery" / "project"
+    audio = project / "05_AUDIO" / "roughcut_voice.wav"
+    write_silent_wav(audio, SCENARIOS[scenario]["audio_seconds"])
+    original_audio_sha256 = hashlib.sha256(audio.read_bytes()).hexdigest()
+    register_default_roughcut(project)
+    kwargs = dict(SCENARIOS[scenario]["kwargs"])
+    glossary = kwargs.pop("glossary", None)
+    if glossary:
+        glossary_path = tmp_path / "recovery" / "glossary.txt"
+        glossary_path.write_text("\n".join(glossary) + "\n", encoding="utf-8")
+        kwargs["glossary_file"] = glossary_path
+    factory = FakeWhisperFactory(**SCENARIOS[scenario]["factory"]).install(monkeypatch)
+    module = sys.modules["faster_whisper"]
+    real_transcribe = module.WhisperModel.transcribe
+    inference_calls = 0
+
+    def interrupt_second_chunk(self, path, **kwargs):
+        nonlocal inference_calls
+        inference_calls += 1
+        if inference_calls == 2:
+            raise KeyboardInterrupt
+        return real_transcribe(self, path, **kwargs)
+
+    monkeypatch.setattr(module.WhisperModel, "transcribe", interrupt_second_chunk)
+    with pytest.raises(KeyboardInterrupt):
+        transcriber.transcribe_project(
+            project,
+            allow_non_windows=True,
+            **kwargs,
+        )
+
+    checkpoint = json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))
+    assert checkpoint["stages"]["transcribe_chunk_0000"]["status"] == "completed"
+    assert checkpoint["stages"]["transcribe_chunk_0001"]["status"] == "failed"
+    monkeypatch.setattr(module.WhisperModel, "transcribe", real_transcribe)
+
+    result = transcriber.transcribe_project(
+        project,
+        allow_non_windows=True,
+        **kwargs,
+    )
+    assert result["metadata"]["chunk_cache_hits"] == 1
+    assert [item["source"] for item in result["metadata"]["chunk_backends"]] == ["checkpoint", "computed"]
+    for filename in ("transcript.srt", "transcript.txt", "transcript_review.md"):
+        assert (project / "07_TRANSCRIPTS" / filename).read_bytes() == (baseline / "07_TRANSCRIPTS" / filename).read_bytes()
+    transcript = json.loads((project / "07_TRANSCRIPTS" / "transcript.json").read_text(encoding="utf-8"))
+    assert len(transcript["segments"]) == 4
+    assert hashlib.sha256(audio.read_bytes()).hexdigest() == original_audio_sha256
 
 
 def test_partially_completed_legacy_checkpoint_resumes_only_missing_chunk(tmp_path, monkeypatch) -> None:

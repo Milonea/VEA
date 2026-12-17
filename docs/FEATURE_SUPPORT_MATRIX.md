@@ -8,12 +8,12 @@
 | Python 계약 검사 및 JavaScript 계약 검사 | 구현 | 공통 Fixture 검증 및 안전 불변식 단위 테스트 |
 | 기존 vea CLI | 코드 이전 | 명령 호환성을 유지; 엔진 pytest 회귀 테스트 실행 필요 |
 | VEA FFprobe/FFmpeg 미디어 분석, 전사·출력 오디오 선택, 전처리와 FCP7 XML | 코드 이전 | R1 스트림 분리·하위 호환·샘플 디코딩 사전 진단 엔진 회귀 테스트; 실제 코덱·대용량 미디어 및 Premiere 가져오기는 별도 |
-| 타임코드, CFR/VFR mapping, 자막, Glossary, checkpoint, version/report | 코드 이전 | 엔진 단위 회귀 테스트; 실제 파일과 cross-OS 검사 별도 |
+| 타임코드, CFR/VFR mapping, 자막, Glossary, checkpoint, version/report | 코드 이전, R6 체크포인트 무결성 강화 | SHA-256 기본 입력 지문, 대상·단계 상태·산출물 해시 검증; 합성 중단 후 재개 회귀 테스트; 실제 파일과 cross-OS 검사 별도 |
 | Whisper CPU/CUDA | 코드 이전, host 검증 대기 | optional dependencies와 capability 검사; 실제 CPU/CUDA 런타임 미검증 |
 | Whisper MLX | 미구현 | 원본에서도 backend 실행 경로가 확인되지 않음 |
 | Smart Silence Split 계산 | 코드 이전 | Python 테스트와 합성 fixture; 실제 Premiere 결과는 별도 확인 |
 | Smart Silence Premiere UXP 검토 패널 | 코드 이전, host 검증 대기 | 순수 JS 테스트; 설치·토큰·시퀀스 동작 미재검증 |
-| Premiere Preflight / Dry-run / 결속 승인(`ApprovalRecord`) | 공통 안전 모듈 구현 | 합성 Mock 테스트(네 결속 요소 변경·변조 기록 차단); 실제 UXP Adapter 미연결 |
+| Premiere Preflight / Dry-run / 결속 승인(`ApprovalRecord`) | 공통 안전 모듈 구현 | 합성 Mock 테스트(계획·대상·입력·작업 변경 및 변조 기록 차단; Dry-run 결속을 apply에서 재검증); 실제 UXP Adapter 미연결 |
 | 프로젝트별 Media Import Cache, error sanitization | 공통 모듈 이전 | Node.js 단위 테스트; Premiere 성능 검증 대기 |
 | Timeline Plan / Recipe planner | legacy planner 이전 + 부분 frame adapter | 원본 Node 테스트; 명시 FPS에서 프레임 정렬된 subset을 공통 EditPlan으로 변환, 비정렬 시간·미지원 action은 차단 |
 | 이미지/영상/MOGRT/오디오 편집 계획 | planner에 포함 | Asset 참조와 충돌 검사; 실제 Premiere 삽입은 host 미검증 |

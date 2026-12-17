@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -524,7 +525,7 @@ def test_xmeml_has_independent_video_and_audio_clips(synthetic_media, tmp_path):
 def test_prepare_builds_manifest_edit_map_audio_and_checkpoint(synthetic_media, tmp_path):
     project = tmp_path / "video project"
     external_config = tmp_path / "local-config.toml"
-    external_config.write_text('[project]\nsequence_fps = "30"\n', encoding="utf-8")
+    external_config.write_text('[project]\nsequence_fps = "30"\nhash_media = true\n', encoding="utf-8")
     code = main(
         [
             "prepare",
@@ -555,6 +556,10 @@ def test_prepare_builds_manifest_edit_map_audio_and_checkpoint(synthetic_media, 
     assert "Notion" not in report_text
     request = json.loads((project / "02_INSTRUCTIONS" / "request.json").read_text(encoding="utf-8"))
     assert request["config_file"] == "config.toml"
+    assert request["hash_media"] is True
+    source_fingerprint = json.loads((project / "project.json").read_text(encoding="utf-8"))["source_fingerprint"]
+    assert source_fingerprint["hash_mode"] == "sha256"
+    assert len(source_fingerprint["sha256"]) == 64
     assert (project / "config.toml").is_file()
     assert any(item["path"] == "config.toml" for item in json.loads((project / "manifest.json").read_text(encoding="utf-8"))["assets"])
     assert any(item["path"] == "10_REPORTS/codex_handoff.md" for item in json.loads((project / "manifest.json").read_text(encoding="utf-8"))["assets"])
@@ -564,6 +569,104 @@ def test_prepare_builds_manifest_edit_map_audio_and_checkpoint(synthetic_media, 
     manifest = finalize_handoff(project, media.path, media, _clips(Path(media.path)), FrameRate.parse(30))
     assert manifest["source"]["path"] == str(media.path)
     assert all(item["path"] != "checkpoint.json" for item in manifest["assets"])
+
+
+def test_default_prepare_uses_sha256_input_fingerprints(synthetic_media, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_load_config", lambda *_args, **_kwargs: {"project": {}, "audio": {}})
+    project = tmp_path / "default hash project"
+    assert main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:01 유지",
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+        ]
+    ) == 0
+    request = json.loads((project / "02_INSTRUCTIONS" / "request.json").read_text(encoding="utf-8"))
+    source_fingerprint = json.loads((project / "project.json").read_text(encoding="utf-8"))["source_fingerprint"]
+    assert request["hash_media"] is True
+    assert source_fingerprint["hash_mode"] == "sha256"
+    assert len(source_fingerprint["sha256"]) == 64
+
+
+def test_resume_preserves_legacy_stat_fingerprint_policy(synthetic_media, tmp_path):
+    project = tmp_path / "legacy stat project"
+    config = tmp_path / "legacy config.toml"
+    config.write_text('[project]\nsequence_fps = "30"\nhash_media = false\n', encoding="utf-8")
+    assert main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:01 유지",
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+            "--config",
+            str(config),
+        ]
+    ) == 0
+
+    request_path = project / "02_INSTRUCTIONS" / "request.json"
+    request = json.loads(request_path.read_text(encoding="utf-8"))
+    assert request["hash_media"] is False
+    fingerprint_before = json.loads((project / "project.json").read_text(encoding="utf-8"))["source_fingerprint"]
+    assert fingerprint_before["hash_mode"] == "stat"
+    selection_before = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+
+    # Simulate an older saved configuration that had no hash_media option and
+    # therefore acquires today's hash-enabled default when it is loaded.
+    (project / "config.toml").write_text('[project]\nsequence_fps = "30"\n', encoding="utf-8")
+    assert main(["resume", str(project)]) == 0
+
+    fingerprint_after = json.loads((project / "project.json").read_text(encoding="utf-8"))["source_fingerprint"]
+    tracks = json.loads((project / "03_ANALYSIS" / "tracks.json").read_text(encoding="utf-8"))
+    selection_after = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+    assert fingerprint_after == fingerprint_before
+    assert tracks["source_fingerprint"] == fingerprint_before
+    assert selection_after == selection_before
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupted"])
+def test_resume_rebuilds_voice_tracks_record_for_default_transcription(
+    synthetic_media, tmp_path, damage
+):
+    project = tmp_path / f"voice tracks {damage} project"
+    assert main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:01 유지",
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+        ]
+    ) == 0
+
+    voice_tracks_path = project / "05_AUDIO" / "voice_tracks.json"
+    if damage == "missing":
+        voice_tracks_path.unlink()
+    else:
+        voice_tracks_path.write_text('{"damaged": true}\n', encoding="utf-8")
+
+    assert main(["resume", str(project)]) == 0
+    assert voice_tracks_path.is_file()
+    transcriber.validate_default_roughcut_selection(project)
+    audio_stage = json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))["stages"][
+        "audio_roughcut"
+    ]
+    assert str(voice_tracks_path.resolve()) in audio_stage["outputs"]
+    assert any(item["path"] == str(voice_tracks_path.resolve()) for item in audio_stage["output_fingerprints"])
 
 
 def test_transcribe_refuses_stale_roughcut_when_transcribe_selection_is_cleared(
@@ -704,10 +807,81 @@ def test_prepare_reuses_valid_probe_and_parse_checkpoints(synthetic_media, tmp_p
     stat = synthetic_media.stat()
     os.utime(synthetic_media, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
     assert prepare(initial_instructions) == 0
-    assert (probe_calls, parse_calls) == (4, 1)
+    assert (probe_calls, parse_calls) == (4, 2)
 
     assert prepare("00:00:00~00:00:00.500 유지") == 0
-    assert (probe_calls, parse_calls) == (4, 2)
+    assert (probe_calls, parse_calls) == (4, 3)
+
+
+@pytest.mark.parametrize("failure_stage", ["analysis", "output"])
+def test_prepare_interruption_resumes_without_duplicate_cuts_or_source_mutation(
+    synthetic_media, tmp_path, monkeypatch, failure_stage
+):
+    source_sha256 = hashlib.sha256(synthetic_media.read_bytes()).hexdigest()
+    baseline = tmp_path / "baseline project"
+    recovery = tmp_path / f"recovery project {failure_stage}"
+    instructions = "00:00:00~00:00:01 유지\n00:00:01~00:00:02 유지"
+
+    def prepare(project):
+        return main(
+            [
+                "prepare",
+                "--source",
+                str(synthetic_media),
+                "--instructions",
+                instructions,
+                "--project-dir",
+                str(project),
+                "--audio-streams",
+                "1",
+            ]
+        )
+
+    assert prepare(baseline) == 0
+    if failure_stage == "analysis":
+        real_parse = cli.parse_instructions
+        interrupted = False
+
+        def interrupt_parse(*args, **kwargs):
+            nonlocal interrupted
+            if not interrupted:
+                interrupted = True
+                raise KeyboardInterrupt
+            return real_parse(*args, **kwargs)
+
+        monkeypatch.setattr(cli, "parse_instructions", interrupt_parse)
+        assert prepare(recovery) == 130
+        assert (recovery / "03_ANALYSIS" / "voice_selection.json").is_file()
+    else:
+        real_export = cli.export_fcp7_xml
+        interrupted = False
+
+        def interrupt_export(*args, **kwargs):
+            nonlocal interrupted
+            result = real_export(*args, **kwargs)
+            if not interrupted:
+                interrupted = True
+                raise KeyboardInterrupt
+            return result
+
+        monkeypatch.setattr(cli, "export_fcp7_xml", interrupt_export)
+        assert prepare(recovery) == 130
+        assert (recovery / "04_ROUGHCUT" / "roughcut.xml").is_file()
+
+    assert main(["resume", str(recovery)]) == 0
+    baseline_map = json.loads((baseline / "04_ROUGHCUT" / "edit_map.json").read_text(encoding="utf-8"))
+    recovered_map = json.loads((recovery / "04_ROUGHCUT" / "edit_map.json").read_text(encoding="utf-8"))
+    assert recovered_map["clips"] == baseline_map["clips"]
+    baseline_xml = (baseline / "04_ROUGHCUT" / "roughcut.xml").read_bytes()
+    recovered_xml = (recovery / "04_ROUGHCUT" / "roughcut.xml").read_bytes()
+    assert recovered_xml == baseline_xml
+    xml_root = ET.fromstring(recovered_xml)
+    video_clips = xml_root.findall("./sequence/media/video/track/clipitem")
+    clip_ids = [item.get("id") for item in video_clips]
+    assert len(video_clips) == len(recovered_map["clips"]) == 2
+    assert len(set(clip_ids)) == len(clip_ids)
+    assert len(list((recovery / "04_ROUGHCUT").glob("roughcut.xml"))) == 1
+    assert hashlib.sha256(synthetic_media.read_bytes()).hexdigest() == source_sha256
 
 
 def test_receive_reuses_unique_existing_project_and_refuses_ambiguous_matches(synthetic_media, tmp_path):
@@ -880,6 +1054,8 @@ def test_relink_updates_project_references_and_premiere_xml_for_matching_source(
 
 def test_relink_requires_confirmation_without_saved_content_hash(synthetic_media, tmp_path):
     project = tmp_path / "structural relink project"
+    fast_config = tmp_path / "fast fingerprint.toml"
+    fast_config.write_text("[project]\nhash_media = false\n", encoding="utf-8")
     assert main(
         [
             "prepare",
@@ -891,6 +1067,8 @@ def test_relink_requires_confirmation_without_saved_content_hash(synthetic_media
             str(project),
             "--audio-streams",
             "1",
+            "--config",
+            str(fast_config),
         ]
     ) == 0
     replacement = tmp_path / "replacement.mkv"
