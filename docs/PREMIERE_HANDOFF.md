@@ -25,8 +25,8 @@ vea premiere-handoff verify <PROJECT> --observation <관측 기록 JSON>
 
 | 반환 코드 | 뜻 |
 | --- | --- |
-| 0 | 완료(`build`는 누락 미디어 없음, `verify`는 `verified`) |
-| 2 | 보류: 자막 없음·잘린 구간 검사점 등으로 계획 불가, 승인 없음·변경·변조(`APPROVAL_*`), 누락·변경 미디어 있음(`needs_relink`), 대조 실패(`failed`)·관측 기록 형식 오류(`invalid_observation`) |
+| 0 | 완료(`build`는 이번 실행에서 확인한 원본·자막이 모두 승인 때와 같음, `verify`는 `verified`) |
+| 2 | 보류: 자막 없음·잘린 구간 검사점 등으로 계획 불가, 승인 없음·변경·변조(`APPROVAL_*`), 누락·변경 미디어 있음(`needs_relink`, 기존 묶음을 다시 쓸 때도 현재 원본을 다시 확인), 대조 실패(`failed`)·관측 기록 형식 오류(`invalid_observation`) |
 | 1 | 예기치 않은 오류(예: 관측 기록 파일 없음) |
 
 ### 1.1 계획과 승인
@@ -55,12 +55,14 @@ vea premiere-handoff verify <PROJECT> --observation <관측 기록 JSON>
 
 `06_HANDOFF/premiere/<approval_id>/`에 새 폴더로 만듭니다. 임시 폴더에 모두 쓴 뒤 이름을 바꾸므로 반쯤 만든 묶음이 남지 않습니다. 같은 승인으로 다시 실행하면 기존 묶음의 해시를 확인해 그대로 쓰고, 해시가 다르면 덮어쓰지 않고 거부합니다. `04_ROUGHCUT/roughcut.xml`과 원본 미디어는 바꾸지 않습니다.
 
+**생성 기록과 재사용.** `build`는 묶음을 만든 뒤 `handoff_bundle.json`의 SHA-256을 묶음 밖 원장(`04_ROUGHCUT/premiere_handoff_ledger.json`의 해당 승인 항목 `bundle`)에 고정합니다. 다시 실행하거나 `verify`할 때는 원장에 그 승인 ID가 발급돼 있는지, manifest의 승인 ID·계획 ID·결속 digest가 발급 기록과 같은지, manifest 해시가 원장 기록과 같은지, 묶음 파일 해시가 manifest와 같은지를 모두 확인합니다. 다른 승인으로 만든 묶음을 복사해 넣거나 파일과 manifest를 함께 고쳐도 거부합니다. 재사용할 때는 이전 결과를 믿지 않고 현재 원본·자막을 다시 확인해 `10_REPORTS/premiere_handoff_media_check.json`에 쓰며, 누락·변경이면 묶음은 그대로 두고 보류(반환 코드 2)합니다.
+
 | 파일 | 내용 |
 | --- | --- |
 | `roughcut.xml` | 고정 계획의 컷으로 만든 FCP7 XML(xmeml v5). 같은 계획이면 `prepare`의 `04_ROUGHCUT/roughcut.xml`과 바이트 단위로 같습니다 |
 | `roughcut_cut.srt` | 컷 이후(출력) 시간축 SRT. 원본 시간축 자막은 유지 구간으로 옮기고, 잘린 구간을 가로지르는 자막은 조각마다 나누며, 잘린 구간에만 있는 자막은 빼고 `time_map.json`에 기록합니다 |
 | `time_map.json` | 컷별 원본 in/out과 출력 start/end(프레임·초·NDF 타임코드), 잘린 원본 구간, 자막별 입력→출력 대응과 제외 사유 |
-| `missing_media.json` | XML의 모든 `pathurl` 파일과 자막 입력의 존재·크기·SHA-256 확인. `missing`·`changed`가 있으면 묶음 상태 `needs_relink`, 반환 코드 2 |
+| `missing_media.json` | 생성 시점에 XML의 모든 `pathurl` 파일과 자막 입력을 확인한 결과. 승인에 SHA-256이 있으면 크기·수정 시각이 같아도 내용 해시를 대조합니다. `missing`·`changed`가 있으면 묶음 상태 `needs_relink`, 반환 코드 2 |
 | `expected_checks.json` | Premiere 대조 기대값: 검사점(첫·중간·마지막 컷 시작과 지정 검사점)의 원본 영상·음성 프레임과 자막 시작·끝 프레임, 트랙 순서(V1, 원본 오디오 순서대로 A1…와 활성 여부), 음소거 범위, 허용 오차 1프레임 |
 | `observation_template.json` | 관측 기록 빈 양식. 승인 ID·계획 ID·digest·XML/SRT SHA-256이 미리 들어 있습니다 |
 | `handoff_bundle.json` | 위 파일들의 SHA-256·크기, 승인·계획 ID, 상태, 생성 시각, VEA 버전 |
@@ -86,7 +88,7 @@ vea premiere-handoff verify <PROJECT> --observation <관측 기록 JSON>
 
 - 모든 검사점에서 영상·음성·자막(시작·끝 중 큰 값) 오차가 각각 1프레임 이하
 - 트랙 순서와 활성 상태가 원본 오디오 순서와 같음
-- 음소거 범위가 기대값과 1프레임 이내로 일대일 대응(빠진 범위·예상 밖 범위 모두 실패)
+- 음소거 범위가 기대값과 1프레임 이내로 일대일 대응(같은 트랙끼리 가능한 대응 전체에서 최대 매칭을 찾으므로 관측 배열 순서와 무관. 빠진 범위·예상 밖 범위 모두 실패)
 - 관측 기록의 `plan_id`, `binding_digest`, `input.source_identifier`, `input.xml_sha256`, `input.srt_sha256`이 인계 묶음과 같고, 묶음 파일이 생성 뒤 바뀌지 않음
 
 결과는 `10_REPORTS/premiere_handoff_verification.json`과 `.md`에 기대값·관측값·오차·재현 절차·증거 링크와 함께 남습니다. 상태는 `verified`, `failed`, `invalid_observation` 중 하나입니다.

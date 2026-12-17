@@ -383,7 +383,7 @@ vea project index <PROJECT>
 | `premiere-video-only-xml` | 입력 XML | `.xml` 출력 경로 | 기존 출력은 기본 거부, `--overwrite`로 교체. 입력 XML·XML의 file URL 미디어 별칭은 항상 거부 |
 | `export-timeline-ir` | `edit_map.json`, `project.json`, `media_info.json` | `04_ROUGHCUT/timeline_ir.json`(공통 `TimelineIR` v1, 로컬 절대 경로 제외) | 항상 새 파일만 만듦. 출력 경로에 무엇이든(파일·FIFO·symlink) 있으면 열거나 옮기지 않고 거부하며 `timeline_ir_v2.json`처럼 새 경로를 `--output`으로 지정하도록 안내. 같은 이름 교체(`--overwrite`)는 지원 중단되어 받으면 거부. 확인 뒤 생긴 파일도 덮지 않음. 완성·fsync한 파일을 하드 링크로만 공개하며 하드 링크 미지원 볼륨(FAT/exFAT 등)은 거부. 프로젝트 안에서는 `04_ROUGHCUT/` 바로 아래 새 JSON만 허용하고(`edit_map.json`·`cuts.csv`·`roughcut.xml` 이름 제외), 원본·CFR sidecar·`project.json`·`request.json`·`03_ANALYSIS` 재개 파일은 직접 경로·`..`·symlink·hardlink·대소문자 별칭 모두 거부. 겹치는 컷·원본/타임라인 길이 불일치·비정수 프레임은 쓰기 전 거부 |
 | `premiere-handoff approve` | `edit_map.json`, `media_info.json`, `project.json`, 자막(프로젝트 안) | `04_ROUGHCUT/premiere_handoff_plan.json`·`_approval.json`·`_ledger.json` | 새 승인마다 계획·승인 기록을 교체하고 원장에 추가(이전 승인 ID도 원장에 남음). `preview`는 쓰지 않음 |
-| `premiere-handoff build` | 위 입력과 승인 기록 | `06_HANDOFF/premiere/<승인 ID>/` 새 폴더 | 승인이 바뀌었거나 변조됐으면 쓰지 않음. 같은 승인 폴더가 있으면 해시가 같을 때만 재사용, 다르면 거부. `04_ROUGHCUT/roughcut.xml`·원본은 바꾸지 않음 |
+| `premiere-handoff build` | 위 입력과 승인 기록 | `06_HANDOFF/premiere/<승인 ID>/` 새 폴더 | 승인이 바뀌었거나 변조됐으면 쓰지 않음. 같은 승인 폴더가 있으면 원장에 고정한 생성 기록·승인 ID·계획 ID·digest·해시가 모두 같을 때만 재사용(다르면 거부)하고, 재사용 때도 현재 원본을 다시 확인해 누락·변경이면 묶음을 둔 채 코드 2. `04_ROUGHCUT/roughcut.xml`·원본은 바꾸지 않음 |
 | `premiere-handoff verify` | 관측 기록, 인계 묶음 | `10_REPORTS/premiere_handoff_verification.json`·`.md` | 확인 없이 교체 |
 | UXP 패널 | 기준 `.prproj` | `08_PREMIERE`의 새 REVIEW 사본 | 기준본은 Save As로 보존 |
 

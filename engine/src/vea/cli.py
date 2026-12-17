@@ -3213,8 +3213,13 @@ def _command_premiere_handoff(args: argparse.Namespace) -> int:
         for name in premiere_handoff.BUNDLE_FILES.values():
             print(f"- {name}")
         print(f"자막 {manifest['cue_count']}개 (컷으로 제외 {manifest['dropped_cue_count']}개), 컷 {manifest['clip_count']}개")
-        if manifest["status"] != "ready":
-            print(f"누락·변경 미디어 {manifest['missing_media_count']}건: {folder / premiere_handoff.BUNDLE_FILES['missing_media']}")
+        if result["status"] != "ready":
+            media_check = result["media_check"]
+            print(f"누락·변경 미디어 {media_check['missing_count']}건 — 인계 보류: {root / premiere_handoff.MEDIA_CHECK_REPORT}")
+            for entry in media_check["entries"]:
+                if entry["status"] != "present":
+                    print(f"- {entry['status']}: {entry.get('name') or entry.get('path')}")
+            print("기존 묶음은 그대로 두었습니다. 원본을 되돌리거나 `vea relink` 후 새로 승인·생성하세요.")
             return 2
         print("Premiere에서 XML과 SRT를 가져온 뒤 observation_template.json을 채워 `vea premiere-handoff verify`로 대조하세요.")
         return 0

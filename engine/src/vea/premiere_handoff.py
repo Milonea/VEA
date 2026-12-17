@@ -59,6 +59,7 @@ BUNDLE_ROOT = "06_HANDOFF/premiere"
 BUNDLE_MANIFEST = "handoff_bundle.json"
 REPORT_JSON = "10_REPORTS/premiere_handoff_verification.json"
 REPORT_MD = "10_REPORTS/premiere_handoff_verification.md"
+MEDIA_CHECK_REPORT = "10_REPORTS/premiere_handoff_media_check.json"
 MAX_FRAME_ERROR = 1
 SUBTITLE_TIMEBASES = ("roughcut", "source")
 DEFAULT_SUBTITLE_CANDIDATES = (
@@ -715,7 +716,9 @@ def _missing_media_report(xml_path: Path, plan: dict[str, Any], root: Path) -> d
             status = "present"
             if isinstance(expected_size, int) and stat.st_size != expected_size:
                 status = "changed"
-            elif fingerprint.get("sha256") and fingerprint.get("mtime_ns") != stat.st_mtime_ns:
+            elif fingerprint.get("sha256"):
+                # Same size and mtime do not prove the same content: compare
+                # the bytes whenever the approval recorded a SHA-256.
                 if _sha256_file(path) != fingerprint.get("sha256"):
                     status = "changed"
             entry["status"] = status
@@ -726,13 +729,11 @@ def _missing_media_report(xml_path: Path, plan: dict[str, Any], root: Path) -> d
     if not seen:
         entries.append({"role": "source_media", "pathurl": None, "status": "missing", "action": "XML에 미디어 경로가 없습니다."})
     subtitle_path = root / plan["subtitle"]["path"]
-    entries.append(
-        {
-            "role": "subtitle_input",
-            "path": plan["subtitle"]["path"],
-            "status": "present" if subtitle_path.is_file() else "missing",
-        }
-    )
+    subtitle_status = "missing"
+    if subtitle_path.is_file():
+        expected_subtitle = plan["subtitle"].get("sha256")
+        subtitle_status = "present" if not expected_subtitle or _sha256_file(subtitle_path) == expected_subtitle else "changed"
+    entries.append({"role": "subtitle_input", "path": plan["subtitle"]["path"], "status": subtitle_status})
     missing = [entry for entry in entries if entry["status"] != "present"]
     return {
         "schema_version": 1,
@@ -775,32 +776,70 @@ def _observation_template(bundle: dict[str, Any], expected: dict[str, Any]) -> d
     }
 
 
-def _bundle_intact(folder: Path) -> dict[str, Any] | None:
+def _bundle_problem(root: Path, approval_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Return (manifest, None) for the bundle this project built for ``approval_id``.
+
+    The bundle is checked against the ledger, which lives outside the bundle:
+    the approval must have been issued here, the manifest must name the same
+    approval, plan and binding digest, and its SHA-256 must equal the one
+    recorded when ``build`` created it. A bundle built for another approval and
+    copied into this folder therefore fails even though it is internally
+    consistent.
+    """
+    folder = root / BUNDLE_ROOT / approval_id
+    issued = _load_ledger(root)["issued"].get(approval_id)
+    if not isinstance(issued, dict):
+        return None, "이 프로젝트 원장이 발급하지 않은 승인 ID입니다."
+    built = issued.get("bundle")
+    if not isinstance(built, dict) or not isinstance(built.get("manifest_sha256"), str):
+        return None, "원장에 이 승인으로 만든 묶음 기록이 없습니다."
     manifest_path = folder / BUNDLE_MANIFEST
     if not manifest_path.is_file():
-        return None
+        return None, "묶음 manifest가 없습니다."
+    if _sha256_file(manifest_path) != built["manifest_sha256"]:
+        return None, "묶음 manifest가 원장에 기록된 생성 기록과 다릅니다."
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return None
-    files = manifest.get("files") if isinstance(manifest, dict) else None
+        return None, "묶음 manifest를 읽을 수 없습니다."
+    if not isinstance(manifest, dict):
+        return None, "묶음 manifest 형식이 올바르지 않습니다."
+    if (
+        manifest.get("approval_id") != approval_id
+        or manifest.get("plan_id") != issued.get("plan_id")
+        or manifest.get("binding_digest") != issued.get("binding_digest")
+    ):
+        return None, "묶음의 승인 ID·계획 ID·결속 digest가 발급 기록과 다릅니다."
+    files = manifest.get("files")
     if not isinstance(files, dict) or set(files) != set(BUNDLE_FILES.values()):
-        return None
+        return None, "묶음 파일 목록이 올바르지 않습니다."
     for name, record in files.items():
         path = folder / name
         if not path.is_file() or not isinstance(record, dict) or _sha256_file(path) != record.get("sha256"):
-            return None
-    return manifest
+            return None, f"묶음 파일이 생성 뒤 바뀌었습니다: {name}"
+    return manifest, None
 
 
 def load_bundle(root: Path, approval_id: str) -> tuple[Path, dict[str, Any]]:
     if not isinstance(approval_id, str) or not _APPROVAL_ID.fullmatch(approval_id):
         raise HandoffError("approval_id 형식이 올바르지 않습니다.")
-    folder = root / BUNDLE_ROOT / approval_id
-    manifest = _bundle_intact(folder)
+    manifest, problem = _bundle_problem(root, approval_id)
     if manifest is None:
-        raise HandoffError(f"인계 묶음이 없거나 생성 뒤 바뀌었습니다: {BUNDLE_ROOT}/{approval_id}")
-    return folder, manifest
+        raise HandoffError(f"인계 묶음을 믿을 수 없습니다({BUNDLE_ROOT}/{approval_id}): {problem}")
+    return root / BUNDLE_ROOT / approval_id, manifest
+
+
+def _record_built_bundle(root: Path, approval_id: str, folder: Path) -> None:
+    ledger = _load_ledger(root)
+    entry = ledger["issued"].get(approval_id)
+    if not isinstance(entry, dict):
+        raise ApprovalProblem("APPROVAL_NOT_ISSUED", "이 프로젝트 원장이 발급하지 않은 승인 기록입니다.")
+    entry["bundle"] = {
+        "folder": f"{BUNDLE_ROOT}/{approval_id}",
+        "manifest_sha256": _sha256_file(folder / BUNDLE_MANIFEST),
+        "built_at": datetime.now(timezone.utc).isoformat(),
+    }
+    atomic_write_json(root / LEDGER_FILE, ledger)
 
 
 def build_bundle(project_dir: str | Path) -> dict[str, Any]:
@@ -810,12 +849,17 @@ def build_bundle(project_dir: str | Path) -> dict[str, Any]:
     approval_id = record["approval_id"]
     target = root / BUNDLE_ROOT / approval_id
     if target.exists():
-        manifest = _bundle_intact(target)
+        manifest, problem = _bundle_problem(root, approval_id)
         if manifest is None:
             raise HandoffError(
-                f"{BUNDLE_ROOT}/{approval_id}이 이미 있지만 생성 기록과 다릅니다. 덮어쓰지 않았습니다. 새로 승인해 다른 묶음을 만드세요."
+                f"{BUNDLE_ROOT}/{approval_id}이 이미 있지만 생성 기록과 다릅니다({problem}). "
+                "덮어쓰지 않았습니다. 새로 승인해 다른 묶음을 만드세요."
             )
-        return {"folder": target, "manifest": manifest, "reused": True}
+        if manifest["plan_id"] != plan["plan_id"] or manifest["binding_digest"] != record["binding_digest"]:
+            raise HandoffError(f"{BUNDLE_ROOT}/{approval_id}은 현재 승인과 다른 계획의 묶음입니다. 덮어쓰지 않았습니다.")
+        # Reuse never trusts the earlier media check: look at the source now.
+        current = _missing_media_report(target / BUNDLE_FILES["xml"], plan, root)
+        return _result(root, target, manifest, current, reused=True)
 
     fps = FrameRate.parse(Fraction(plan["fps"]["numerator"], plan["fps"]["denominator"]))
     clips = [_clip_from_dict(item) for item in plan["clips"]]
@@ -938,7 +982,16 @@ def build_bundle(project_dir: str | Path) -> dict[str, Any]:
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return {"folder": target, "manifest": manifest, "reused": False}
+    _record_built_bundle(root, approval_id, target)
+    return _result(root, target, manifest, missing, reused=False)
+
+
+def _result(root: Path, folder: Path, manifest: dict[str, Any], media_check: dict[str, Any], *, reused: bool) -> dict[str, Any]:
+    """Build result; ``status`` reflects the media check made in this run."""
+    status = "ready" if media_check["status"] == "complete" else "needs_relink"
+    atomic_write_json(root / MEDIA_CHECK_REPORT, {**media_check, "bundle": f"{BUNDLE_ROOT}/{manifest['approval_id']}",
+                                                  "checked_at": datetime.now(timezone.utc).isoformat()})
+    return {"folder": folder, "manifest": manifest, "reused": reused, "status": status, "media_check": media_check}
 
 
 # ---------------------------------------------------------------------------
@@ -1071,6 +1124,47 @@ def _frame_error(expected: int, observed: int) -> int:
     return abs(int(observed) - int(expected))
 
 
+def match_mute_ranges(
+    expected: list[dict[str, Any]],
+    observed: list[dict[str, Any]],
+    tolerance: int,
+) -> dict[int, int]:
+    """Maximum one-to-one matching ``expected index → observed index``.
+
+    Two ranges may pair when they are on the same track and both boundaries are
+    within ``tolerance`` frames. A maximum bipartite matching (augmenting paths)
+    makes the verdict independent of the order of either array.
+    """
+    candidates: dict[int, list[int]] = {}
+    for left, item in enumerate(expected):
+        candidates[left] = sorted(
+            (
+                right
+                for right, seen in enumerate(observed)
+                if seen["track"] == item["track"]
+                and _frame_error(item["start_frame"], seen["start_frame"]) <= tolerance
+                and _frame_error(item["end_frame"], seen["end_frame"]) <= tolerance
+            ),
+            key=lambda right: (observed[right]["start_frame"], observed[right]["end_frame"], right),
+        )
+    owner: dict[int, int] = {}
+
+    def assign(left: int, visited: set[int]) -> bool:
+        for right in candidates[left]:
+            if right in visited:
+                continue
+            visited.add(right)
+            if right not in owner or assign(owner[right], visited):
+                owner[right] = left
+                return True
+        return False
+
+    order = sorted(range(len(expected)), key=lambda left: (expected[left]["track"], expected[left]["start_frame"], expected[left]["end_frame"]))
+    for left in order:
+        assign(left, set())
+    return {left: right for right, left in owner.items()}
+
+
 def compare_observation(expected: dict[str, Any], observation: dict[str, Any]) -> dict[str, Any]:
     """Compare a well-formed observation with the bundle's expected checks."""
     tolerance = int(expected.get("tolerance_frames", MAX_FRAME_ERROR))
@@ -1131,21 +1225,13 @@ def compare_observation(expected: dict[str, Any], observation: dict[str, Any]) -
     if not track_ok:
         failures.append("트랙 순서 또는 활성 상태가 원본 순서와 다름")
 
-    unmatched = list(observation["mute_ranges"])
+    pairs = match_mute_ranges(expected["mute_ranges"], observation["mute_ranges"], tolerance)
+    observed_ranges = list(observation["mute_ranges"])
+    used = set(pairs.values())
+    unmatched = [seen for index, seen in enumerate(observed_ranges) if index not in used]
     mute_results = []
-    for item in expected["mute_ranges"]:
-        match = next(
-            (
-                seen
-                for seen in unmatched
-                if seen["track"] == item["track"]
-                and _frame_error(item["start_frame"], seen["start_frame"]) <= tolerance
-                and _frame_error(item["end_frame"], seen["end_frame"]) <= tolerance
-            ),
-            None,
-        )
-        if match is not None:
-            unmatched.remove(match)
+    for index, item in enumerate(expected["mute_ranges"]):
+        match = observed_ranges[pairs[index]] if index in pairs else None
         mute_results.append({"expected": item, "observed": match, "passed": match is not None})
         if match is None:
             failures.append(f"음소거 범위 {item['track']} {item['start_frame']}–{item['end_frame']} 관측 안 됨")

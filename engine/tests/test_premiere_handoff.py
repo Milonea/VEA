@@ -776,3 +776,150 @@ def test_prepare_then_handoff_round_trip_keeps_source_and_roughcut(tmp_path):
 
     assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
     assert roughcut_xml.read_bytes() == roughcut_bytes
+
+
+# ---------------------------------------------------------------------------
+# review fixes: bundle provenance, live source check, order-independent mute matching
+
+
+def _hashes(folder: Path) -> dict[str, str]:
+    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(folder.iterdir())}
+
+
+def test_bundle_from_another_approval_is_not_reused_or_verified(project):
+    import shutil
+
+    folder_b, _ = _bundle(project)
+    approval_a = handoff.approve_plan(project)["approval"]["approval_id"]
+    folder_a = project / handoff.BUNDLE_ROOT / approval_a
+    shutil.copytree(folder_b, folder_a)
+    before = _hashes(folder_a)
+    with pytest.raises(handoff.HandoffError, match="생성 기록과 다릅니다"):
+        handoff.build_bundle(project)
+    assert _hashes(folder_a) == before
+
+    observation = _observation_from_expected(folder_b)
+    observation["approval_id"] = approval_a
+    path = project / "observation.json"
+    path.write_text(json.dumps(observation), encoding="utf-8")
+    report = handoff.verify_observation(project, path)
+    assert report["status"] == "invalid_observation"
+    assert "묶음 기록이 없습니다" in report["problems"][0]
+
+
+def test_built_bundle_replaced_by_another_approval_bundle_is_rejected(project):
+    import shutil
+
+    folder_b, _ = _bundle(project)
+    folder_a, manifest_a = _bundle(project)
+    observation = _observation_from_expected(folder_a)
+    shutil.rmtree(folder_a)
+    shutil.copytree(folder_b, folder_a)
+    with pytest.raises(handoff.HandoffError, match="생성 기록과 다릅니다"):
+        handoff.build_bundle(project)
+    path = project / "observation.json"
+    path.write_text(json.dumps(observation), encoding="utf-8")
+    report = handoff.verify_observation(project, path)
+    assert report["status"] == "invalid_observation"
+    assert manifest_a["approval_id"] in report["problems"][0]
+
+
+def test_consistently_rewritten_bundle_is_rejected_by_ledger_hash(project):
+    folder, _ = _bundle(project)
+    srt = folder / "roughcut_cut.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n바꿔치기\n", encoding="utf-8")
+    manifest_path = folder / handoff.BUNDLE_MANIFEST
+    manifest = _load(manifest_path)
+    manifest["files"]["roughcut_cut.srt"] = {
+        "sha256": hashlib.sha256(srt.read_bytes()).hexdigest(),
+        "size_bytes": srt.stat().st_size,
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(handoff.HandoffError, match="원장에 기록된 생성 기록과 다릅니다"):
+        handoff.build_bundle(project)
+    with pytest.raises(handoff.HandoffError, match="원장에 기록된"):
+        handoff.load_bundle(project, manifest["approval_id"])
+
+
+def test_same_size_and_mtime_content_change_is_not_ready(project, capsys):
+    import os
+
+    source = Path(_load(project / "03_ANALYSIS" / "media_info.json")["path"])
+    stat = source.stat()
+    data = bytearray(source.read_bytes())
+    data[0] ^= 0xFF
+    source.write_bytes(bytes(data))
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert source.stat().st_size == stat.st_size and source.stat().st_mtime_ns == stat.st_mtime_ns
+    assert main(["premiere-handoff", "approve", str(project)]) == 0
+    assert main(["premiere-handoff", "build", str(project)]) == 2
+    approval_id = _load(project / handoff.APPROVAL_FILE)["approval_id"]
+    bundle = project / handoff.BUNDLE_ROOT / approval_id
+    assert _load(bundle / handoff.BUNDLE_MANIFEST)["status"] == "needs_relink"
+    assert _load(bundle / "missing_media.json")["entries"][0]["status"] == "changed"
+    assert "인계 보류" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", ["delete", "same_size_content"])
+def test_reuse_rechecks_current_source_and_keeps_bundle(project, change, capsys):
+    import os
+
+    folder, manifest = _bundle(project)
+    assert manifest["status"] == "ready"
+    before = _hashes(folder)
+    source = Path(_load(project / "03_ANALYSIS" / "media_info.json")["path"])
+    if change == "delete":
+        source.unlink()
+    else:
+        stat = source.stat()
+        data = bytearray(source.read_bytes())
+        data[-1] ^= 0xFF
+        source.write_bytes(bytes(data))
+        os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    result = handoff.build_bundle(project)
+    assert result["reused"] is True
+    assert result["status"] == "needs_relink"
+    assert result["media_check"]["entries"][0]["status"] == ("missing" if change == "delete" else "changed")
+    assert _load(project / handoff.MEDIA_CHECK_REPORT)["status"] == "missing_media"
+    assert main(["premiere-handoff", "build", str(project)]) == 2
+    assert "기존 묶음은 그대로 두었습니다" in capsys.readouterr().out
+    assert _hashes(folder) == before
+
+
+def _mute_expected(ranges):
+    return {
+        "tolerance_frames": 1,
+        "checkpoints": [],
+        "track_order": [{"track": "V1", "source": "video"}],
+        "mute_ranges": [{"track": track, "start_frame": start, "end_frame": end, "reason": "clip_muted"} for track, start, end in ranges],
+    }
+
+
+def _mute_observation(ranges):
+    return {
+        "checkpoints": [],
+        "track_order": [{"track": "V1", "source": "video"}],
+        "mute_ranges": [{"track": track, "start_frame": start, "end_frame": end} for track, start, end in ranges],
+    }
+
+
+@pytest.mark.parametrize(
+    ("expected", "observed", "passed"),
+    [
+        # A greedy first-fit pairs 0–1 with 1–2 and then cannot place 2–3.
+        ([("A1", 0, 1), ("A1", 2, 3)], [("A1", 1, 2), ("A1", 0, 1)], True),
+        ([("A1", 0, 1), ("A1", 2, 3), ("A2", 0, 84)], [("A2", 0, 85), ("A1", 1, 2), ("A1", 0, 1)], True),
+        ([("A1", 0, 1), ("A1", 2, 3)], [("A1", 1, 2), ("A1", 1, 2)], True),
+        ([("A1", 0, 1), ("A1", 4, 5)], [("A1", 1, 2), ("A1", 0, 1)], False),
+        ([("A1", 0, 1), ("A1", 2, 3)], [("A2", 1, 2), ("A1", 0, 1)], False),
+        ([("A1", 0, 1)], [("A1", 0, 1), ("A1", 0, 2)], False),
+    ],
+)
+def test_mute_range_verdict_does_not_depend_on_array_order(expected, observed, passed):
+    verdicts = set()
+    for exp in (expected, list(reversed(expected))):
+        for obs in (observed, list(reversed(observed))):
+            comparison = handoff.compare_observation(_mute_expected(exp), _mute_observation(obs))
+            verdicts.add(comparison["mute_ranges"]["passed"])
+            assert comparison["passed"] is comparison["mute_ranges"]["passed"]
+    assert verdicts == {passed}
