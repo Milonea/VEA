@@ -296,7 +296,10 @@ def test_edit_map_preserving_only_some_instruction_ranges_blocks_plan():
 
 def test_edit_map_preserve_clip_with_different_source_range_blocks_plan():
     edit_map = _edit_map()
-    edit_map["clips"][1]["source_out_frame"] = 420  # instruction says 15 s (frame 450)
+    # Same length as the sequence span, but shifted from the instruction's
+    # 10–15 s (frames 300–450).
+    edit_map["clips"][1]["source_in_frame"] = 270
+    edit_map["clips"][1]["source_out_frame"] = 420
     analysis = apply_instruction_guards(_analysis(edit_map), edit_map=edit_map, instructions=_instructions())
     assert analysis["blocked"] is True
     assert analysis["issues"][-1]["code"] == "preserve_ranges_mismatch_edit_map"
@@ -349,3 +352,57 @@ def test_cut_point_on_same_line_outside_range_is_kept_as_its_own_instruction():
     # A stray reference timecode without a cut verb is still ignored.
     plain = parse_instructions("00:00:10~00:00:20 유지 (참고 00:00:30)", duration=60)
     assert [edit.action for edit in plain.edits] == ["keep"]
+
+
+# --- review follow-ups, round 2 ------------------------------------------------
+
+
+def test_preserved_clip_with_shortened_sequence_span_blocks_plan():
+    edit_map = _edit_map()
+    instructions = {
+        "edits": [
+            {"ordering": 1, "action": "keep", "source_in": "0", "source_out": "5", "validation_status": "valid"},
+            {"ordering": 2, "action": "keep", "source_in": "3", "source_out": "5", "preserve": True,
+             "validation_status": "valid"},
+        ]
+    }
+    # Source span 90–150 matches the instruction, but the sequence end was
+    # cut from 150 to 110, so the 120–130 candidate would escape the guard.
+    edit_map["clips"] = [
+        {"source_file": "s.mkv", "source_in_frame": 0, "source_out_frame": 90, "timeline_start_frame": 0,
+         "timeline_end_frame": 90, "ordering": 1, "preserve": False},
+        {"source_file": "s.mkv", "source_in_frame": 90, "source_out_frame": 150, "timeline_start_frame": 90,
+         "timeline_end_frame": 110, "ordering": 2, "preserve": True},
+    ]
+    cues = [{"start": 0, "end": 4, "text": "하나"}, {"start": Fraction(13, 3), "end": 5, "text": "둘"}]
+    analysis = analyze_caption_gaps(cues, fps=Fraction(30), min_gap_seconds=Fraction(1, 10),
+                                    sequence_duration_seconds=Fraction(5), edit_map=edit_map)
+    assert any(item["start_frame"] == 120 and item["end_frame"] == 130 for item in analysis["candidates"])
+    analysis = apply_instruction_guards(analysis, edit_map=edit_map, instructions=instructions)
+    assert analysis["blocked"] is True and analysis["candidates"] == []
+    assert analysis["issues"][-1]["code"] == "preserved_clip_range_mismatch"
+
+
+@pytest.mark.parametrize("field,value", [("source_in_frame", 450), ("timeline_end_frame", 150), ("timeline_start_frame", -1)])
+def test_preserved_clip_with_empty_or_inverted_range_blocks_plan(field, value):
+    edit_map = _edit_map()
+    edit_map["clips"][1][field] = value
+    analysis = apply_instruction_guards(_analysis(edit_map), edit_map=edit_map, instructions=_instructions())
+    assert analysis["blocked"] is True and analysis["candidates"] == []
+
+
+@pytest.mark.parametrize("missing", [None, ""])
+def test_preserved_clip_without_source_file_blocks_named_instruction(missing):
+    edit_map = _edit_map()
+    edit_map["clips"][1]["source_file"] = missing
+    instructions = _instructions()
+    for edit in instructions["edits"]:
+        edit["source_file"] = "s.mkv"
+    analysis = apply_instruction_guards(_analysis(edit_map), edit_map=edit_map, instructions=instructions)
+    assert analysis["blocked"] is True and analysis["candidates"] == []
+    assert analysis["issues"][-1]["code"] == "preserve_ranges_mismatch_edit_map"
+
+    # Control: the same clip with its source restored is accepted.
+    edit_map["clips"][1]["source_file"] = "s.mkv"
+    accepted = apply_instruction_guards(_analysis(edit_map), edit_map=edit_map, instructions=instructions)
+    assert accepted["blocked"] is False

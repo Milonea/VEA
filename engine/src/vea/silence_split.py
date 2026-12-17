@@ -346,7 +346,9 @@ def _preserve_mismatch(
                 for clip in unmatched
                 if clip["source_in_frame"] == in_frame
                 and clip["source_out_frame"] == out_frame
-                and (not source or not clip.get("source_file") or same_path(str(source), str(clip["source_file"])))
+                # R3: an instruction that names its source needs a clip that
+                # names the same source; a missing source_file never matches.
+                and (not source or (bool(clip.get("source_file")) and same_path(str(source), str(clip["source_file"]))))
             ),
             None,
         )
@@ -397,14 +399,34 @@ def apply_instruction_guards(
         if not isinstance(clip, dict) or clip.get("preserve") is not True:
             continue
         try:
-            preserved_clips.append(
-                (int(clip["timeline_start_frame"]), int(clip["timeline_end_frame"]), int(clip.get("ordering", 0)))
-            )
+            timeline_start, timeline_end = int(clip["timeline_start_frame"]), int(clip["timeline_end_frame"])
+            source_in, source_out = int(clip["source_in_frame"]), int(clip["source_out_frame"])
+            if (
+                timeline_start < 0
+                or source_in < 0
+                or timeline_end <= timeline_start
+                or source_out <= source_in
+                or timeline_end - timeline_start != source_out - source_in
+            ):
+                # R3: the sequence span must cover exactly the preserved
+                # source span, or candidates could slip past the guard.
+                return _block_analysis(
+                    analysis,
+                    {
+                        "code": "preserved_clip_range_mismatch",
+                        "message": (
+                            f"보존 클립 {clip.get('ordering')}의 원본 범위({source_in}–{source_out})와 시퀀스 범위"
+                            f"({timeline_start}–{timeline_end}) 길이가 맞지 않거나 유효하지 않아 무음 후보 적용을 막았습니다. "
+                            "roughcut을 다시 실행하세요."
+                        ),
+                    },
+                )
+            preserved_clips.append((timeline_start, timeline_end, int(clip.get("ordering", 0))))
             preserved_sources.append(
                 {
                     "source_file": clip.get("source_file"),
-                    "source_in_frame": int(clip["source_in_frame"]),
-                    "source_out_frame": int(clip["source_out_frame"]),
+                    "source_in_frame": source_in,
+                    "source_out_frame": source_out,
                     "ordering": int(clip.get("ordering", 0)),
                 }
             )
