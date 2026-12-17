@@ -625,3 +625,150 @@ def test_cli_json_output_and_report_file_is_never_overwritten(tmp_path, capsys):
     assert cb.main(["summarize", str(source), "--output", str(report_path)]) == 2
     assert report_path.read_text(encoding="utf-8") == "keep"
     assert sorted(p.name for p in report_path.parent.iterdir()) == ["amo16.json"]
+
+
+# --- 제품 합격(Product Acceptance)과 경쟁 우위(Competitive Advantage) 분리 ------------
+
+
+def test_report_separates_product_acceptance_and_competitive_advantage():
+    report = cb.evaluate(full_passing_document())
+
+    assert report["product_acceptance"]["verdict"] == cb.PASS
+    assert report["competitive_advantage"]["verdict"] == cb.PASS
+    assert report["verdict"] == cb.PASS
+    assert set(report["product_acceptance"]["axes"]) == set(cb.AXES)
+    assert report["product_acceptance"]["axes"]["time"]["baselines"] == {"premiere": cb.PASS}
+    competitive = report["competitive_advantage"]
+    assert "premiere" not in competitive["axes"]["time"]["comparisons"]
+    assert set(competitive["competitors"]) == {"firecut", "recut", "cutback", "vrew", "makemyclip"}
+    assert {(c["axis"], c["competitor"]) for c in competitive["claims"]} == {
+        (axis, competitor)
+        for axis, competitors in cb.AXIS_COMPETITORS.items()
+        for competitor in competitors
+        if competitor not in cb.BASELINE_COMPARISONS.get(axis, ())
+    }
+
+
+def test_missing_competitor_measurements_do_not_block_product_acceptance():
+    doc = document(
+        time=time_axis(competitors=("premiere",)),
+        repeat_setup={"runs": [run for run in repeat_axis()["runs"] if run["product"] == "vea"]},
+        korean={"runs": [korean_run("vea", 20, 10)]},
+        recovery={"runs": [recovery_run("vea", 60, r6=R6_OK)]},
+    )
+    report = cb.evaluate(doc)
+
+    assert report["product_acceptance"]["verdict"] == cb.PASS
+    assert report["competitive_advantage"]["verdict"] == cb.UNMEASURED
+    assert report["competitive_advantage"]["claims"] == []
+    assert report["competitive_advantage"]["axes"]["korean"]["unmeasured"] == ["cutback", "vrew"]
+    # 이전 방식 종합 판정은 그대로 미측정으로 남는다.
+    assert report["verdict"] == cb.UNMEASURED
+
+
+def test_slower_than_one_competitor_fails_only_competitive_advantage():
+    doc = full_passing_document()
+    doc["axes"]["recovery"] = recovery_axis(vea_seconds=250, makemyclip=300, recut=200)
+    report = cb.evaluate(doc)
+
+    assert report["product_acceptance"]["verdict"] == cb.PASS
+    assert report["product_acceptance"]["axes"]["recovery"]["verdict"] == cb.PASS
+    competitive = report["competitive_advantage"]
+    assert competitive["verdict"] == cb.FAIL
+    assert competitive["axes"]["recovery"]["claimable"] == ["makemyclip"]
+    assert competitive["axes"]["recovery"]["not_advantaged"] == ["recut"]
+    assert competitive["competitors"]["recut"] == {"verdict": cb.FAIL, "axes": {"time": cb.PASS, "recovery": cb.FAIL}}
+    assert {"axis": "recovery", "competitor": "recut"} not in competitive["claims"]
+    assert report["verdict"] == cb.FAIL
+
+
+def test_time_competitor_shortfall_does_not_block_product_but_premiere_baseline_does():
+    doc = full_passing_document()
+    runs = []
+    for index in range(20):
+        source = f"src-{index:02d}"
+        runs += [
+            time_run("vea", source, 400),
+            time_run("premiere", source, 1000),
+            time_run("firecut", source, 500),
+            time_run("recut", source, 1000),
+        ]
+    doc["axes"]["time"] = {"runs": runs}
+    report = cb.evaluate(doc)
+    assert report["product_acceptance"]["axes"]["time"]["verdict"] == cb.PASS
+    assert report["competitive_advantage"]["axes"]["time"]["not_advantaged"] == ["firecut"]
+
+    doc["axes"]["time"] = time_axis(competitors=("firecut", "recut"))
+    report = cb.evaluate(doc)
+    product_time = report["product_acceptance"]["axes"]["time"]
+    assert product_time["verdict"] == cb.UNMEASURED
+    assert product_time["baselines"] == {"premiere": cb.UNMEASURED}
+    assert any(reason.startswith("기준선 Premiere Pro") for reason in product_time["reasons"])
+    assert report["competitive_advantage"]["axes"]["time"]["verdict"] == cb.PASS
+
+
+def test_vea_own_failure_fails_both_product_and_competitive():
+    doc = full_passing_document()
+    doc["axes"]["recovery"] = recovery_axis(r6={**R6_OK, "source_unchanged": False})
+    report = cb.evaluate(doc)
+
+    assert report["product_acceptance"]["axes"]["recovery"]["verdict"] == cb.FAIL
+    assert report["product_acceptance"]["verdict"] == cb.FAIL
+    assert report["competitive_advantage"]["axes"]["recovery"]["not_advantaged"] == ["makemyclip", "recut"]
+
+
+def test_template_leaves_both_verdicts_unmeasured():
+    report = cb.evaluate(json.loads(TEMPLATE.read_text(encoding="utf-8")))
+
+    assert report["product_acceptance"]["verdict"] == cb.UNMEASURED
+    assert report["competitive_advantage"]["verdict"] == cb.UNMEASURED
+    assert report["competitive_advantage"]["claims"] == []
+
+
+def test_gate_verdict_selects_the_requested_decision():
+    doc = full_passing_document()
+    doc["axes"]["recovery"] = recovery_axis(vea_seconds=250)
+    report = cb.evaluate(doc)
+
+    assert cb.gate_verdict(report) == cb.PASS
+    assert cb.gate_verdict(report, cb.PRODUCT_GATE) == cb.PASS
+    assert cb.gate_verdict(report, cb.COMPETITIVE_GATE) == cb.FAIL
+    assert cb.gate_verdict(report, cb.COMBINED_GATE) == cb.FAIL
+    with pytest.raises(ValueError):
+        cb.gate_verdict(report, "unknown")
+
+
+def test_cli_gate_controls_exit_code(tmp_path, capsys):
+    doc = full_passing_document()
+    doc["axes"]["recovery"] = recovery_axis(vea_seconds=250)
+    source = write(tmp_path, doc)
+
+    assert cb.main(["summarize", str(source)]) == 0
+    output = capsys.readouterr().out
+    assert "AMO-16 제품 합격(Product Acceptance): 합격" in output
+    assert "AMO-16 경쟁 우위(Competitive Advantage): 불합격" in output
+    assert "AMO-16 비교 실측 판정: 불합격" in output
+    assert "복구 대 MakeMyClip" in output
+    assert cb.main(["summarize", str(source), "--gate", "product"]) == 0
+    assert cb.main(["summarize", str(source), "--gate", "competitive"]) == 1
+    assert cb.main(["summarize", str(source), "--gate", "combined"]) == 1
+
+    vea_only = document(
+        time=time_axis(competitors=("premiere",)),
+        repeat_setup={"runs": [run for run in repeat_axis()["runs"] if run["product"] == "vea"]},
+        korean={"runs": [korean_run("vea", 20, 10)]},
+        recovery={"runs": [recovery_run("vea", 60, r6=R6_OK)]},
+    )
+    source = write(tmp_path, vea_only)
+    assert cb.main(["summarize", str(source)]) == 0
+    assert cb.main(["summarize", str(source), "--gate", "competitive"]) == 3
+    assert cb.main(["summarize", str(source), "--gate", "combined"]) == 3
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        cb.main(["summarize", str(source), "--gate", "bogus"])
+
+
+def test_protocol_document_describes_both_decisions_and_gate():
+    text = PROTOCOL.read_text(encoding="utf-8")
+    for phrase in ("Product Acceptance", "Competitive Advantage", "--gate", "기준선"):
+        assert phrase in text

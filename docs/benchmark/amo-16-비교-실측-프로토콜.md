@@ -12,18 +12,19 @@ cp docs/benchmark/amo-16-실측-템플릿.json <작업 폴더>/amo16-measurement
 python -m vea.comparison_benchmark validate <작업 폴더>/amo16-measurements.json
 python -m vea.comparison_benchmark summarize <작업 폴더>/amo16-measurements.json
 python -m vea.comparison_benchmark summarize <작업 폴더>/amo16-measurements.json --json --output <작업 폴더>/amo16-report.json
+python -m vea.comparison_benchmark summarize <작업 폴더>/amo16-measurements.json --gate competitive
 ```
 
 - `validate`는 파일 형식을 검사하고, 증거가 빠지거나 비교할 수 없어 제외될 기록과 그 사유를 보여 줍니다.
 - `summarize`는 네 축의 판정을 출력합니다. `--output` 보고서 파일은 새로 만들기만 합니다. 같은 이름의 파일이 이미 있으면 덮어쓰지 않고 종료 코드 2로 끝납니다.
-- 종료 코드는 다음과 같습니다.
+- 종료 코드는 `--gate`로 고른 판정을 따릅니다. 기본값은 `product`(제품 합격)입니다. `competitive`는 경쟁 우위, `combined`는 두 판정을 합친 이전 방식의 종합 판정입니다.
 
   | 코드 | 뜻 |
   | --- | --- |
-  | `0` | 네 축이 모두 합격 |
-  | `1` | 불합격 축이 하나 이상 있음 |
+  | `0` | 고른 판정이 합격 |
+  | `1` | 고른 판정에 불합격 항목이 하나 이상 있음 |
   | `2` | 입력 오류(파일 형식, 스키마, 중복 기록 등) |
-  | `3` | 불합격은 없지만 미측정 축이 남음 |
+  | `3` | 불합격은 없지만 미측정 항목이 남음 |
 - 실측 기록과 보고서는 저장소 밖 작업 폴더에 둡니다. 원본 미디어, 전사문, 고객 식별 정보, 사용자별 절대 경로는 저장소에 커밋하지 않습니다([보안·개인정보](../SECURITY_PRIVACY.md)).
 
 ## 2. 판정 값
@@ -34,7 +35,17 @@ python -m vea.comparison_benchmark summarize <작업 폴더>/amo16-measurements.
 | `fail` | 불합격 | 기준을 측정했으나 만족하지 못했거나, 경쟁 제품보다 우위가 아님 |
 | `unmeasured` | 미측정 | 표본 부족, 증거 누락, 비교 불가 등으로 판정할 수 없음 |
 
-축 판정은 VEA 자체 기준과 각 경쟁 비교를 합쳐서 냅니다. 하나라도 불합격이면 그 축은 불합격입니다. 모두 합격일 때만 합격이고, 그 밖에는 미측정입니다. 전체 판정도 네 축을 같은 규칙으로 합칩니다. 비교 대상 하나가 미측정이면 축 전체가 합격이 되지 않습니다.
+보고서는 두 판정을 따로 냅니다. 여러 값을 합칠 때는 하나라도 불합격이면 불합격, 모두 합격일 때만 합격, 그 밖에는 미측정입니다.
+
+| 판정 | 보고서 필드 | 보는 것 | 보지 않는 것 |
+| --- | --- | --- | --- |
+| 제품 합격(Product Acceptance) | `product_acceptance` | VEA 자체 기준(유지 구간 누락 0건, 반복 설정 60초, 한국어 30% 감소, R6 무결성)과 **기준선** 대비 생산성 목표(시간 축: Premiere Pro 수동 편집 대비 절감률 중앙값 50% 이상) | 경쟁 제품(FireCut, Recut, Cutback, Vrew, MakeMyClip) 비교 |
+| 경쟁 우위(Competitive Advantage) | `competitive_advantage` | 축·경쟁 제품마다 우위를 주장할 수 있는지. `claims`에 주장 가능한 (축, 경쟁 제품) 목록, `competitors`에 제품별 판정 | 기준선 비교 |
+
+- **기준선:** 시간 축의 Premiere Pro(수동 편집)는 VEA가 대체하려는 기존 작업 흐름입니다. 경쟁 제품이 아니라 제품 합격의 기준선으로만 씁니다. 기준선 실측이 없으면 시간 축 제품 합격은 미측정입니다.
+- 경쟁 제품 실측이 모자라거나 특정 경쟁 제품보다 느려도 제품 합격은 막히지 않습니다. 그 경우 경쟁 우위만 미측정 또는 불합격이 되고, 해당 제품 대비 우위는 주장하지 않습니다.
+- VEA 자체 기준이 불합격이면 그 축의 경쟁 비교도 모두 불합격입니다(우위를 주장하지 않음).
+- 호환을 위해 보고서의 `verdict`, 축별 `axes.<축>.verdict`는 이전과 같은 종합 판정(VEA 자체 기준과 모든 비교를 합친 값)으로 남습니다. 종료 코드를 이전과 같게 받으려면 `--gate combined`를 씁니다.
 
 ## 3. 증거 규칙 (모든 축 공통)
 
@@ -139,6 +150,6 @@ python -m vea.comparison_benchmark summarize <작업 폴더>/amo16-measurements.
 ## 5. 보고
 
 1. `summarize --json --output`으로 만든 보고서와 실측 기록 파일, 각 `review_log`를 함께 보관합니다.
-2. `AMO-16`에는 축별 판정, 짝 수, 중앙값을 적습니다. 제외된 기록이 있으면 사유도 함께 적습니다.
+2. `AMO-16`에는 제품 합격과 경쟁 우위를 나눠 적고, 축별 판정, 짝 수, 중앙값을 적습니다. 경쟁 우위는 `claims`에 있는 (축, 경쟁 제품)만 주장합니다. 제외된 기록이 있으면 사유도 함께 적습니다.
 3. `미측정` 항목은 이유와 다음 측정 계획을 남기며, 합격으로 보고하지 않습니다.
 4. 실기 장비 검사가 필요한 항목은 [통합 테스트 체크리스트](../INTEGRATION_TEST_CHECKLIST.md)를 기준으로 합니다.
