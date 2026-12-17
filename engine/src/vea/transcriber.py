@@ -74,16 +74,26 @@ def validate_default_roughcut_selection(project_dir: str | Path, audio_file: str
     voice_tracks_path = root / "05_AUDIO" / "voice_tracks.json"
     project_metadata_path = root / "project.json"
     try:
+        selection_record_present = False
         if selection_path.is_file():
             selection = json.loads(selection_path.read_text(encoding="utf-8"))
+            selection_record_present = True
         elif project_metadata_path.is_file():
-            selection = json.loads(project_metadata_path.read_text(encoding="utf-8")).get("audio_selection")
+            project_metadata = json.loads(project_metadata_path.read_text(encoding="utf-8"))
+            if not isinstance(project_metadata, dict):
+                raise TypeError("project.json is not an object")
+            selection_record_present = "audio_selection" in project_metadata
+            selection = project_metadata.get("audio_selection")
         else:
             selection = None
         tracks = json.loads(tracks_path.read_text(encoding="utf-8"))
         voice_tracks = json.loads(voice_tracks_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, AttributeError, TypeError) as exc:
         raise _default_roughcut_selection_error("선택·트랙·WAV 생성 기록을 읽을 수 없음") from exc
+    if not selection_record_present:
+        # Older prepare --audio-streams projects saved the selected voice only
+        # in voice_tracks.json; use it as current selection if no newer record exists.
+        selection = voice_tracks
     if not isinstance(selection, dict) or not isinstance(tracks, dict) or not isinstance(voice_tracks, dict):
         raise _default_roughcut_selection_error("필수 선택 또는 WAV 생성 기록이 없음")
 
