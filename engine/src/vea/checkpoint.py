@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from .write_tracking import prepare_write
-
 import hashlib
 import json
 import os
@@ -10,8 +8,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .write_tracking import prepare_write
+
 CHECKPOINT_VERSION = 1
 STAGE_STATUSES = {"pending", "running", "completed", "failed", "needs_review", "skipped"}
+
+
+def _stat_identity(stat: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 def canonical_hash(value: Any) -> str:
@@ -19,7 +23,7 @@ def canonical_hash(value: Any) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def file_fingerprint(path: str | Path, full_hash: bool = False) -> dict[str, Any]:
+def file_fingerprint(path: str | Path, full_hash: bool = True) -> dict[str, Any]:
     file = Path(path).expanduser().resolve()
     stat = file.stat()
     result: dict[str, Any] = {
@@ -31,9 +35,16 @@ def file_fingerprint(path: str | Path, full_hash: bool = False) -> dict[str, Any
     if full_hash:
         digest = hashlib.sha256()
         with file.open("rb") as handle:
+            before = os.fstat(handle.fileno())
             for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
                 digest.update(chunk)
+            after = os.fstat(handle.fileno())
+        current_path = file.stat()
+        if _stat_identity(before) != _stat_identity(after) or _stat_identity(after) != _stat_identity(current_path):
+            raise OSError(f"파일 SHA-256 계산 중 입력이 변경되었습니다: {file}")
         result["sha256"] = digest.hexdigest()
+        result["size_bytes"] = after.st_size
+        result["mtime_ns"] = after.st_mtime_ns
     return result
 
 
@@ -69,7 +80,7 @@ def atomic_write_json(path: str | Path, value: Any) -> None:
 
 class Checkpoint:
     def __init__(self, project_dir: str | Path, project_id: str | None = None):
-        self.project_dir = Path(project_dir)
+        self.project_dir = Path(project_dir).expanduser().resolve()
         self.path = self.project_dir / "checkpoint.json"
         if self.path.exists():
             try:
@@ -87,6 +98,17 @@ class Checkpoint:
                 self.data.setdefault("errors", []).append(f"손상된 체크포인트를 보존하고 새로 시작했습니다: {exc}")
         else:
             self.data = self._new(project_id)
+        metadata_path = self.project_dir / "project.json"
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if isinstance(metadata, dict) and isinstance(metadata.get("project_id"), str):
+                project_id = metadata["project_id"]
+        except (OSError, json.JSONDecodeError):
+            pass
+        if project_id is None:
+            project_id = self.data.get("project_id")
+        if project_id is not None:
+            self.data["project_id"] = project_id
         self.data.setdefault("stages", {})
         self.save()
 
@@ -108,16 +130,43 @@ class Checkpoint:
 
     def cached(self, name: str, signature: str, outputs: list[str | Path]) -> bool:
         stage = self.data.get("stages", {}).get(name, {})
-        if stage.get("status") != "completed" or stage.get("signature") != signature:
+        if (
+            stage.get("status") != "completed"
+            or stage.get("signature") != signature
+            or not isinstance(stage.get("started_at"), str)
+            or not stage.get("started_at")
+            or not isinstance(stage.get("finished_at"), str)
+            or not stage.get("finished_at")
+        ):
             return False
-        return all(Path(output).is_file() for output in outputs)
+        expected = [str(Path(output).expanduser().resolve()) for output in outputs]
+        if not expected or stage.get("outputs") != expected:
+            return False
+        target = {"project_dir": str(self.project_dir), "project_id": self.data.get("project_id")}
+        if stage.get("target") != target:
+            return False
+        fingerprints = stage.get("output_fingerprints")
+        if not isinstance(fingerprints, list) or len(fingerprints) != len(expected):
+            return False
+        for output, recorded in zip(expected, fingerprints):
+            if not isinstance(recorded, dict) or recorded.get("path") != output:
+                return False
+            try:
+                current = file_fingerprint(output, full_hash=True)
+            except OSError:
+                return False
+            if recorded.get("size_bytes") != current["size_bytes"] or recorded.get("sha256") != current.get("sha256"):
+                return False
+        return True
 
     def start(self, name: str, signature: str, outputs: list[str | Path] = ()) -> None:
         self.data["current_stage"] = name
         self.data["stages"][name] = {
             "status": "running",
             "signature": signature,
-            "outputs": [str(Path(output)) for output in outputs],
+            "outputs": [str(Path(output).expanduser().resolve()) for output in outputs],
+            "target": {"project_dir": str(self.project_dir), "project_id": self.data.get("project_id")},
+            "output_fingerprints": [],
             "started_at": _now(),
             "finished_at": None,
             "error": None,
@@ -127,6 +176,21 @@ class Checkpoint:
     def complete(self, name: str, metadata: dict[str, Any] | None = None) -> None:
         stage = self.data["stages"].setdefault(name, {})
         stage.update({"status": "completed", "finished_at": _now(), "error": None})
+        output_fingerprints = []
+        for value in stage.get("outputs", []):
+            try:
+                fingerprint = file_fingerprint(value, full_hash=True)
+            except OSError:
+                output_fingerprints = []
+                break
+            output_fingerprints.append(
+                {
+                    "path": str(Path(value).expanduser().resolve()),
+                    "size_bytes": fingerprint["size_bytes"],
+                    "sha256": fingerprint["sha256"],
+                }
+            )
+        stage["output_fingerprints"] = output_fingerprints
         if metadata:
             stage["metadata"] = metadata
         self.data["current_stage"] = None

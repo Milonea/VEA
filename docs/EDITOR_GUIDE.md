@@ -116,10 +116,10 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 - `vea receive`는 `prepare`와 같은 옵션과 handler를 씁니다.
 - `--project-dir`을 주지 않으면 Workspace의 프로젝트 루트에 `<원본 이름>_VEA` 폴더를 만듭니다. 같은 원본을 쓰는 기존 프로젝트가 하나 있으면 그 폴더를 재사용하고, 여러 개면 멈춥니다.
 - 이 명령은 probe → VFR 판정 → 의뢰문 파싱 → 타임라인 → (보이스가 선택되어 있으면) 보이스 오디오 → `roughcut.xml` → 전달 패키지와 검증까지 진행합니다.
-- `hash_media` 기본값은 `false`입니다. 경로·크기·수정시각 지문은 바이트 동일성 증명이 아닙니다. 바이트 동일성 증명이 필요한 인계에서는 최초 접수 때 아래처럼 전체 해시를 기록합니다.
+- `hash_media` 기본값은 `true`이며, 입력 지문과 인계 검증은 원본 전체의 SHA-256을 사용합니다. 대용량 원본에서 처리 속도를 우선해야 할 때만 프로젝트 설정에 `hash_media = false`를 지정할 수 있습니다. 이 빠른 모드는 경로·크기·수정시각을 확인하므로 내용 동일성을 증명하지 않습니다. 기존 승인은 입력 지문이 달라지면 다시 받아야 합니다.
 
   ```bash
-  vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-root <WORKSPACE> --hash-media
+  vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-root <WORKSPACE>
   ```
 
 - 원본 FPS와 시퀀스 FPS(`--fps`)가 다르면 실패합니다.
@@ -411,7 +411,7 @@ vea report <PROJECT>
 vea relink <PROJECT> --source <새 원본 경로>
 ```
 
-- 저장된 SHA-256이 있으면 새 파일과 비교하고, 다르면 거부합니다. `prepare --hash-media`로 만든 프로젝트가 여기에 해당합니다.
+- 저장된 SHA-256이 있으면 새 파일과 비교하고, 다르면 거부합니다. 기본 설정으로 만든 프로젝트는 SHA-256을 저장합니다.
 - 저장된 SHA-256이 없어도 manifest가 가리키는 프로젝트 내부 패키지 원본 사본의 SHA가 새 원본과 같으면 플래그 없이 성공하며 `sha256_verified_against_package_copy`로 기록합니다. 기술 구성 검사도 통과해야 합니다.
 - 저장된 SHA와 패키지 사본 어느 쪽으로도 바이트 동일성을 증명할 수 없을 때에만, 기술 구성이 일치하고 사람이 같은 원본임을 확인한 뒤 `--confirm-structural-match`를 붙입니다.
 - 스트림 구성이 다르면 거부합니다. PR #7 백업·복구 경계와 5.2의 3번 진단 절차를 확인합니다.

@@ -588,7 +588,7 @@ def finalize_handoff(
     clips: list[TimelineClip] | None,
     fps: FrameRate | None,
     include_source: bool = False,
-    full_media_hash: bool = False,
+    full_media_hash: bool = True,
 ) -> dict[str, Any]:
     root = Path(project_dir).resolve()
     for folder in PROJECT_FOLDERS:

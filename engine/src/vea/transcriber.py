@@ -751,6 +751,32 @@ def decide_chunk_reuse(
         return ChunkReuse(False, "not_completed")
     if not chunk_json.is_file():
         return ChunkReuse(False, "outputs_missing")
+    expected_output = str(chunk_json.expanduser().resolve())
+    stage_outputs = stage.get("outputs")
+    if stage_outputs is not None and (not isinstance(stage_outputs, list) or expected_output not in stage_outputs):
+        return ChunkReuse(False, "output_target_mismatch")
+    target = stage.get("target")
+    if isinstance(target, dict) and target.get("project_dir") != str(chunk_json.parents[2].resolve()):
+        return ChunkReuse(False, "project_target_mismatch")
+    # New checkpoints bind chunk reuse to the exact bytes written. Old PCC-02
+    # records predate this field and still receive the structural validation
+    # below, preserving their compatibility path.
+    if "output_fingerprints" in stage:
+        output_fingerprints = stage.get("output_fingerprints")
+        if not isinstance(output_fingerprints, list) or len(output_fingerprints) != 1:
+            return ChunkReuse(False, "output_integrity_record_invalid")
+        recorded_output = output_fingerprints[0]
+        if not isinstance(recorded_output, dict) or recorded_output.get("path") != expected_output:
+            return ChunkReuse(False, "output_integrity_target_mismatch")
+        try:
+            actual_output = file_fingerprint(chunk_json, full_hash=True)
+        except OSError:
+            return ChunkReuse(False, "outputs_missing")
+        if (
+            recorded_output.get("size_bytes") != actual_output.get("size_bytes")
+            or recorded_output.get("sha256") != actual_output.get("sha256")
+        ):
+            return ChunkReuse(False, "output_integrity_mismatch")
     chunk_index = _checked_integer(payload.get("chunk_index"), minimum=0)
     chunk_start = _checked_float(payload.get("start"), minimum=0)
     chunk_duration = _checked_float(payload.get("duration"), minimum=0)
