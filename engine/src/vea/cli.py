@@ -731,6 +731,11 @@ def _persist_audio_selection(root: Path, selection: dict[str, Any]) -> None:
         atomic_write_json(project_path, metadata)
 
 
+def _audio_output_fingerprint(path: str | Path) -> dict[str, int]:
+    stat = Path(path).stat()
+    return {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
 def _read_saved_audio_selection(root: Path, media: MediaInfo, tracks: dict[str, Any]) -> dict[str, Any] | None:
     selection_path = root / "03_ANALYSIS" / "voice_selection.json"
     voice_tracks_path = root / "05_AUDIO" / "voice_tracks.json"
@@ -1021,6 +1026,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
     assert media is not None
 
     _run_media_preflight(project_dir, media, source_fp, checkpoint)
+    manual_fps = FrameRate.parse(args.fps) if args.fps else None
     tracks_data = {
         "source": media.path,
         "source_fingerprint": source_fp,
@@ -1037,27 +1043,6 @@ def _command_prepare(args: argparse.Namespace) -> int:
     _print_media_summary(media)
 
     cfr_conversion = _load_cfr_conversion_map(source, project_dir)
-    fps = _parse_fps(args.fps, media)
-    if cfr_conversion:
-        map_rate = cfr_conversion.get("fps") or {}
-        mapped_fps = FrameRate.parse(Fraction(int(map_rate["numerator"]), int(map_rate["denominator"])))
-        if mapped_fps.value != fps.value:
-            raise ValueError(
-                f"CFR proxy FPS({mapped_fps.value})와 시퀀스 FPS({fps.value})가 다릅니다. "
-                "proxy 변환과 같은 FPS를 지정하세요."
-            )
-        cfr_conversion["proxy_path"] = str(source)
-        cfr_conversion["proxy_fingerprint"] = source_fp
-        request_record["conversion_map_file"] = "03_ANALYSIS/cfr_time_map.json"
-        atomic_write_json(project_dir / "03_ANALYSIS" / "cfr_time_map.json", cfr_conversion)
-        metadata["cfr_conversion"] = {
-            "map_file": "03_ANALYSIS/cfr_time_map.json",
-            "fps": mapped_fps.to_json(),
-            "source_time_to_proxy_frame": cfr_conversion["source_time_to_proxy_frame"],
-        }
-        atomic_write_json(project_dir / "project.json", metadata)
-        atomic_write_json(project_dir / "02_INSTRUCTIONS" / "request.json", request_record)
-
     legacy_override = getattr(args, "audio_streams", None)
     transcribe_override = getattr(args, "transcribe_streams", None)
     output_override = getattr(args, "output_streams", None)
@@ -1098,7 +1083,8 @@ def _command_prepare(args: argparse.Namespace) -> int:
         if item.get("severity") == "error"
         and (
             str(item.get("code", "")).startswith("video_")
-            or item.get("code") in {"frame_rate_missing", "ffmpeg_missing"}
+            or item.get("code") == "ffmpeg_missing"
+            or (item.get("code") == "frame_rate_missing" and manual_fps is None)
         )
     ]
     no_usable_audio = bool(
@@ -1120,6 +1106,27 @@ def _command_prepare(args: argparse.Namespace) -> int:
         checkpoint.fail("media_preflight", ValueError(message), status="needs_review")
         print(message)
         return 2
+
+    fps = _parse_fps(args.fps, media)
+    if cfr_conversion:
+        map_rate = cfr_conversion.get("fps") or {}
+        mapped_fps = FrameRate.parse(Fraction(int(map_rate["numerator"]), int(map_rate["denominator"])))
+        if mapped_fps.value != fps.value:
+            raise ValueError(
+                f"CFR proxy FPS({mapped_fps.value})와 시퀀스 FPS({fps.value})가 다릅니다. "
+                "proxy 변환과 같은 FPS를 지정하세요."
+            )
+        cfr_conversion["proxy_path"] = str(source)
+        cfr_conversion["proxy_fingerprint"] = source_fp
+        request_record["conversion_map_file"] = "03_ANALYSIS/cfr_time_map.json"
+        atomic_write_json(project_dir / "03_ANALYSIS" / "cfr_time_map.json", cfr_conversion)
+        metadata["cfr_conversion"] = {
+            "map_file": "03_ANALYSIS/cfr_time_map.json",
+            "fps": mapped_fps.to_json(),
+            "source_time_to_proxy_frame": cfr_conversion["source_time_to_proxy_frame"],
+        }
+        atomic_write_json(project_dir / "project.json", metadata)
+        atomic_write_json(project_dir / "02_INSTRUCTIONS" / "request.json", request_record)
 
     if media.video and media.video.get("is_vfr_heuristic") and cfr_conversion is None:
         message = _vfr_guidance_message(source, FrameRate.parse(args.fps) if args.fps else None)
@@ -1144,7 +1151,6 @@ def _command_prepare(args: argparse.Namespace) -> int:
         print(message)
         return 2
 
-    fps = _parse_fps(args.fps, media)
     source_rate = FrameRate.parse(media.video["frame_rate"]) if media.video and media.video.get("frame_rate") else None
     if source_rate and source_rate.value != fps.value:
         raise ValueError(
@@ -1323,6 +1329,9 @@ def _command_prepare(args: argparse.Namespace) -> int:
                         "output_global_stream_indexes": output_selected,
                         "selected_global_stream_indexes": transcribe_selected,
                         "outputs": [str(path.name) for path in paths],
+                        "roughcut_voice_fingerprint": _audio_output_fingerprint(
+                            project_dir / "05_AUDIO" / "roughcut_voice.wav"
+                        ),
                         "track_signature": canonical_hash(track_data["audio_streams"]),
                         "source_fingerprint": track_data.get("source_fingerprint"),
                         "legacy_fallback_used": selection["legacy_fallback_used"],
@@ -1442,6 +1451,7 @@ def _command_audio(args: argparse.Namespace) -> int:
             "output_global_stream_indexes": output_selected,
             "selected_global_stream_indexes": transcribe_selected,
             "outputs": [item.name for item in outputs],
+            "roughcut_voice_fingerprint": _audio_output_fingerprint(root / "05_AUDIO" / "roughcut_voice.wav"),
             "track_signature": canonical_hash(track_data["audio_streams"]),
             "source_fingerprint": track_data.get("source_fingerprint"),
             "legacy_fallback_used": selection["legacy_fallback_used"],

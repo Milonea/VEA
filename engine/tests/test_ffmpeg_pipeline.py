@@ -566,6 +566,87 @@ def test_prepare_builds_manifest_edit_map_audio_and_checkpoint(synthetic_media, 
     assert all(item["path"] != "checkpoint.json" for item in manifest["assets"])
 
 
+def test_transcribe_refuses_stale_roughcut_when_transcribe_selection_is_cleared(
+    synthetic_media, tmp_path, capsys
+):
+    project = tmp_path / "cleared voice selection project"
+    assert main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:01 유지",
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+        ]
+    ) == 0
+    stale_wav = project / "05_AUDIO" / "roughcut_voice.wav"
+    assert stale_wav.is_file()
+
+    assert main(
+        [
+            "select-audio",
+            str(project),
+            "--transcribe-streams",
+            "",
+            "--output-streams",
+            "2",
+        ]
+    ) == 0
+    assert main(["resume", str(project)]) == 0
+    # Prepare records the empty current selection but leaves old files for review.
+    assert stale_wav.is_file()
+    voice_tracks = json.loads((project / "05_AUDIO" / "voice_tracks.json").read_text(encoding="utf-8"))
+    assert voice_tracks["transcribe_global_stream_indexes"] == [1]
+
+    assert main(["transcribe", str(project)]) == 1
+    assert "전사 대상 오디오 스트림이 비어 있습니다" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("manual_fps", [None, "30"], ids=["no_manual_fps", "manual_fps"])
+def test_prepare_handles_missing_probe_fps_with_validation_or_manual_recovery(
+    synthetic_media, tmp_path, monkeypatch, manual_fps
+):
+    original_probe = cli.probe_media
+
+    def probe_without_frame_rate(path):
+        media = original_probe(path)
+        assert media.video is not None
+        media.video["frame_rate"] = None
+        return media
+
+    monkeypatch.setattr(cli, "probe_media", probe_without_frame_rate)
+    project = tmp_path / ("missing fps " + (manual_fps or "report"))
+    argv = [
+        "prepare",
+        "--source",
+        str(synthetic_media),
+        "--instructions",
+        "00:00:00~00:00:01 유지",
+        "--project-dir",
+        str(project),
+    ]
+    if manual_fps is not None:
+        argv.extend(["--fps", manual_fps, "--audio-streams", "1"])
+
+    code = main(argv)
+    if manual_fps is None:
+        assert code == 2
+        report = json.loads((project / "10_REPORTS" / "validation.json").read_text(encoding="utf-8"))
+        (issue,) = [item for item in report["issues"] if item["code"] == "frame_rate_missing"]
+        assert "--fps" in issue["message"]
+        assert "CFR" in issue["message"]
+        assert not (project / "03_ANALYSIS" / "instructions.json").exists()
+    else:
+        assert code == 0
+        edit_map = json.loads((project / "04_ROUGHCUT" / "edit_map.json").read_text(encoding="utf-8"))
+        assert edit_map["fps"] == {"numerator": 30, "denominator": 1}
+        assert (project / "05_AUDIO" / "roughcut_voice.wav").is_file()
+
+
 def test_prepare_reuses_valid_probe_and_parse_checkpoints(synthetic_media, tmp_path, monkeypatch):
     project = tmp_path / "cached project"
     probe_calls = 0

@@ -16,6 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from vea.checkpoint import canonical_hash
+
 # Keys of transcript metadata that change on every run or host (wall time,
 # memory peaks, absolute paths). Golden comparisons drop them.
 VOLATILE_METADATA_KEYS = ("elapsed_seconds", "peak_ram_mb", "peak_vram_mb", "progress_log")
@@ -32,6 +34,42 @@ def write_silent_wav(path: Path, seconds: float) -> None:
         output.setsampwidth(2)
         output.setframerate(16_000)
         output.writeframes(b"\0\0" * int(16_000 * seconds))
+
+
+def register_default_roughcut(project: Path, transcribe_indexes: list[int] | None = None) -> None:
+    """Attach synthetic selection and generation records to a default roughcut WAV."""
+    audio = project / "05_AUDIO" / "roughcut_voice.wav"
+    selected = [1] if transcribe_indexes is None else list(transcribe_indexes)
+    source_fingerprint = {"size_bytes": 123, "mtime_ns": 456}
+    audio_streams = [{"audio_ordinal": 0, "global_index": 1, "title": "Synthetic"}]
+    track_signature = canonical_hash(audio_streams)
+    (project / "03_ANALYSIS").mkdir(parents=True, exist_ok=True)
+    tracks = {"audio_streams": audio_streams, "source_fingerprint": source_fingerprint}
+    selection = {
+        "schema_version": 1,
+        "transcribe_global_stream_indexes": selected,
+        "output_global_stream_indexes": selected,
+        "track_signature": track_signature,
+        "source_fingerprint": source_fingerprint,
+        "selected_by_user": True,
+        "legacy_fallback_used": False,
+    }
+    voice_tracks = {
+        "schema_version": 1,
+        "transcribe_global_stream_indexes": selected,
+        "output_global_stream_indexes": selected,
+        "selected_global_stream_indexes": selected,
+        "outputs": [audio.name],
+        "roughcut_voice_fingerprint": {
+            "size_bytes": audio.stat().st_size,
+            "mtime_ns": audio.stat().st_mtime_ns,
+        },
+        "track_signature": track_signature,
+        "source_fingerprint": source_fingerprint,
+    }
+    (project / "03_ANALYSIS" / "tracks.json").write_text(json.dumps(tracks), encoding="utf-8")
+    (project / "03_ANALYSIS" / "voice_selection.json").write_text(json.dumps(selection), encoding="utf-8")
+    (project / "05_AUDIO" / "voice_tracks.json").write_text(json.dumps(voice_tracks), encoding="utf-8")
 
 
 class FakeWhisperFactory:
@@ -199,6 +237,7 @@ def run_scenario(tmp_path: Path, monkeypatch: Any, name: str, transcribe: Any, *
     scenario = SCENARIOS[name]
     project = tmp_path / "project"
     write_silent_wav(project / "05_AUDIO" / "roughcut_voice.wav", scenario["audio_seconds"])
+    register_default_roughcut(project)
     factory = FakeWhisperFactory(**scenario["factory"]).install(monkeypatch)
     kwargs = dict(scenario["kwargs"])
     kwargs.update(extra)
