@@ -74,13 +74,17 @@ R6_INTEGRITY_CHECKS = ("checkpoint_verified", "artifact_hashes_verified", "sourc
 EVIDENCE_FIELDS = (
     "product",
     "product_version",
+    "machine_id",
     "os",
     "gpu",
+    "storage",
     "codec",
     "settings",
     "source_id",
     "review_log",
 )
+# 같은 원본 짝은 이 네 값이 모두 같아야 같은 환경으로 본다 (장비·OS·GPU·저장장치).
+ENVIRONMENT_FIELDS = ("machine_id", "os", "gpu", "storage")
 
 AXIS_METRICS = {
     "time": (
@@ -210,6 +214,23 @@ def _check_r6(run: dict[str, Any]) -> list[str]:
     return reasons
 
 
+def _check_evidence(run: dict[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    for name in EVIDENCE_FIELDS:
+        value = run.get(name)
+        if _is_blank(value):
+            reasons.append(f"증거 누락: {name}")
+        elif name == "settings":
+            if not isinstance(value, dict):
+                reasons.append("증거 형식 오류: settings는 비어 있지 않은 객체여야 함")
+        elif not isinstance(value, str):
+            reasons.append(f"증거 형식 오류: {name}은 문자열이어야 함")
+    reason = run.get("not_comparable_reason")
+    if reason is not None and not isinstance(reason, str):
+        reasons.append("증거 형식 오류: not_comparable_reason은 문자열이어야 함")
+    return reasons
+
+
 def _collect_axis(axis: str, raw: Any) -> AxisRuns:
     if raw is None:
         return AxisRuns()
@@ -227,15 +248,16 @@ def _collect_axis(axis: str, raw: Any) -> AxisRuns:
         product = run.get("product")
         product_key = product.strip().casefold() if isinstance(product, str) else ""
         reasons: list[str] = []
-        if run.get("comparable") is False:
+        comparable = run.get("comparable")
+        if not isinstance(comparable, bool):
+            reasons.append("comparable은 true 또는 false(불리언)여야 함")
+        elif comparable is False:
             reason = run.get("not_comparable_reason")
             reasons.append(
                 "비교 불가로 기록됨: " + (reason.strip() if isinstance(reason, str) and reason.strip() else "사유 미기재")
             )
         else:
-            for name in EVIDENCE_FIELDS:
-                if _is_blank(run.get(name)):
-                    reasons.append(f"증거 누락: {name}")
+            reasons.extend(_check_evidence(run))
             if product_key and product_key not in allowed:
                 reasons.append(f"이 축의 비교 대상이 아닌 제품: {product}")
             if not reasons:
@@ -296,10 +318,26 @@ def _by_product(runs: Iterable[Run]) -> dict[str, dict[str, Run]]:
     return grouped
 
 
-def _pairs(grouped: dict[str, dict[str, Run]], competitor: str) -> list[tuple[Run, Run]]:
+def _environment(run: Run) -> tuple[str, ...]:
+    return tuple(run.data[name].strip().casefold() for name in ENVIRONMENT_FIELDS)
+
+
+def _pairs(grouped: dict[Any, dict[Any, Run]], competitor: str, reasons: list[str]) -> list[tuple[Run, Run]]:
+    """같은 원본(키)·같은 환경의 VEA/경쟁 제품 짝. 환경이 다른 짝은 사유와 함께 뺀다."""
     vea_runs = grouped.get(VEA, {})
     competitor_runs = grouped.get(competitor, {})
-    return [(vea_runs[source], competitor_runs[source]) for source in sorted(set(vea_runs) & set(competitor_runs))]
+    pairs: list[tuple[Run, Run]] = []
+    for key in sorted(set(vea_runs) & set(competitor_runs)):
+        vea_run, other = vea_runs[key], competitor_runs[key]
+        differing = [
+            name for name in ENVIRONMENT_FIELDS
+            if vea_run.data[name].strip().casefold() != other.data[name].strip().casefold()
+        ]
+        if differing:
+            reasons.append(f"{vea_run.source_id}: 측정 환경이 달라 비교 불가 ({', '.join(differing)})")
+            continue
+        pairs.append((vea_run, other))
+    return pairs
 
 
 def _round(value: float | None, digits: int = 4) -> float | None:
@@ -333,8 +371,8 @@ def _evaluate_time(runs: AxisRuns) -> dict[str, Any]:
         vea_verdict = PASS
     comparisons: dict[str, Any] = {}
     for competitor in AXIS_COMPETITORS["time"]:
-        pairs = _pairs(grouped, competitor)
         reasons: list[str] = []
+        pairs = _pairs(grouped, competitor, reasons)
         usable: list[tuple[Run, Run]] = []
         for vea_run, other in pairs:
             if other.data["editor_intervention_seconds"] <= 0:
@@ -428,8 +466,8 @@ def _evaluate_repeat_setup(runs: AxisRuns) -> dict[str, Any]:
 
     comparisons: dict[str, Any] = {}
     for competitor in AXIS_COMPETITORS["repeat_setup"]:
-        pairs = _pairs(grouped, competitor)
         reasons: list[str] = []
+        pairs = _pairs(grouped, competitor, reasons)
         mismatched = [vea_run.source_id for vea_run, other in pairs if vea_run.data["channel_id"] != other.data["channel_id"]]
         pairs = [(v, o) for v, o in pairs if v.data["channel_id"] == o.data["channel_id"]]
         if mismatched:
@@ -516,15 +554,24 @@ def _evaluate_korean(runs: AxisRuns) -> dict[str, Any]:
 
     comparisons: dict[str, Any] = {}
     for competitor in AXIS_COMPETITORS["korean"]:
-        keys = sorted(set(grouped.get(VEA, {})) & set(grouped.get(competitor, {})))
-        vea_pair = _korean_totals([grouped[VEA][key] for key in keys])
-        other_pair = _korean_totals([grouped[competitor][key] for key in keys])
-        paired_verdict, paired_reasons = _korean_verdict(vea_pair)
         reasons: list[str] = []
+        pairs = []
+        for vea_run, other in _pairs(grouped, competitor, reasons):
+            if vea_run.data["term_occurrences"] != other.data["term_occurrences"]:
+                reasons.append(
+                    f"{vea_run.source_id}·{vea_run.data['term_set_id']}: 정답 용어 출현 수 불일치 "
+                    f"(VEA {int(vea_run.data['term_occurrences'])}회 / 경쟁 제품 "
+                    f"{int(other.data['term_occurrences'])}회)로 비교 불가"
+                )
+                continue
+            pairs.append((vea_run, other))
+        vea_pair = _korean_totals([v for v, _ in pairs])
+        other_pair = _korean_totals([o for _, o in pairs])
+        paired_verdict, paired_reasons = _korean_verdict(vea_pair)
         if vea_verdict == FAIL:
             verdict = FAIL
             reasons.append("VEA 자체 기준 불합격")
-        elif not keys or vea_pair["term_occurrences"] < KOREAN_MIN_TERM_OCCURRENCES:
+        elif not pairs or vea_pair["term_occurrences"] < KOREAN_MIN_TERM_OCCURRENCES:
             verdict = UNMEASURED
             reasons.append(
                 f"같은 원본·정답 용어 세트 짝의 용어 출현 {vea_pair['term_occurrences']}회 "
@@ -552,7 +599,7 @@ def _evaluate_korean(runs: AxisRuns) -> dict[str, Any]:
         comparisons[competitor] = {
             "verdict": verdict,
             "advantage": None if verdict == UNMEASURED else verdict == PASS,
-            "pairs": len(keys),
+            "pairs": len(pairs),
             "vea": vea_pair,
             "competitor": other_pair,
             "reasons": reasons,
@@ -599,7 +646,7 @@ def _evaluate_recovery(runs: AxisRuns) -> dict[str, Any]:
     for competitor in AXIS_COMPETITORS["recovery"]:
         reasons: list[str] = []
         pairs = []
-        for vea_run, other in _pairs(grouped, competitor):
+        for vea_run, other in _pairs(grouped, competitor, reasons):
             gap = abs(vea_run.data["interrupted_at_seconds"] - other.data["interrupted_at_seconds"])
             if gap > RECOVERY_INTERRUPTION_TOLERANCE_SECONDS:
                 reasons.append(f"{vea_run.source_id}: 중단 지점 차이 {gap:.1f}초로 비교 불가")

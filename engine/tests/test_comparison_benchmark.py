@@ -21,12 +21,15 @@ def evidence(product: str, source_id: str, **metrics):
     run = {
         "product": product,
         "product_version": "synthetic-1.0",
+        "machine_id": "bench-01",
         "os": "synthetic-os",
         "gpu": "synthetic-gpu",
+        "storage": "internal-nvme",
         "codec": "h264",
         "settings": {"preset": "synthetic"},
         "source_id": source_id,
         "review_log": f"review-{product}-{source_id}",
+        "comparable": True,
     }
     run.update(metrics)
     return run
@@ -304,6 +307,96 @@ def test_malformed_document_is_rejected(broken):
         cb.evaluate(broken)
 
 
+# --- 증거 형식·환경 동일성 (린 검토 HOLD 1 회귀) ---------------------------------------
+
+
+def test_reviewer_repro_malformed_evidence_and_mixed_environments_is_not_pass():
+    axis = time_axis()
+    for index, run in enumerate(axis["runs"]):
+        if run["product"] == "premiere":
+            run["settings"] = True
+            run["comparable"] = "false"
+            run["os"] = f"other-os-{index}"
+            run["gpu"] = f"other-gpu-{index}"
+    report = cb.evaluate(document(time=axis))
+
+    comparison = report["axes"]["time"]["comparisons"]["premiere"]
+    assert comparison["verdict"] == cb.UNMEASURED
+    assert comparison["pairs"] == 0
+    assert report["axes"]["time"]["verdict"] == cb.UNMEASURED
+    premiere_excluded = [item for item in report["axes"]["time"]["excluded_runs"] if item["product"] == "premiere"]
+    assert len(premiere_excluded) == 20
+    assert premiere_excluded[0]["reasons"] == ["comparable은 true 또는 false(불리언)여야 함"]
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+def test_comparable_must_be_boolean(value):
+    axis = time_axis()
+    if value is None:
+        del axis["runs"][0]["comparable"]
+    else:
+        axis["runs"][0]["comparable"] = value
+    report = cb.evaluate(document(time=axis))
+
+    assert report["axes"]["time"]["excluded_runs"][0]["index"] == 0
+    assert report["axes"]["time"]["verdict"] == cb.UNMEASURED
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("settings", True), ("settings", "preset"), ("settings", ["a"]), ("product_version", 1.2), ("gpu", True), ("review_log", 7)],
+)
+def test_evidence_field_types_are_enforced(field, value):
+    axis = time_axis()
+    axis["runs"][0][field] = value
+    report = cb.evaluate(document(time=axis))
+
+    excluded = report["axes"]["time"]["excluded_runs"]
+    assert excluded[0]["index"] == 0
+    assert excluded[0]["reasons"][0].startswith("증거 형식 오류")
+    assert report["axes"]["time"]["verdict"] == cb.UNMEASURED
+
+
+@pytest.mark.parametrize("field", cb.ENVIRONMENT_FIELDS)
+def test_pairs_from_different_environments_are_excluded(field):
+    axis = time_axis()
+    for run in axis["runs"]:
+        if run["product"] == "firecut":
+            run[field] = "different"
+    report = cb.evaluate(document(time=axis))
+
+    comparison = report["axes"]["time"]["comparisons"]["firecut"]
+    assert comparison["pairs"] == 0
+    assert comparison["verdict"] == cb.UNMEASURED
+    assert f"측정 환경이 달라 비교 불가 ({field})" in comparison["reasons"][0]
+    assert report["axes"]["time"]["comparisons"]["premiere"]["verdict"] == cb.PASS
+
+
+def test_environment_comparison_ignores_case_and_whitespace():
+    axis = time_axis()
+    for run in axis["runs"]:
+        if run["product"] == "recut":
+            run["storage"] = "  Internal-NVMe "
+    report = cb.evaluate(document(time=axis))
+
+    assert report["axes"]["time"]["comparisons"]["recut"]["verdict"] == cb.PASS
+
+
+def test_environment_check_applies_to_other_axes():
+    recovery = recovery_axis()
+    recovery["runs"][2]["machine_id"] = "bench-02"
+    repeat = repeat_axis()
+    for run in repeat["runs"]:
+        if run["product"] == "cutback":
+            run["gpu"] = "other"
+    report = cb.evaluate(document(recovery=recovery, repeat_setup=repeat))
+
+    assert report["axes"]["recovery"]["comparisons"]["recut"]["verdict"] == cb.UNMEASURED
+    assert report["axes"]["recovery"]["comparisons"]["makemyclip"]["verdict"] == cb.PASS
+    assert report["axes"]["repeat_setup"]["comparisons"]["cutback"]["verdict"] == cb.UNMEASURED
+    assert report["axes"]["repeat_setup"]["comparisons"]["firecut"]["verdict"] == cb.PASS
+
+
 # --- 반복 설정 축 -----------------------------------------------------------------
 
 
@@ -393,6 +486,44 @@ def test_korean_different_term_sets_are_not_compared():
 
     assert report["axes"]["korean"]["comparisons"]["vrew"]["verdict"] == cb.UNMEASURED
     assert report["axes"]["korean"]["comparisons"]["vrew"]["pairs"] == 0
+
+
+def test_reviewer_repro_korean_occurrence_mismatch_is_not_pass():
+    axis = korean_axis()
+    axis["runs"][0]["term_occurrences"] = 100
+    axis["runs"][1]["term_occurrences"] = 100
+    vrew = axis["runs"][2]
+    vrew.update(term_occurrences=2, baseline_term_errors=2, glossary_term_errors=2)
+    report = cb.evaluate(document(korean=axis))
+
+    comparison = report["axes"]["korean"]["comparisons"]["vrew"]
+    assert comparison["verdict"] == cb.UNMEASURED
+    assert comparison["advantage"] is None
+    assert comparison["pairs"] == 0
+    assert "정답 용어 출현 수 불일치 (VEA 100회 / 경쟁 제품 2회)" in comparison["reasons"][0]
+    assert report["axes"]["korean"]["comparisons"]["cutback"]["verdict"] == cb.PASS
+    assert report["axes"]["korean"]["verdict"] == cb.UNMEASURED
+
+
+def test_korean_valid_pairs_below_hundred_occurrences_are_unmeasured():
+    axis = {
+        "runs": [
+            korean_run("vea", 10, 5, occurrences=60, source="a"),
+            korean_run("vrew", 10, 9, occurrences=60, source="a"),
+            korean_run("vea", 10, 5, occurrences=60, source="b"),
+            korean_run("vrew", 10, 9, occurrences=59, source="b"),
+            korean_run("cutback", 10, 9, occurrences=60, source="a"),
+            korean_run("cutback", 10, 9, occurrences=60, source="b"),
+        ]
+    }
+    report = cb.evaluate(document(korean=axis))
+
+    assert report["axes"]["korean"]["vea"]["verdict"] == cb.PASS
+    vrew = report["axes"]["korean"]["comparisons"]["vrew"]
+    assert vrew["pairs"] == 1
+    assert vrew["verdict"] == cb.UNMEASURED
+    assert any("60회" in reason for reason in vrew["reasons"])
+    assert report["axes"]["korean"]["comparisons"]["cutback"]["verdict"] == cb.PASS
 
 
 def test_korean_rejects_error_count_above_occurrences():
