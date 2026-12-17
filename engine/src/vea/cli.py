@@ -937,7 +937,16 @@ def _command_prepare(args: argparse.Namespace) -> int:
         args.sample_rate = int(project_settings.get("audio_sample_rate", 48000))
     if args.crossfade_ms is None:
         args.crossfade_ms = int(project_settings.get("audio_crossfade_ms", 5))
-    args.hash_media = bool(args.hash_media or project_settings.get("hash_media", True))
+    resume_hash_media_policy = getattr(args, "resume_hash_media_policy", None)
+    if isinstance(resume_hash_media_policy, bool):
+        # Resume the fingerprint policy recorded with the original request. A
+        # newer default must not turn a legacy stat fingerprint into a new
+        # SHA-256 fingerprint before its saved audio selection is validated.
+        if bool(args.hash_media) and not resume_hash_media_policy:
+            print("재개는 저장된 입력 지문 정책을 유지합니다. hash_media 전환은 적용하지 않았습니다.")
+        args.hash_media = resume_hash_media_policy
+    else:
+        args.hash_media = bool(args.hash_media or project_settings.get("hash_media", True))
     args.include_source = bool(args.include_source or project_settings.get("copy_source_to_package", False))
     if args.fps is None:
         args.fps = project_settings.get("sequence_fps")
@@ -1296,11 +1305,12 @@ def _command_prepare(args: argparse.Namespace) -> int:
     )
 
     if transcribe_selected:
+        voice_tracks_path = project_dir / "05_AUDIO" / "voice_tracks.json"
         audio_outputs = [
             project_dir / "05_AUDIO" / f"voice_stream_{audio.audio_ordinal:02d}_global_{audio.global_index}.wav"
             for audio in media.audio_streams
             if audio.global_index in transcribe_selected
-        ] + [project_dir / "05_AUDIO" / "roughcut_voice.wav"]
+        ] + [project_dir / "05_AUDIO" / "roughcut_voice.wav", voice_tracks_path]
         audio_signature = canonical_hash(
             {
                 "source": source_fp,
@@ -1324,7 +1334,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
                 )
                 track_data = _json_read(project_dir / "03_ANALYSIS" / "tracks.json")
                 atomic_write_json(
-                    project_dir / "05_AUDIO" / "voice_tracks.json",
+                    voice_tracks_path,
                     {
                         "schema_version": 1,
                         "transcribe_global_stream_indexes": transcribe_selected,
@@ -2612,12 +2622,28 @@ def _command_premiere_video_only_xml(args: argparse.Namespace) -> int:
     return 0
 
 
+def _saved_hash_media_policy(root: Path, request: dict[str, Any]) -> bool | None:
+    value = request.get("hash_media")
+    if isinstance(value, bool):
+        return value
+    try:
+        metadata = _json_read(root / "project.json")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+    source_fingerprint = metadata.get("source_fingerprint") if isinstance(metadata, dict) else None
+    hash_mode = source_fingerprint.get("hash_mode") if isinstance(source_fingerprint, dict) else None
+    if hash_mode in {"stat", "sha256"}:
+        return hash_mode == "sha256"
+    return None
+
+
 def _command_resume(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
     request_path = root / "02_INSTRUCTIONS" / "request.json"
     if not request_path.is_file():
         raise FileNotFoundError("재개할 요청 정보가 없습니다. vea prepare부터 실행하세요.")
     request = _json_read(request_path)
+    resume_hash_media_policy = _saved_hash_media_policy(root, request)
     if args.transcribe:
         transcribe_args = argparse.Namespace(
             project_dir=str(root),
@@ -2652,6 +2678,7 @@ def _command_resume(args: argparse.Namespace) -> int:
         fps=request.get("fps"),
         include_source=bool(request.get("include_source", False)),
         hash_media=bool(args.hash_media or request.get("hash_media", False)),
+        resume_hash_media_policy=resume_hash_media_policy,
         sample_rate=args.sample_rate,
         crossfade_ms=args.crossfade_ms,
         audio_streams=None,
@@ -2677,6 +2704,7 @@ def _command_roughcut(args: argparse.Namespace) -> int:
         fps=request.get("fps"),
         include_source=bool(request.get("include_source", False)),
         hash_media=bool(args.hash_media or request.get("hash_media", False)),
+        resume_hash_media_policy=_saved_hash_media_policy(root, request),
         sample_rate=None,
         crossfade_ms=None,
         audio_streams=None,

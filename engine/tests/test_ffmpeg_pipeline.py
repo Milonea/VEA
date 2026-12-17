@@ -594,6 +594,81 @@ def test_default_prepare_uses_sha256_input_fingerprints(synthetic_media, tmp_pat
     assert len(source_fingerprint["sha256"]) == 64
 
 
+def test_resume_preserves_legacy_stat_fingerprint_policy(synthetic_media, tmp_path):
+    project = tmp_path / "legacy stat project"
+    config = tmp_path / "legacy config.toml"
+    config.write_text('[project]\nsequence_fps = "30"\nhash_media = false\n', encoding="utf-8")
+    assert main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:01 유지",
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+            "--config",
+            str(config),
+        ]
+    ) == 0
+
+    request_path = project / "02_INSTRUCTIONS" / "request.json"
+    request = json.loads(request_path.read_text(encoding="utf-8"))
+    assert request["hash_media"] is False
+    fingerprint_before = json.loads((project / "project.json").read_text(encoding="utf-8"))["source_fingerprint"]
+    assert fingerprint_before["hash_mode"] == "stat"
+    selection_before = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+
+    # Simulate an older saved configuration that had no hash_media option and
+    # therefore acquires today's hash-enabled default when it is loaded.
+    (project / "config.toml").write_text('[project]\nsequence_fps = "30"\n', encoding="utf-8")
+    assert main(["resume", str(project)]) == 0
+
+    fingerprint_after = json.loads((project / "project.json").read_text(encoding="utf-8"))["source_fingerprint"]
+    tracks = json.loads((project / "03_ANALYSIS" / "tracks.json").read_text(encoding="utf-8"))
+    selection_after = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+    assert fingerprint_after == fingerprint_before
+    assert tracks["source_fingerprint"] == fingerprint_before
+    assert selection_after == selection_before
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupted"])
+def test_resume_rebuilds_voice_tracks_record_for_default_transcription(
+    synthetic_media, tmp_path, damage
+):
+    project = tmp_path / f"voice tracks {damage} project"
+    assert main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:01 유지",
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+        ]
+    ) == 0
+
+    voice_tracks_path = project / "05_AUDIO" / "voice_tracks.json"
+    if damage == "missing":
+        voice_tracks_path.unlink()
+    else:
+        voice_tracks_path.write_text('{"damaged": true}\n', encoding="utf-8")
+
+    assert main(["resume", str(project)]) == 0
+    assert voice_tracks_path.is_file()
+    transcriber.validate_default_roughcut_selection(project)
+    audio_stage = json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))["stages"][
+        "audio_roughcut"
+    ]
+    assert str(voice_tracks_path.resolve()) in audio_stage["outputs"]
+    assert any(item["path"] == str(voice_tracks_path.resolve()) for item in audio_stage["output_fingerprints"])
+
+
 def test_transcribe_refuses_stale_roughcut_when_transcribe_selection_is_cleared(
     synthetic_media, tmp_path, capsys
 ):
