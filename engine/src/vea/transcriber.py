@@ -17,7 +17,7 @@ from .checkpoint import Checkpoint, atomic_write_json, canonical_hash, file_fing
 from .config import check_transcription_value
 from .disk_space import disk_space_message, disk_space_report, estimate_transcription_scratch
 from .glossary import apply_glossary_corrections, load_glossary
-from .media import MediaToolError, probe_media, require_binary
+from .media import OFFLINE_MEDIA_PROTOCOL_WHITELIST, MediaToolError, probe_media, require_binary
 from .subtitles import SubtitleSegment, safe_transcript_name, write_transcript_artifacts
 from .transcription_backends import (
     DEFAULT_TRANSCRIPTION_BACKEND,
@@ -452,6 +452,8 @@ def _split_chunk(
         f"{start:.6f}",
         "-threads",
         "1",
+        "-protocol_whitelist",
+        OFFLINE_MEDIA_PROTOCOL_WHITELIST,
         "-i",
         str(audio),
         "-t",
@@ -876,7 +878,7 @@ def transcribe_project(
     engine: TranscriptionBackend = open_backend(backend)
     transcript_name = safe_transcript_name(output_stem or (Path(audio_file).stem if audio_file else "transcript"))
     ffmpeg = require_binary("ffmpeg")
-    info = probe_media(audio)
+    info = probe_media(audio, protocol_whitelist=OFFLINE_MEDIA_PROTOCOL_WHITELIST)
     if info.duration <= 0:
         raise ValueError("오디오 길이가 0초입니다.")
     available_stream_indexes = {stream.global_index for stream in info.audio_streams}

@@ -31,6 +31,7 @@ from .instruction_parser import parse_instructions
 from .media import (
     AudioStream,
     MediaInfo,
+    OFFLINE_MEDIA_PROTOCOL_WHITELIST,
     audio_preview_paths,
     make_audio_previews,
     preflight_media_streams,
@@ -847,7 +848,7 @@ def _full_source_audio(root: Path, requested_stream_index: int | None) -> tuple[
         raise FileNotFoundError(
             f"전체 원본을 찾지 못했습니다: {source}. 원본 저장 장치를 연결하거나 --audio로 파일을 지정하세요."
         )
-    media = probe_media(source)
+    media = probe_media(source, protocol_whitelist=OFFLINE_MEDIA_PROTOCOL_WHITELIST)
     available = {stream.global_index for stream in media.audio_streams}
     if requested_stream_index is None:
         selected = _selected_streams(root, media, None)

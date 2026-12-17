@@ -128,7 +128,6 @@ def apply_glossary_corrections(
                 start, end = match.span()
                 before_text = text
                 text = text[:start] + after_term + text[end:]
-                delta = len(after_term) - (end - start)
                 identity = {
                     "source": source_identity,
                     "rule_index": rule_index,
@@ -142,22 +141,6 @@ def apply_glossary_corrections(
                 correction_id = "gls-" + hashlib.sha256(
                     json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
                 ).hexdigest()[:16]
-                for previous in corrections:
-                    if previous["segment_index"] != segment_index:
-                        continue
-                    previous_start = int(previous["output_start"])
-                    previous_end = previous_start + len(previous["after_term"])
-                    if end <= previous_start:
-                        previous_start += delta
-                    elif start < previous_end and end > previous_start:
-                        previous.setdefault("blocked_by", []).append(correction_id)
-                    previous["output_start"] = previous_start
-                    if text[previous_start : previous_start + len(previous["after_term"])] == previous["after_term"]:
-                        previous["after_occurrence"] = _occurrence_index(
-                            text,
-                            previous["after_term"],
-                            previous_start,
-                        )
                 after_occurrence = _occurrence_index(text, after_term, start)
                 corrections.append(
                     {
@@ -175,7 +158,6 @@ def apply_glossary_corrections(
                         "after_term": after_term,
                         "before_occurrence": occurrence,
                         "after_occurrence": after_occurrence,
-                        "output_start": start,
                         "status": "applied",
                     }
                 )
@@ -189,95 +171,93 @@ def revert_glossary_corrections(
     corrections: list[dict[str, Any]],
     correction_ids: list[str],
 ) -> tuple[list[SubtitleSegment], list[dict[str, Any]]]:
-    """Return a copied transcript with only selected glossary edits undone."""
+    """Rebuild text from the pre-glossary sentence and replay non-cancelled edits.
+
+    Replaying the correction journal avoids moving stale character offsets when
+    a later rule replaces text that overlaps an earlier correction. A later
+    correction whose input no longer exists after an earlier edit is excluded
+    from the rebuilt transcript and marked ``not_reapplied``.
+    """
     if not correction_ids:
         raise ValueError("취소할 교정 ID를 하나 이상 지정하세요.")
     if len(set(correction_ids)) != len(correction_ids):
         raise ValueError("같은 교정 ID를 두 번 지정할 수 없습니다.")
     working_corrections = [dict(item) for item in corrections if isinstance(item, dict)]
-    for item in working_corrections:
-        if isinstance(item.get("blocked_by"), list):
-            item["blocked_by"] = list(item["blocked_by"])
     entries = {str(item.get("id")): item for item in working_corrections}
     unknown = [value for value in correction_ids if value not in entries]
     if unknown:
         raise ValueError("전사 JSON에서 교정 ID를 찾을 수 없습니다: " + ", ".join(unknown))
     already_reverted = [value for value in correction_ids if entries[value].get("status", "applied") != "applied"]
     if already_reverted:
-        raise ValueError("이미 취소된 교정 ID입니다: " + ", ".join(already_reverted))
+        raise ValueError("이미 적용되지 않은 교정 ID입니다: " + ", ".join(already_reverted))
 
     copied = [SubtitleSegment(**segment.to_dict()) for segment in segments]
     selected = set(correction_ids)
-    for value in selected:
-        blockers = entries[value].get("blocked_by", [])
-        if isinstance(blockers, list):
-            active_blockers = [
-                str(blocker)
-                for blocker in blockers
-                if str(blocker) in entries
-                and entries[str(blocker)].get("status", "applied") == "applied"
-                and str(blocker) not in selected
-            ]
-            if active_blockers:
-                raise ValueError(
-                    f"교정 {value}는 뒤의 교정에 이어져 있습니다. 함께 취소할 ID: "
-                    + ", ".join(active_blockers)
-                )
-    selected_entries = sorted(
-        (entries[value] for value in selected),
-        key=lambda item: int(item.get("sequence", 0)),
-        reverse=True,
-    )
-    for item in selected_entries:
+    by_segment: dict[int, list[dict[str, Any]]] = {}
+    for item in working_corrections:
         try:
             segment_index = int(item["segment_index"])
-            term = str(item["after_term"])
-            replacement = str(item["before_term"])
-            occurrence = int(item.get("after_occurrence", 0))
-            output_start = item.get("output_start")
+            int(item.get("sequence", 0))
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("교정 기록이 손상되어 취소할 수 없습니다.") from exc
-        if segment_index < 0 or segment_index >= len(copied) or not term or occurrence < 0:
-            raise ValueError("교정 기록의 위치가 유효하지 않아 취소할 수 없습니다.")
-        text = copied[segment_index].text
-        if isinstance(output_start, int) and output_start >= 0:
-            found = output_start
-            if text[found : found + len(term)] != term:
-                raise ValueError(f"교정 {item['id']}의 현재 문장에서 대상 단어를 확인할 수 없습니다.")
-        else:
-            offset = 0
-            found = -1
-            for _ in range(occurrence + 1):
-                found = text.find(term, offset)
-                if found < 0:
-                    raise ValueError(f"교정 {item['id']}의 현재 문장에서 대상 단어를 확인할 수 없습니다.")
-                offset = found + max(1, len(term))
-        copied[segment_index].text = text[:found] + replacement + text[found + len(term) :]
-        delta = len(replacement) - len(term)
-        for other in working_corrections:
-            if other.get("segment_index") != segment_index or other.get("id") == item["id"]:
-                continue
-            position = other.get("output_start")
-            if isinstance(position, int) and position >= found + len(term):
-                other["output_start"] = position + delta
-            candidate_start = other.get("output_start")
-            after_term = str(other.get("after_term", ""))
-            if (
-                isinstance(candidate_start, int)
-                and after_term
-                and copied[segment_index].text[candidate_start : candidate_start + len(after_term)] == after_term
-            ):
-                other["after_occurrence"] = _occurrence_index(
-                    copied[segment_index].text,
-                    after_term,
-                    candidate_start,
-                )
+        if segment_index < 0 or segment_index >= len(copied):
+            raise ValueError("교정 기록의 문장 위치가 유효하지 않아 취소할 수 없습니다.")
+        by_segment.setdefault(segment_index, []).append(item)
 
-    updated = working_corrections
-    for item in updated:
-        if item.get("id") in selected:
-            item["status"] = "reverted"
-    return copied, updated
+    def replay(
+        source_text: str,
+        records: list[dict[str, Any]],
+        *,
+        excluded: set[str],
+        strict: bool,
+    ) -> tuple[str, dict[str, str]]:
+        text = source_text
+        statuses: dict[str, str] = {}
+        for record in sorted(records, key=lambda item: int(item.get("sequence", 0))):
+            record_id = str(record["id"])
+            status = str(record.get("status", "applied"))
+            if record_id in excluded:
+                statuses[record_id] = "reverted"
+                continue
+            if status != "applied":
+                statuses[record_id] = status
+                continue
+            try:
+                before_term = str(record["before_term"])
+                after_term = str(record["after_term"])
+                occurrence = int(record["before_occurrence"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("교정 기록에 원문 위치 정보가 없어 취소할 수 없습니다.") from exc
+            if not before_term or occurrence < 0:
+                raise ValueError("교정 기록의 원문 위치가 유효하지 않아 취소할 수 없습니다.")
+            matches = list(re.finditer(re.escape(before_term), text))
+            if occurrence >= len(matches):
+                if strict:
+                    raise ValueError(f"교정 {record_id}를 원본 교정 기록에서 재현할 수 없습니다.")
+                statuses[record_id] = "not_reapplied"
+                continue
+            start, end = matches[occurrence].span()
+            text = text[:start] + after_term + text[end:]
+            statuses[record_id] = "applied"
+        return text, statuses
+
+    # Reconstruct and compare the current transcript first. If a person edited
+    # a generated transcript by hand, refuse to replace their text silently.
+    for segment_index, records in by_segment.items():
+        first = min(records, key=lambda item: int(item.get("sequence", 0)))
+        source_text = first.get("before")
+        if not isinstance(source_text, str):
+            raise ValueError("교정 기록에 변경 전 원문이 없어 안전하게 재생성할 수 없습니다.")
+        current_text, _ = replay(source_text, records, excluded=set(), strict=True)
+        if copied[segment_index].text != current_text:
+            raise ValueError("전사 문장이 교정 기록과 달라졌습니다. 수동 변경 내용을 먼저 별도 저장하세요.")
+        updated_text, statuses = replay(source_text, records, excluded=selected, strict=False)
+        copied[segment_index].text = updated_text
+        for record in records:
+            record["status"] = statuses.get(str(record["id"]), str(record.get("status", "applied")))
+            record.pop("output_start", None)
+            record.pop("blocked_by", None)
+    return copied, working_corrections
 
 
 def write_glossary_review(

@@ -13,6 +13,7 @@ from .paths import normalize_path
 
 VOICE_HINTS = ("mic", "microphone", "voice", "discord", "chat", "보이스", "마이크", "음성")
 GAME_HINTS = ("game", "desktop", "mix", "게임", "데스크톱", "믹스")
+OFFLINE_MEDIA_PROTOCOL_WHITELIST = "file,pipe"
 
 
 class MediaToolError(RuntimeError):
@@ -120,13 +121,22 @@ def audio_preview_paths(
     ]
 
 
-def probe_media(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
+def probe_media(
+    path: str | Path,
+    ffprobe: str = "ffprobe",
+    *,
+    protocol_whitelist: str | None = None,
+) -> MediaInfo:
     source = Path(normalize_path(path))
     if not source.is_file():
         raise FileNotFoundError(f"미디어 원본을 찾을 수 없습니다: {source}")
     binary = require_binary(ffprobe)
     command = [
         binary,
+    ]
+    if protocol_whitelist is not None:
+        command.extend(["-protocol_whitelist", protocol_whitelist])
+    command.extend([
         "-v",
         "error",
         "-show_format",
@@ -134,7 +144,7 @@ def probe_media(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
         "-of",
         "json",
         str(source),
-    ]
+    ])
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode:
         raise MediaToolError(f"FFprobe 분석 실패: {result.stderr.strip() or '알 수 없는 오류'}")

@@ -46,14 +46,17 @@ def test_json_glossary_corrections_keep_prompt_terms_and_rule_provenance(tmp_pat
 
 
 def test_individual_revert_changes_only_selected_correction() -> None:
-    segments = [SubtitleSegment(start=0.5, end=1.5, text="서리한검 대사")]
+    segments = [SubtitleSegment(start=0.5, end=1.5, text="서리한검 대화")]
     corrections = [
         {
             "id": "gls-one",
             "sequence": 0,
             "segment_index": 0,
+            "before": "서리한 대사",
+            "after": "서리한검 대사",
             "before_term": "서리한",
             "after_term": "서리한검",
+            "before_occurrence": 0,
             "after_occurrence": 0,
             "status": "applied",
         },
@@ -61,8 +64,11 @@ def test_individual_revert_changes_only_selected_correction() -> None:
             "id": "gls-two",
             "sequence": 1,
             "segment_index": 0,
+            "before": "서리한검 대사",
+            "after": "서리한검 대화",
             "before_term": "대사",
             "after_term": "대화",
+            "before_occurrence": 0,
             "after_occurrence": 0,
             "status": "applied",
         },
@@ -70,9 +76,52 @@ def test_individual_revert_changes_only_selected_correction() -> None:
 
     result, updated = revert_glossary_corrections(segments, corrections, ["gls-one"])
 
-    assert result[0].text == "서리한 대사"
-    assert segments[0].text == "서리한검 대사"
+    assert result[0].text == "서리한 대화"
+    assert segments[0].text == "서리한검 대화"
     assert [item["status"] for item in updated] == ["reverted", "applied"]
+
+
+def test_overlapping_correction_can_be_reverted_sequentially() -> None:
+    segments = [SubtitleSegment(start=0.0, end=1.0, text="XKQ")]
+    corrections = apply_glossary_corrections(
+        segments,
+        [
+            {"before": "K", "after": "abc", "term": "첫째", "rule": "첫째 규칙"},
+            {"before": "Xab", "after": "Z", "term": "둘째", "rule": "둘째 규칙"},
+        ],
+        source_identity="overlapping-sequential",
+    )
+    assert segments[0].text == "ZcQ"
+
+    after_second, journal = revert_glossary_corrections(segments, corrections, [corrections[1]["id"]])
+    assert after_second[0].text == "XabcQ"
+    assert [item["status"] for item in journal] == ["applied", "reverted"]
+
+    after_first, journal = revert_glossary_corrections(after_second, journal, [corrections[0]["id"]])
+    assert after_first[0].text == "XKQ"
+    assert [item["status"] for item in journal] == ["reverted", "reverted"]
+
+
+def test_overlapping_corrections_can_be_reverted_together() -> None:
+    segments = [SubtitleSegment(start=0.0, end=1.0, text="XKQ")]
+    corrections = apply_glossary_corrections(
+        segments,
+        [
+            {"before": "K", "after": "abc", "term": "첫째", "rule": "첫째 규칙"},
+            {"before": "Xab", "after": "Z", "term": "둘째", "rule": "둘째 규칙"},
+        ],
+        source_identity="overlapping-simultaneous",
+    )
+
+    result, updated = revert_glossary_corrections(
+        segments,
+        corrections,
+        [corrections[0]["id"], corrections[1]["id"]],
+    )
+
+    assert result[0].text == "XKQ"
+    assert segments[0].text == "ZcQ"
+    assert [item["status"] for item in updated] == ["reverted", "reverted"]
 
 
 def test_individual_revert_targets_the_correct_duplicate_term() -> None:
@@ -105,6 +154,14 @@ def test_offline_cpu_fallback_transcribes_with_network_blocked(tmp_path, monkeyp
 
     monkeypatch.setattr(socket, "create_connection", deny_network)
     monkeypatch.setattr(urllib.request, "urlopen", deny_network)
+    actual_probe = transcriber.probe_media
+    probe_calls = []
+
+    def offline_probe(path, *args, **kwargs):
+        probe_calls.append(kwargs.get("protocol_whitelist"))
+        return actual_probe(path, *args, **kwargs)
+
+    monkeypatch.setattr(transcriber, "probe_media", offline_probe)
 
     result = transcriber.transcribe_project(
         project,
@@ -121,6 +178,7 @@ def test_offline_cpu_fallback_transcribes_with_network_blocked(tmp_path, monkeyp
     load_calls = [call for call in factory.calls if call[0] == "load"]
     assert load_calls[-1][0:4] == ("load", "small", "cpu", "int8")
     assert factory.load_options and all(item.get("local_files_only") is True for item in factory.load_options)
+    assert probe_calls == ["file,pipe"]
     assert all(
         item == {
             "HF_HUB_OFFLINE": "1",

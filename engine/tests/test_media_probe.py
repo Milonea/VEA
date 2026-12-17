@@ -44,6 +44,29 @@ def test_probe_uses_average_and_real_rate_consistently(tmp_path, monkeypatch, av
     assert media.video["frame_rate"] == {"0/0": "30", "25/1": "25", "30/1": "30"}[average_rate]
 
 
+def test_probe_media_can_restrict_protocols_for_offline_transcription(tmp_path, monkeypatch):
+    source = tmp_path / "probe.wav"
+    source.write_bytes(b"synthetic")
+    commands = []
+    monkeypatch.setattr("vea.media.require_binary", lambda _name: "ffprobe")
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(
+            args=command,
+            returncode=0,
+            stdout=json.dumps({"format": {"duration": "1", "format_name": "wav"}, "streams": []}),
+            stderr="",
+        )
+
+    monkeypatch.setattr("vea.media.subprocess.run", run)
+
+    probe_media(source, protocol_whitelist="file,pipe")
+
+    assert commands[0][1:3] == ["-protocol_whitelist", "file,pipe"]
+    assert commands[0].index("-protocol_whitelist") < commands[0].index(str(source))
+
+
 def _audio_media() -> MediaInfo:
     return MediaInfo(
         path="synthetic.mkv",
