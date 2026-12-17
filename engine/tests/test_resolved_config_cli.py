@@ -122,7 +122,7 @@ def fake_whisper(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
     loads: list[tuple[str, str, str]] = []
 
     class FakeWhisperModel:
-        def __init__(self, name: str, *, device: str, compute_type: str):
+        def __init__(self, name: str, *, device: str, compute_type: str, **_options: object):
             loads.append((name, device, compute_type))
 
         def transcribe(self, _path: str, **_kwargs: object):

@@ -288,6 +288,8 @@ def write_transcript_artifacts(
     metadata: dict[str, Any],
     clip_boundaries: list[float] | None = None,
     transcript_name: str = "transcript",
+    glossary_corrections: list[dict[str, Any]] | None = None,
+    reverted_glossary_ids: list[str] | None = None,
 ) -> dict[str, Path]:
     root = Path(output_dir)
     root.mkdir(parents=True, exist_ok=True)
@@ -299,6 +301,10 @@ def write_transcript_artifacts(
         "metadata": metadata,
         "segments": [segment.to_dict() for segment in segments],
     }
+    if glossary_corrections:
+        payload["glossary_corrections"] = glossary_corrections
+    if reverted_glossary_ids:
+        payload["glossary_reverted_ids"] = sorted(set(reverted_glossary_ids))
     json_path = root / f"{safe_name}.json"
     atomic_write_json(json_path, payload)
     txt_path = root / f"{safe_name}.txt"
@@ -321,4 +327,16 @@ def write_transcript_artifacts(
     else:
         lines.append("자동 타임코드 검사는 통과했습니다. 음성 청취 검수는 별도로 수행해야 합니다.")
     atomic_write_text(review_path, "\n".join(lines) + "\n")
-    return {"srt": srt, "json": json_path, "text": txt_path, "review": review_path}
+    artifacts = {"srt": srt, "json": json_path, "text": txt_path, "review": review_path}
+    if glossary_corrections is not None:
+        from .glossary import write_glossary_review
+
+        artifacts.update(
+            write_glossary_review(
+                root,
+                safe_name,
+                glossary_corrections,
+                reverted_ids=reverted_glossary_ids,
+            )
+        )
+    return artifacts

@@ -152,7 +152,16 @@ def test_full_source_transcription_selects_saved_global_audio_stream(
     assert selection["transcribe_global_stream_indexes"] == [2]
     assert selection["output_global_stream_indexes"] == [2]
     assert selection["legacy_fallback_used"] is True
+    original_probe = cli.probe_media
+    probe_protocols = []
+
+    def offline_probe(path, *args, **kwargs):
+        probe_protocols.append(kwargs.get("protocol_whitelist"))
+        return original_probe(path, *args, **kwargs)
+
+    monkeypatch.setattr(cli, "probe_media", offline_probe)
     assert cli._full_source_audio(project, None) == (synthetic_media.resolve(), 2)
+    assert probe_protocols == ["file,pipe"]
 
     measured_frequencies: list[float] = []
 

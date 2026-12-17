@@ -26,10 +26,12 @@ from .disk_space import (
     estimate_transcription_scratch,
 )
 from .environment import collect_environment, select_transcription_device
+from .glossary import revert_glossary_corrections
 from .instruction_parser import parse_instructions
 from .media import (
     AudioStream,
     MediaInfo,
+    OFFLINE_MEDIA_PROTOCOL_WHITELIST,
     audio_preview_paths,
     make_audio_previews,
     preflight_media_streams,
@@ -48,8 +50,10 @@ from .subtitles import (
     detect_silence_intervals,
     make_silence_tail_preview,
     read_srt,
+    safe_transcript_name,
     validate_subtitles,
     write_srt,
+    write_transcript_artifacts,
 )
 from .timecode import format_srt_timestamp, frames_to_seconds
 from .timeline import TimelineError, build_timeline, make_edit_map
@@ -844,7 +848,7 @@ def _full_source_audio(root: Path, requested_stream_index: int | None) -> tuple[
         raise FileNotFoundError(
             f"전체 원본을 찾지 못했습니다: {source}. 원본 저장 장치를 연결하거나 --audio로 파일을 지정하세요."
         )
-    media = probe_media(source)
+    media = probe_media(source, protocol_whitelist=OFFLINE_MEDIA_PROTOCOL_WHITELIST)
     available = {stream.global_index for stream in media.audio_streams}
     if requested_stream_index is None:
         selected = _selected_streams(root, media, None)
@@ -1713,6 +1717,95 @@ def _command_subtitles(args: argparse.Namespace) -> int:
     print(f"SRT: {out}")
     print(f"자동 검토 항목: {len(issues)}")
     return 2 if any(issue["severity"] == "error" for issue in issues) else 0
+
+
+def _command_glossary_revert(args: argparse.Namespace) -> int:
+    source = Path(args.transcript_json).expanduser().resolve()
+    data = _json_read(source)
+    if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
+        raise ValueError("용어 교정 취소에는 segments가 있는 전사 JSON이 필요합니다.")
+    raw_corrections = data.get("glossary_corrections")
+    if not isinstance(raw_corrections, list) or not raw_corrections:
+        raise ValueError("전사 JSON에 취소할 용어 교정 기록이 없습니다.")
+    segments = [
+        SubtitleSegment(
+            start=float(item["start"]),
+            end=float(item["end"]),
+            text=str(item.get("text", "")),
+            avg_logprob=item.get("avg_logprob"),
+            no_speech_prob=item.get("no_speech_prob"),
+            words=item.get("words"),
+        )
+        for item in data["segments"]
+    ]
+    reverted_segments, corrections = revert_glossary_corrections(
+        segments,
+        raw_corrections,
+        list(args.correction_ids),
+    )
+    output_name = safe_transcript_name(args.output_name or f"{source.stem}_reverted")
+    output_dir = source.parent
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    else:
+        metadata = dict(metadata)
+    previous_reverted = data.get("glossary_reverted_ids", [])
+    if not isinstance(previous_reverted, list):
+        previous_reverted = []
+    reverted_ids = sorted({str(value) for value in previous_reverted} | set(args.correction_ids))
+    metadata["glossary_reverted_ids"] = reverted_ids
+
+    report_dir = output_dir.parent / "10_REPORTS"
+    targets = [
+        output_dir / f"{output_name}.srt",
+        output_dir / f"{output_name}.json",
+        output_dir / f"{output_name}.txt",
+        output_dir / f"{output_name}_review.md",
+        report_dir / f"{output_name}_glossary_review.json",
+        report_dir / f"{output_name}_glossary_review.md",
+    ]
+    protected = [source, *transcript_sources(data, source.parent)]
+    guard_outputs(targets, protected, overwrite=False)
+    duration = float(data.get("duration_seconds", max((item.end for item in segments), default=0.0)))
+    project_root = output_dir.parent
+    checkpoint = Checkpoint(project_root)
+    source_fingerprint = file_fingerprint(source, full_hash=True)
+    stage_signature = canonical_hash(
+        {
+            "source_fingerprint": source_fingerprint,
+            "correction_ids": sorted(args.correction_ids),
+            "output_name": output_name,
+        }
+    )
+    stage_name = f"glossary_revert_{stage_signature[:12]}"
+    checkpoint.start(stage_name, stage_signature, targets)
+    try:
+        artifacts = write_transcript_artifacts(
+            output_dir,
+            reverted_segments,
+            duration,
+            metadata,
+            transcript_name=output_name,
+            glossary_corrections=corrections,
+            reverted_glossary_ids=reverted_ids,
+        )
+        checkpoint.complete(
+            stage_name,
+            {
+                "source": str(source),
+                "correction_ids": sorted(args.correction_ids),
+                "outputs": [str(path) for path in artifacts.values()],
+            },
+        )
+    except BaseException as exc:
+        checkpoint.fail(stage_name, exc, status="failed")
+        raise
+    print("취소한 교정 ID: " + ", ".join(args.correction_ids))
+    print("새 산출물:")
+    for path in artifacts.values():
+        print(path)
+    return 0
 
 
 def _command_silence_preview(args: argparse.Namespace) -> int:
@@ -3013,6 +3106,12 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--max-chars", type=int, default=80)
     command.add_argument("--overwrite", action="store_true", help="기존 SRT·검증 JSON 교체 허용 (입력 별칭 금지)")
     command.set_defaults(handler=_command_subtitles)
+
+    command = sub.add_parser("glossary-revert", help="전사 JSON에서 지정한 용어 교정만 취소해 새 산출물 생성")
+    command.add_argument("transcript_json", help="glossary_corrections가 포함된 전사 JSON")
+    command.add_argument("--id", dest="correction_ids", action="append", required=True, help="취소할 교정 ID (반복 가능)")
+    command.add_argument("--output-name", help="새 산출물 이름 (기본: <전사명>_reverted)")
+    command.set_defaults(handler=_command_glossary_revert)
 
     command = sub.add_parser("silence-preview", help="무음 시작 0.5초 뒤에 끝나는 자막 미리보기 생성")
     command.add_argument("project_dir")

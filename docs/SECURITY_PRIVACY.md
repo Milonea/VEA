@@ -18,6 +18,10 @@
 
 향후 자산 resolver는 등록된 Workspace/Extension root 아래 상대경로만 허용하고 `..`, 절대경로, 심볼릭 링크 탈출을 검사해야 합니다. Extension 선언만으로 arbitrary code를 실행하지 않습니다. Premiere 파일 접근 토큰은 로컬 사용자 저장소에서 처리하며 JSON, 로그, PR에 기록하지 않습니다.
 
+## 로컬 전사
+
+전사 모델 로딩은 `local_files_only`와 오프라인 Hugging Face 설정을 사용하며 telemetry를 끕니다. 모델 캐시에 없는 항목은 외부 다운로드를 시도하지 않고 오류로 안내합니다. 전사 입력, 용어 교정 문장, 자막은 로컬 산출물로만 처리하며 업로드 경로를 두지 않습니다.
+
 ## 편집 안전과 복구
 
 원본은 읽기 전용 입력으로 취급합니다. Preflight, fingerprint, 충돌 검사, preview, 승인, clone sequence, 사후 검증과 checkpoint를 실행 계약에 둡니다. 자동 삭제, 원본 덮어쓰기 또는 충돌 시 임의 교체는 기본 동작이 될 수 없습니다.

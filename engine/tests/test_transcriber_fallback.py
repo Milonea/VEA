@@ -24,6 +24,26 @@ def _write_test_audio(path: Path) -> None:
         register_default_roughcut(path.parent.parent)
 
 
+def test_split_chunk_restricts_ffmpeg_to_local_protocols(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    audio = tmp_path / "input.wav"
+    audio.write_bytes(b"local fixture")
+    destination = tmp_path / "chunk.wav"
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        Path(command[-1]).write_bytes(b"chunk")
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(transcriber.subprocess, "run", run)
+
+    transcriber._split_chunk(audio, destination, 0.0, 1.0, "ffmpeg", audio_stream_index=0)
+
+    assert commands[0][commands[0].index("-protocol_whitelist") + 1] == "file,pipe"
+    assert commands[0].index("-protocol_whitelist") < commands[0].index("-i")
+    assert destination.read_bytes() == b"chunk"
+
+
 def test_default_roughcut_validation_accepts_legacy_voice_tracks_selection(tmp_path: Path) -> None:
     project = tmp_path / "legacy project"
     audio = project / "05_AUDIO" / "roughcut_voice.wav"
@@ -65,7 +85,7 @@ def test_macos_cpu_transcription_is_allowed_without_non_windows_override(
     _write_test_audio(project / "05_AUDIO" / "roughcut_voice.wav")
 
     class FakeWhisperModel:
-        def __init__(self, _name: str, *, device: str, compute_type: str):
+        def __init__(self, _name: str, *, device: str, compute_type: str, **_options: object):
             assert device == "cpu"
             assert compute_type == "int8"
 
@@ -100,7 +120,7 @@ def test_cuda_compatibility_failure_tries_next_configured_model(
     calls: list[tuple[str, str, str]] = []
 
     class FakeWhisperModel:
-        def __init__(self, name: str, device: str, compute_type: str):
+        def __init__(self, name: str, device: str, compute_type: str, **_options: object):
             calls.append((name, device, compute_type))
             if failure_stage == "load" and name == "large-v3":
                 raise RuntimeError("cuDNN compatibility failure")
@@ -143,7 +163,7 @@ def test_unsupported_cuda_precision_retries_with_int8(
     calls: list[tuple[str, str]] = []
 
     class FakeWhisperModel:
-        def __init__(self, name: str, device: str, compute_type: str):
+        def __init__(self, name: str, device: str, compute_type: str, **_options: object):
             calls.append((name, compute_type))
             if compute_type != "int8":
                 raise RuntimeError("unsupported CUDA compute type")

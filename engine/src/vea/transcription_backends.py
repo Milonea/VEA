@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
+import os
 import re
 import sys
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -34,6 +36,26 @@ _VERSION_PATTERN = re.compile(r"[0-9][0-9A-Za-z.+!_-]{0,63}")
 
 class BackendUnavailableError(RuntimeError):
     """The requested backend is not installed or cannot be imported."""
+
+
+@contextmanager
+def _offline_model_loading() -> Iterator[None]:
+    """Make model resolution explicitly offline for the duration of loading."""
+    policy = {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+    }
+    previous = {key: os.environ.get(key) for key in policy}
+    os.environ.update(policy)
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 @dataclass(frozen=True)
@@ -143,7 +165,35 @@ class FasterWhisperBackend:
         return "int8"
 
     def load_model(self, name: str, device: str, compute_type: str) -> Any:
-        return self._whisper_model(name, device=device, compute_type=compute_type)
+        # faster-whisper 1.2.1 accepts local_files_only and resolves model IDs
+        # from its local Hugging Face cache. Never fall back to a download.
+        with _offline_model_loading():
+            try:
+                return self._whisper_model(
+                    name,
+                    device=device,
+                    compute_type=compute_type,
+                    local_files_only=True,
+                )
+            except TypeError as exc:
+                if "local_files_only" in str(exc):
+                    raise BackendUnavailableError(
+                        "설치된 faster-whisper가 오프라인 모델 로딩(local_files_only)을 지원하지 않습니다. "
+                        "지원 버전 1.2.1을 설치하세요. 외부 모델 다운로드는 허용하지 않습니다."
+                    ) from exc
+                if "LocalEntryNotFoundError" in type(exc).__name__ or "not found in cache" in str(exc).casefold():
+                    raise RuntimeError(
+                        f"Whisper 모델 {name!r}이 로컬 캐시에 없습니다. 네트워크를 연결해 모델을 미리 설치한 뒤 다시 실행하세요. "
+                        "전사 중 외부 다운로드는 차단되어 있습니다."
+                    ) from exc
+                raise
+            except Exception as exc:
+                if "LocalEntryNotFoundError" in type(exc).__name__ or "not found in cache" in str(exc).casefold():
+                    raise RuntimeError(
+                        f"Whisper 모델 {name!r}이 로컬 캐시에 없습니다. 네트워크를 연결해 모델을 미리 설치한 뒤 다시 실행하세요. "
+                        "전사 중 외부 다운로드는 차단되어 있습니다."
+                    ) from exc
+                raise
 
     def transcribe(
         self,

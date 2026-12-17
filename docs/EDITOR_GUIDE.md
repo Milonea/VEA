@@ -209,7 +209,24 @@ vea resume <PROJECT> --transcribe
 
 - Whisper(faster-whisper)는 선택 설치입니다. Windows 또는 macOS에서만 실행됩니다.
 - 기본 입력은 `05_AUDIO/roughcut_voice.wav`입니다. 원본 전체를 전사하려면 `--full-source`(필요하면 `--audio-stream-index`)를, 다른 오디오는 `--audio`를 씁니다. 용어집은 `--glossary`로 줍니다.
+- 전사 모델 로딩은 Hugging Face `local_files_only`와 오프라인 환경 변수로 제한합니다. 전사 중 모델 다운로드·외부 업로드는 하지 않습니다. 사용할 모델은 네트워크 연결 중 미리 설치해 캐시에 두세요. CUDA 실행이 실패하면 기본 설정에서 CPU로 이어서 시도하고 전환 사실을 표시합니다.
+- 기존 줄 단위 용어집은 전사 프롬프트로 유지됩니다. `before`/`after` 교정을 적용하려면 JSON을 사용합니다.
+
+```json
+{
+  "terms": ["서리한검"],
+  "corrections": [
+    {"before": "서리한", "after": "서리한검", "term": "아이템 이름", "rule": "게임 아이템 공식 표기"}
+  ]
+}
+```
+
 - 600초 단위 청크로 처리하고 청크마다 체크포인트를 남깁니다. 결과는 `07_TRANSCRIPTS/transcript.srt`, `transcript.json`, `transcript.txt`, `transcript_review.md`입니다. `--transcript-name`을 주면 그 이름으로 저장합니다.
+- 실제 교정이 적용되면 `10_REPORTS/<전사명>_glossary_review.json`과 `.md`에 ID, 문장 타임코드, 원문, 교정문, 용어와 규칙이 기록됩니다. ID를 지정하면 원본 산출물을 보존하면서 개별 교정을 취소한 새 SRT/JSON/TXT를 만듭니다.
+
+```bash
+vea glossary-revert 07_TRANSCRIPTS/transcript.json --id gls-교정ID
+```
 
 ### 4.7 자막 검수 (사람)
 
