@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "GUI-01 PoC: spawn only the VEA bridge sidecar (or the dev Python module) and open a media file.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        { "name": "binaries/vea-bridge", "sidecar": true },
+        { "name": "vea-bridge-dev", "cmd": "python3", "args": ["-m", "vea.studio_bridge"] }
+      ]
+    },
+    "shell:allow-stdin-write",
+    "shell:allow-kill"
+  ]
+}
