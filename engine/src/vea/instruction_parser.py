@@ -182,14 +182,33 @@ def _from_structured(
             else:
                 raise ValueError(f"지원하지 않는 audio_action: {audio_action}")
         except (ValueError, TypeError, ZeroDivisionError) as exc:
-            result.issues.append(f"행 {order}: 시간값을 해석하지 못했습니다: {exc}")
+            # R3: keep the unreadable row as a blocking instruction instead of
+            # dropping it, so the remaining rows cannot run on their own.
+            result.issues.append(f"행 {order}: 시간값을 해석하지 못했습니다: {exc}. 검토 전까지 실행을 막습니다.")
+            result.edits.append(
+                EditDecision(
+                    source_file=str(row_source) if row_source else None,
+                    source_in=Fraction(0),
+                    source_out=None,
+                    action=action or "unknown",
+                    ordering=order,
+                    label=str(row.get("label") or ""),
+                    notes=str(row.get("notes") or ""),
+                    original_instruction=line or json.dumps(row, ensure_ascii=False, default=str),
+                    interpretation_status="needs_review",
+                    validation_status="invalid",
+                )
+            )
             continue
         interpretation = "interpreted" if action in {"keep", "delete", "cut_at"} else "needs_review"
+        invalid = False
         if action not in {"keep", "delete", "cut_at"}:
-            result.issues.append(f"행 {order}: action이 keep/delete/cut_at 중 하나가 아닙니다.")
+            invalid = True
+            result.issues.append(f"행 {order}: action이 keep/delete/cut_at 중 하나가 아닙니다. 검토 전까지 실행을 막습니다.")
         if end is None and action != "cut_at":
             interpretation = "needs_review"
-            result.issues.append(f"행 {order}: 종료 시각이 없어 구간을 확정하지 않았습니다.")
+            invalid = True
+            result.issues.append(f"행 {order}: 종료 시각이 없어 구간을 확정하지 않았습니다. 검토 전까지 실행을 막습니다.")
         ordering_value = row.get("ordering", row.get("order", order))
         if ordering_value is None or ordering_value == "":
             ordering_value = order
@@ -210,8 +229,8 @@ def _from_structured(
             padding_before=padding_before,
             padding_after=padding_after,
             mute_audio=mute_audio,
-            interpretation_status="needs_review" if conflict else interpretation,
-            validation_status="conflict" if conflict else "pending",
+            interpretation_status="needs_review" if conflict or invalid else interpretation,
+            validation_status="conflict" if conflict else ("invalid" if invalid else "pending"),
             preserve=preserve and action == "keep" and not conflict,
         )
         result.edits.append(edit)
@@ -291,14 +310,19 @@ def _parse_text(
                 start_text, end_text = left.group(), right.group()
                 # Bound each range's context by its neighbours so that
                 # "A 유지, B 삭제" does not read B's verb into A (R3).
+                # Neighbouring timecodes include lone cut points on the same line.
+                previous_tokens = [token for token in matches if token.end() <= left.start()]
+                next_tokens = [token for token in matches if token.start() >= right.end()]
                 lower_bound = pairs[pair_index - 1][1].end() if pair_index else 0
                 upper_bound = pairs[pair_index + 1][0].start() if pair_index + 1 < len(pairs) else len(line)
-                before = list(_CLAUSE_SEP.finditer(line, lower_bound, left.start()))
-                if pair_index and before:
-                    lower_bound = before[-1].end()
-                after = _CLAUSE_SEP.search(line, right.end(), upper_bound)
-                if pair_index + 1 < len(pairs) and after:
-                    upper_bound = after.start()
+                if previous_tokens:
+                    before = list(_CLAUSE_SEP.finditer(line, previous_tokens[-1].end(), left.start()))
+                    if before:
+                        lower_bound = max(lower_bound, before[-1].end())
+                if next_tokens:
+                    after = _CLAUSE_SEP.search(line, right.end(), next_tokens[0].start())
+                    if after:
+                        upper_bound = min(upper_bound, after.start())
                 context = line[max(lower_bound, left.start() - 40) : min(upper_bound, right.end() + 80)]
                 action, interpretation, preserve, conflict = _classify(context, has_range=True)
                 if len(pairs) > 1 and action == "unknown" and not conflict:
@@ -347,6 +371,38 @@ def _parse_text(
                         preserve=preserve,
                     )
                 )
+            # R3: a single cut point written on the same line as a range
+            # ("00:10~00:20 보존, 00:15 여기서 컷") is its own instruction.
+            paired = {id(token) for pair in pairs for token in pair}
+            for token in matches:
+                if id(token) in paired:
+                    continue
+                before = list(_CLAUSE_SEP.finditer(line, 0, token.start()))
+                clause_start = before[-1].end() if before else 0
+                after = _CLAUSE_SEP.search(line, token.end())
+                clause_end = after.start() if after else len(line)
+                clause = line[clause_start:clause_end]
+                cut_action, cut_interpretation, _preserve, _conflict = _classify(clause, has_range=False)
+                if cut_action != "cut_at":
+                    continue
+                try:
+                    at = parse_timecode(token.group(), fps)
+                except ValueError as exc:
+                    result.issues.append(f"줄 {line_number}: {exc}")
+                    continue
+                result.edits.append(
+                    EditDecision(
+                        source_file=source_file,
+                        source_in=at,
+                        source_out=None,
+                        action="cut_at",
+                        ordering=len(result.edits) + 1,
+                        label="",
+                        notes=clause.strip(),
+                        original_instruction=raw_line,
+                        interpretation_status=cut_interpretation,
+                    )
+                )
         else:
             token = matches[0].group()
             action, interpretation = _action(line, has_range=False)
@@ -386,13 +442,14 @@ def blocking_edits(edits: list[EditDecision]) -> list[EditDecision]:
 
 def _validate(result: InstructionSet, duration: Fraction | None) -> None:
     valid_ranges: list[EditDecision] = []
-    seen: set[tuple[Fraction, Fraction | None, str, str | None]] = set()
+    seen: dict[tuple[Fraction, Fraction | None, str, str | None], EditDecision] = {}
     seen_orderings: set[int] = set()
     needs_review = False
     cut_points: list[EditDecision] = []
     for edit in result.edits:
-        if edit.validation_status == "conflict":
-            # Set by the parser when one instruction both keeps and deletes.
+        if edit.validation_status in {"conflict", "invalid"}:
+            # Set by the parser: one instruction both keeps and deletes, or a
+            # structured row could not be read.
             needs_review = True
             continue
         if edit.interpretation_status == "needs_review" or edit.action == "unknown":
@@ -435,11 +492,23 @@ def _validate(result: InstructionSet, duration: Fraction | None) -> None:
             continue
         key = (edit.source_in, edit.source_out, edit.action, edit.source_file)
         if key in seen:
+            first = seen[key]
+            if (first.padding_before, first.padding_after) != (edit.padding_before, edit.padding_after):
+                # Same range with different padding: the effective ranges
+                # disagree, so neither copy may silently win.
+                edit.validation_status = first.validation_status = "overlap"
+                result.issues.append(f"지시 {first.ordering}과 {edit.ordering}: 같은 구간의 앞뒤 여유가 서로 달라 겹치는 구간입니다.")
+                needs_review = True
+                continue
+            if edit.preserve:
+                # R3: the explicit preservation must survive regardless of
+                # which duplicate comes first.
+                first.preserve = True
             edit.validation_status = "duplicate"
             result.issues.append(f"지시 {edit.ordering}: 중복 구간입니다.")
             needs_review = True
             continue
-        seen.add(key)
+        seen[key] = edit
         edit.validation_status = "valid"
         valid_ranges.append(edit)
     ordered = sorted(valid_ranges, key=lambda item: (item.source_file or "", item.source_in, item.source_out or Fraction(0)))

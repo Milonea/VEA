@@ -559,6 +559,29 @@ def test_prepare_blocks_conflicting_instructions_until_reviewed(synthetic_media,
     assert "러프컷 생성을 막았습니다" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("bad_row", [{"source_in": 1, "source_out": "bad", "action": "preserve"}, {"source_in": 1, "action": "preserve"}])
+def test_prepare_blocks_unreadable_structured_row_next_to_valid_rows(synthetic_media, tmp_path, bad_row):
+    project = tmp_path / "structured project"
+    code = main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            json.dumps({"edits": [{"source_in": 0, "source_out": 1, "action": "keep"}, bad_row]}),
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+        ]
+    )
+    assert code == 2
+    assert not (project / "04_ROUGHCUT" / "edit_map.json").exists()
+    assert not (project / "04_ROUGHCUT" / "roughcut.xml").exists()
+    instructions = json.loads((project / "03_ANALYSIS" / "instructions.json").read_text(encoding="utf-8"))
+    assert [edit["validation_status"] for edit in instructions["edits"]] == ["valid", "invalid"]
+
+
 def test_prepare_records_preserved_ranges_in_edit_map(synthetic_media, tmp_path):
     project = tmp_path / "preserve project"
     code = main(

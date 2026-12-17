@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .checkpoint import atomic_write_json, atomic_write_text
+from .models import FrameRate
+from .paths import same_path
 from .subtitles import SubtitleSegment
+from .timecode import seconds_to_frames
 
 
 @dataclass(frozen=True)
@@ -313,6 +316,48 @@ def _block_analysis(analysis: dict[str, Any], issue: dict[str, Any]) -> dict[str
     return analysis
 
 
+def _preserve_mismatch(
+    preserved_edits: list[dict[str, Any]],
+    preserved_clips: list[dict[str, Any]],
+    edit_map: dict[str, Any] | None,
+) -> str | None:
+    """Describe any preserve instruction without an exact edit-map clip, or vice versa."""
+    fps_data = (edit_map or {}).get("fps") if isinstance(edit_map, dict) else None
+    try:
+        rate = FrameRate(Fraction(int(fps_data["numerator"]), int(fps_data["denominator"])))
+        if rate.value <= 0:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return "edit_map FPS 확인 불가"
+    unmatched = list(preserved_clips)
+    missing: list[str] = []
+    for edit in preserved_edits:
+        try:
+            start = Fraction(str(edit["source_in"])) - Fraction(str(edit.get("padding_before_seconds", 0)))
+            end = Fraction(str(edit["source_out"])) + Fraction(str(edit.get("padding_after_seconds", 0)))
+        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            missing.append(f"지시 {edit.get('ordering')} 시간 확인 불가")
+            continue
+        in_frame, out_frame = seconds_to_frames(start, rate), seconds_to_frames(end, rate)
+        source = edit.get("source_file")
+        match = next(
+            (
+                clip
+                for clip in unmatched
+                if clip["source_in_frame"] == in_frame
+                and clip["source_out_frame"] == out_frame
+                and (not source or not clip.get("source_file") or same_path(str(source), str(clip["source_file"])))
+            ),
+            None,
+        )
+        if match is None:
+            missing.append(f"지시 {edit.get('ordering')} 누락")
+            continue
+        unmatched.remove(match)
+    missing.extend(f"클립 {clip['ordering']}에 대응 지시 없음" for clip in unmatched)
+    return ", ".join(missing) or None
+
+
 def apply_instruction_guards(
     analysis: dict[str, Any],
     *,
@@ -347,6 +392,7 @@ def apply_instruction_guards(
     ]
     clips = (edit_map or {}).get("clips", []) if isinstance(edit_map, dict) else []
     preserved_clips: list[tuple[int, int, int]] = []
+    preserved_sources: list[dict[str, Any]] = []
     for clip in clips if isinstance(clips, list) else []:
         if not isinstance(clip, dict) or clip.get("preserve") is not True:
             continue
@@ -354,10 +400,18 @@ def apply_instruction_guards(
             preserved_clips.append(
                 (int(clip["timeline_start_frame"]), int(clip["timeline_end_frame"]), int(clip.get("ordering", 0)))
             )
+            preserved_sources.append(
+                {
+                    "source_file": clip.get("source_file"),
+                    "source_in_frame": int(clip["source_in_frame"]),
+                    "source_out_frame": int(clip["source_out_frame"]),
+                    "ordering": int(clip.get("ordering", 0)),
+                }
+            )
         except (KeyError, TypeError, ValueError):
             return _block_analysis(
                 analysis,
-                {"code": "preserved_clip_unreadable", "message": "보존 클립의 시퀀스 프레임을 읽을 수 없어 무음 후보 적용을 막았습니다."},
+                {"code": "preserved_clip_unreadable", "message": "보존 클립의 시퀀스·원본 프레임을 읽을 수 없어 무음 후보 적용을 막았습니다."},
             )
     if preserved_edits and not preserved_clips:
         return _block_analysis(
@@ -367,6 +421,16 @@ def apply_instruction_guards(
                 "message": "의뢰서의 보존 구간이 현재 edit_map에 없습니다. roughcut을 다시 실행해 보존 구간을 반영하세요.",
             },
         )
+    if isinstance(instructions, dict) and (preserved_edits or preserved_sources):
+        mismatch = _preserve_mismatch(preserved_edits, preserved_sources, edit_map)
+        if mismatch:
+            return _block_analysis(
+                analysis,
+                {
+                    "code": "preserve_ranges_mismatch_edit_map",
+                    "message": f"의뢰서 보존 구간과 edit_map 보존 클립이 일치하지 않습니다({mismatch}). roughcut을 다시 실행해 보존 구간을 반영하세요.",
+                },
+            )
     if analysis.get("blocked") or not preserved_clips:
         analysis.setdefault("protected_candidates", [])
         analysis.setdefault("protected_candidate_count", 0)

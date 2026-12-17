@@ -195,11 +195,13 @@ def _analysis(edit_map: dict) -> dict:
     return analyze_caption_gaps(cues, fps=Fraction(30), sequence_duration_seconds=Fraction(10), edit_map=edit_map)
 
 
-def _instructions(*, preserve: bool = True, status: str = "valid") -> dict:
+def _instructions(*, preserve: bool = True, status: str = "valid", preserve_first: bool = False) -> dict:
     return {
         "edits": [
-            {"ordering": 1, "action": "keep", "preserve": False, "validation_status": "valid"},
-            {"ordering": 2, "action": "keep", "preserve": preserve, "validation_status": status},
+            {"ordering": 1, "action": "keep", "source_in": "0", "source_out": "5", "preserve": preserve_first,
+             "validation_status": "valid"},
+            {"ordering": 2, "action": "keep", "source_in": "10", "source_out": "15", "preserve": preserve,
+             "validation_status": status},
         ]
     }
 
@@ -253,3 +255,97 @@ def test_validate_project_reports_blocking_instruction_conflicts(tmp_path):
     (tmp_path / "03_ANALYSIS" / "instructions.json").write_text(json.dumps(parsed.to_dict()), encoding="utf-8")
     codes = {issue.code for issue in validate_project(tmp_path)}
     assert "instruction_conflict" in codes
+
+
+# --- review follow-ups (PR #34 HOLD items) ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "00:00:10~00:00:20 유지\n00:00:10~00:00:20 보존",
+        "00:00:10~00:00:20 보존\n00:00:10~00:00:20 유지",
+    ],
+)
+def test_duplicate_plain_keep_does_not_hide_explicit_preservation(tmp_path, text):
+    source = tmp_path / "source.mkv"
+    source.touch()
+    fps = FrameRate.parse(30)
+    result = parse_instructions(text, source_file=str(source), fps=fps, duration=60)
+    assert [edit.validation_status for edit in result.edits] == ["valid", "duplicate"]
+    assert result.edits[0].preserve is True
+    assert blocking_edits(result.edits) == []
+    clips = build_timeline(result.edits, source, Fraction(60), fps)
+    assert [clip.preserve for clip in clips] == [True]
+
+
+def test_duplicate_range_with_different_padding_is_blocking():
+    result = parse_instructions("00:00:10~00:00:20 유지\n00:00:10~00:00:20 보존, 앞뒤 1초 여유", duration=60)
+    assert [edit.validation_status for edit in result.edits] == ["overlap", "overlap"]
+
+
+def test_edit_map_preserving_only_some_instruction_ranges_blocks_plan():
+    edit_map = _edit_map()
+    edit_map["clips"][0]["preserve"] = False  # instruction 1 preserved, clip 1 not
+    instructions = _instructions(preserve_first=True)
+    analysis = apply_instruction_guards(_analysis(edit_map), edit_map=edit_map, instructions=instructions)
+    assert analysis["blocked"] is True and analysis["candidates"] == []
+    assert analysis["issues"][-1]["code"] == "preserve_ranges_mismatch_edit_map"
+    assert "지시 1 누락" in analysis["issues"][-1]["message"]
+
+
+def test_edit_map_preserve_clip_with_different_source_range_blocks_plan():
+    edit_map = _edit_map()
+    edit_map["clips"][1]["source_out_frame"] = 420  # instruction says 15 s (frame 450)
+    analysis = apply_instruction_guards(_analysis(edit_map), edit_map=edit_map, instructions=_instructions())
+    assert analysis["blocked"] is True
+    assert analysis["issues"][-1]["code"] == "preserve_ranges_mismatch_edit_map"
+
+
+def test_edit_map_preserve_clip_without_instruction_blocks_plan():
+    edit_map = _edit_map()
+    edit_map["clips"][0]["preserve"] = True
+    analysis = apply_instruction_guards(_analysis(edit_map), edit_map=edit_map, instructions=_instructions())
+    assert analysis["blocked"] is True
+    assert "클립 1에 대응 지시 없음" in analysis["issues"][-1]["message"]
+
+
+@pytest.mark.parametrize(
+    "bad_row",
+    [
+        {"source_in": 3, "source_out": "bad", "action": "preserve"},
+        {"source_in": 3, "action": "preserve"},
+        {"source_in": "??", "source_out": 4, "action": "keep"},
+        {"source_in": 3, "source_out": 4, "action": "boss_fight"},
+    ],
+)
+def test_unreadable_or_incomplete_structured_rows_block_with_valid_rows_present(bad_row):
+    result = parse_instructions(
+        json.dumps({"edits": [{"source_in": 1, "source_out": 2, "action": "keep"}, bad_row]}),
+        duration=10,
+    )
+    assert result.edits[0].validation_status == "valid"
+    blocked = blocking_edits(result.edits)
+    assert len(blocked) == 1 and blocked[0].validation_status == "invalid"
+    assert result.validation_status == "needs_review"
+
+
+def test_cut_point_on_same_line_as_preserved_range_conflicts():
+    result = parse_instructions("00:00:10~00:00:20 보존, 00:00:15 여기서 컷", duration=60)
+    assert [(edit.action, edit.validation_status) for edit in result.edits] == [
+        ("keep", "conflict"),
+        ("cut_at", "conflict"),
+    ]
+    assert result.edits[1].source_in == 15
+    assert any("보존 지시 1의 구간 안" in issue for issue in result.issues)
+
+
+def test_cut_point_on_same_line_outside_range_is_kept_as_its_own_instruction():
+    result = parse_instructions("00:00:10~00:00:20 유지, 00:00:30 여기서 컷", duration=60)
+    assert [(edit.action, edit.validation_status) for edit in result.edits] == [
+        ("keep", "valid"),
+        ("cut_at", "valid"),
+    ]
+    # A stray reference timecode without a cut verb is still ignored.
+    plain = parse_instructions("00:00:10~00:00:20 유지 (참고 00:00:30)", duration=60)
+    assert [edit.action for edit in plain.edits] == ["keep"]

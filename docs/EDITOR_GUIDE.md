@@ -117,7 +117,7 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 - **의뢰서와 자동 컷의 충돌 처리(R3):**
   - `보존`, `그대로`, `무음 포함`, `삭제하지 말고`, `자르지 마세요`, `컷 금지`, `do not cut`, `preserve`처럼 명시적으로 보존을 요청한 구간은 `preserve=true`로 기록됩니다. 구조화 의뢰문(JSON/CSV)은 `"action": "preserve"` 또는 `"preserve": true`를 씁니다. 단순 `유지`는 보존 요청이 아닙니다.
   - 보존 구간은 `edit_map.json` 클립에도 `preserve=true`로 남고, `silence-split`은 이 클립과 겹치는 무음 후보를 분할 목록에서 빼서 `protected_candidates`에 검토 기록으로만 남깁니다. 명시적 보존이 무음 제거보다 우선합니다.
-  - 한 지시에 유지(보존)와 삭제가 함께 있거나, 유지·보존 구간과 삭제 구간이 겹치거나, 보존 구간 안에 컷 지점이 있으면 `conflict`로 기록합니다. 시작·종료가 뒤바뀐 구간, 원본 길이를 벗어난 구간, 겹치는 구간도 함께 실행을 막습니다(코드 2).
+  - 한 지시에 유지(보존)와 삭제가 함께 있거나, 유지·보존 구간과 삭제 구간이 겹치거나, 보존 구간 안에 컷 지점이 있으면 `conflict`로 기록합니다. 시작·종료가 뒤바뀐 구간, 원본 길이를 벗어난 구간, 겹치는 구간, 시간값을 읽을 수 없거나 종료 시각·action이 빠진 구조화 행도 함께 실행을 막습니다(코드 2). 같은 구간을 `유지`와 `보존`으로 두 번 쓰면 순서와 관계없이 보존으로 기록합니다. `00:10~00:20 보존, 00:15 여기서 컷`처럼 같은 줄의 컷 지점도 별도 지시로 읽습니다.
   - 한 줄에 여러 구간을 쓸 때는 `00:10~00:20 유지, 00:30~00:40 삭제`처럼 쉼표로 지시를 나누면 구간마다 따로 해석합니다.
 - `vea receive`는 `prepare`와 같은 옵션과 handler를 씁니다.
 - `--project-dir`을 주지 않으면 Workspace의 프로젝트 루트에 `<원본 이름>_VEA` 폴더를 만듭니다. 같은 원본을 쓰는 기존 프로젝트가 하나 있으면 그 폴더를 재사용하고, 여러 개면 멈춥니다.
@@ -284,7 +284,7 @@ vea silence-split <PROJECT> --premiere-project 08_PREMIERE/<기준본>.prproj --
 - 결과: `10_REPORTS/silence_candidates.json`, `silence_candidates.csv`, `silence_split_plan.json`, `silence_split_validation.md`. 클립을 실제로 자르거나 지우지 않습니다.
 - 결과가 이미 있고 입력이나 설정이 바뀌었으면 실패합니다. 갱신할 때만 `--overwrite`를 붙입니다.
 - `auto_delete=true`나 보존 설정을 끄는 설정은 항상 거부됩니다.
-- 의뢰서 보존 구간(`edit_map.json` 클립의 `preserve=true`)과 겹치는 후보는 분할하지 않고 `protected_candidates`와 검증 보고서의 "의뢰서 보존 구간으로 제외한 후보"에 남깁니다. `instructions.json`에 해결되지 않은 충돌이 있거나, 보존 지시가 있는데 `edit_map.json`에 보존 클립이 없으면(R3 이전 러프컷) 계획을 `blocked`로 보류합니다. 의뢰문이나 러프컷이 바뀌면 캐시가 무효화되므로 `--overwrite`로 다시 만듭니다.
+- 의뢰서 보존 구간(`edit_map.json` 클립의 `preserve=true`)과 겹치는 후보는 분할하지 않고 `protected_candidates`와 검증 보고서의 "의뢰서 보존 구간으로 제외한 후보"에 남깁니다. `instructions.json`에 해결되지 않은 충돌이 있거나, 보존 지시마다 같은 원본·구간의 보존 클립이 `edit_map.json`에 없거나 대응 지시가 없는 보존 클립이 있으면(R3 이전 러프컷 포함) 계획을 `blocked`로 보류합니다. 의뢰문이나 러프컷이 바뀌면 캐시가 무효화되므로 `--overwrite`로 다시 만듭니다.
 
 기본 입력은 `07_TRANSCRIPTS/transcript_reviewed.srt`입니다. 없으면 다른 자막으로 대체하지 않고 코드 2(needs_review)로 멈춥니다. 기존 계획도 `analysis.blocked=true`, `reviewed_input=false`, `validation_status=needs_review`로 바꾸고 manifest와 checkpoint에 보류 상태를 기록합니다.
 
