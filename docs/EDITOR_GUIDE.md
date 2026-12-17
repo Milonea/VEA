@@ -119,6 +119,22 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
   - 보존 구간은 `edit_map.json` 클립에도 `preserve=true`로 남고, `silence-split`은 이 클립과 겹치는 무음 후보를 분할 목록에서 빼서 `protected_candidates`에 검토 기록으로만 남깁니다. 명시적 보존이 무음 제거보다 우선합니다.
   - 한 지시에 유지(보존)와 삭제가 함께 있거나, 유지·보존 구간과 삭제 구간이 겹치거나, 보존 구간 안에 컷 지점이 있으면 `conflict`로 기록합니다. 시작·종료가 뒤바뀐 구간, 원본 길이를 벗어난 구간, 겹치는 구간, 시간값을 읽을 수 없거나 종료 시각·action이 빠진 구조화 행도 함께 실행을 막습니다(코드 2). 같은 구간을 `유지`와 `보존`으로 두 번 쓰면 순서와 관계없이 보존으로 기록합니다. `00:10~00:20 보존, 00:15 여기서 컷`처럼 같은 줄의 컷 지점도 별도 지시로 읽습니다.
   - 한 줄에 여러 구간을 쓸 때는 `00:10~00:20 유지, 00:30~00:40 삭제`처럼 쉼표로 지시를 나누면 구간마다 따로 해석합니다.
+- **채널별 클라이언트 프로필(R4):** 채널마다 다른 용어집, 오디오 트랙 선택 규칙, 무음 기준, 컷 앞뒤 기본 여백을 프로필로 저장해 두고 `--client-profile`로 고릅니다.
+
+  ```bash
+  vea client-profile create channel-a --glossary glossary.txt --min-gap 1.2 --padding-before 0.2 --padding-after 0.2
+  vea client-profile update channel-a --track-rule-from <트랙을_선택한_PROJECT>   # 새 버전 v2
+  vea client-profile clone channel-a channel-b                                     # B는 A의 복제본 v1
+  vea client-profile diff channel-a channel-b
+  vea prepare --source <SOURCE> --instructions-file request.txt --client-profile channel-a   # 최신 버전, 특정 버전은 channel-a@1
+  vea client-profile status <PROJECT>
+  ```
+
+  - 프로필은 저장소 밖(`[client_profiles].store_dir`, `VEA_CLIENT_PROFILE_DIR`, 기본은 사용자 설정 폴더의 `client_profiles`)에 저장되고, 바꿀 때마다 새 버전 파일이 생깁니다. 기존 버전은 덮어쓰지 않으며 내용이 수정된 버전 파일은 해시 검사에서 거부됩니다.
+  - `prepare`는 고른 버전을 `02_INSTRUCTIONS/client_profile.json`에 복사합니다. 이후 `roughcut`, `resume`, `transcribe`, `silence-split`은 이 스냅샷만 읽습니다. 저장소의 프로필을 고쳐도 기존 프로젝트는 바뀌지 않고, 새 버전을 쓰려면 `--client-profile`로 `prepare`를 다시 실행합니다. `--client-profile` 없이 `prepare`하면 프로필을 적용하지 않습니다.
+  - 트랙 선택 규칙은 새 원본의 오디오 트랙 구성(트랙 서명)이 프로필에 저장된 구성과 같을 때만 적용합니다. 다르면 `트랙을 다시 선택하세요`를 출력하고 자동 선택하지 않으므로, 미리듣기 후 `vea select-audio`로 고릅니다(`project.json`의 `client_profile.track_rule`이 `track_layout_mismatch`).
+  - 기본 여백은 앞뒤 여유를 직접 쓰지 않은 **유지** 구간에만 붙습니다. 원본 시작·끝, 삭제 구간, 컷 지점을 넘지 않고, 이웃한 유지 구간과는 사이 공백을 반씩 나눠 겹치지 않게 줄입니다. 적용된 구간은 `instructions.json`에 `padding_source: client_profile`로 표시됩니다.
+  - 명령 옵션(`--glossary`, `--min-gap`, `--subtitle-tail`, `--transcribe-streams` 등)은 프로필보다 우선합니다. Recipe는 ID와 버전만 기록하며 이 명령이 Recipe를 실행하지는 않습니다.
 - `vea receive`는 `prepare`와 같은 옵션과 handler를 씁니다.
 - `--project-dir`을 주지 않으면 Workspace의 프로젝트 루트에 `<원본 이름>_VEA` 폴더를 만듭니다. 같은 원본을 쓰는 기존 프로젝트가 하나 있으면 그 폴더를 재사용하고, 여러 개면 멈춥니다.
 - 이 명령은 probe → VFR 판정 → 의뢰문 파싱 → 타임라인 → (보이스가 선택되어 있으면) 보이스 오디오 → `roughcut.xml` → 전달 패키지와 검증까지 진행합니다.

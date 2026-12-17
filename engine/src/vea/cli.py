@@ -18,6 +18,7 @@ from .audio import build_voice_roughcut
 from .benchmark import benchmark_media, write_benchmark_report
 from .cfr import cfr_sidecar_path, create_cfr_proxy
 from .timeline_ir import TimelineExportError, export_timeline_ir
+from . import client_profile as client_profiles
 from .checkpoint import Checkpoint, atomic_write_json, atomic_write_text, canonical_hash, file_fingerprint
 from .disk_space import (
     disk_space_message,
@@ -736,13 +737,57 @@ def _audio_output_fingerprint(path: str | Path) -> dict[str, int]:
     return {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
-def _read_saved_audio_selection(root: Path, media: MediaInfo, tracks: dict[str, Any]) -> dict[str, Any] | None:
+_SELECTION_SIDES = ("transcribe", "output")
+
+
+def _selection_sources(record: dict[str, Any]) -> dict[str, Any]:
+    """Per-side origin of a saved selection: a client profile identity or ``None`` (person/config)."""
+    by_side = record.get("selected_from_by_side")
+    if isinstance(by_side, dict):
+        return {side: by_side.get(side) if isinstance(by_side.get(side), dict) else None for side in _SELECTION_SIDES}
+    # Earlier R4 records kept one origin for both sides.
+    legacy = record.get("selected_from")
+    return {side: legacy if isinstance(legacy, dict) else None for side in _SELECTION_SIDES}
+
+
+def _read_saved_audio_selection(
+    root: Path,
+    media: MediaInfo,
+    tracks: dict[str, Any],
+    profile_identity: dict[str, Any] | None = None,
+    *,
+    check_profile: bool = False,
+) -> dict[str, Any] | None:
     selection_path = root / "03_ANALYSIS" / "voice_selection.json"
     voice_tracks_path = root / "05_AUDIO" / "voice_tracks.json"
     record_path = selection_path if selection_path.is_file() else voice_tracks_path
     if not record_path.is_file():
         return None
     record = _json_read(record_path)
+    sources = _selection_sources(record)
+    # Sides that were left undecided (for example cleared by a profile change
+    # with no rule to replace them). They differ from a side a person emptied
+    # on purpose: a later client profile may still fill them.
+    raw_unresolved = record.get("unresolved_sides")
+    unresolved_sides = [
+        side for side in _SELECTION_SIDES if isinstance(raw_unresolved, list) and side in raw_unresolved
+    ]
+    dropped_sides: list[str] = []
+    open_sides: list[str] = []
+    if check_profile:
+        # R4: a side (transcribe or output) that came from a client profile's
+        # track rule belongs to that profile version. Another (or no) profile
+        # re-derives it, so a channel's track choice never leaks into the next
+        # channel. Sides a person chose explicitly are kept.
+        current = {"kind": "client_profile", **profile_identity} if profile_identity else None
+        dropped_sides = [
+            side
+            for side, source in sources.items()
+            if isinstance(source, dict) and source.get("kind") == "client_profile" and source != current
+        ]
+        open_sides = [side for side in _SELECTION_SIDES if side in dropped_sides or side in unresolved_sides]
+        if len(open_sides) == len(_SELECTION_SIDES):
+            return None
     if record.get("track_signature") != canonical_hash(tracks["audio_streams"]):
         raise ValueError("오디오 구성이 바뀌어 이전 오디오 선택을 재사용할 수 없습니다. 트랙을 다시 듣고 선택하세요.")
     if record.get("source_fingerprint") != tracks.get("source_fingerprint"):
@@ -758,6 +803,10 @@ def _read_saved_audio_selection(root: Path, media: MediaInfo, tracks: dict[str, 
     else:
         transcribe = [int(value) for value in transcribe_values or []]
         output = [int(value) for value in output_values or []]
+    if "transcribe" in open_sides:
+        transcribe = []
+    if "output" in open_sides:
+        output = []
     allowed = {item.global_index for item in media.audio_streams}
     _validate_stream_indexes(transcribe, allowed, "전사")
     _validate_stream_indexes(output, allowed, "출력")
@@ -768,6 +817,10 @@ def _read_saved_audio_selection(root: Path, media: MediaInfo, tracks: dict[str, 
         "source_fingerprint": record["source_fingerprint"],
         "selected_by_user": bool(record.get("selected_by_user", True)),
         "legacy_fallback_used": bool(record.get("legacy_fallback_used", False) or legacy),
+        "sources": {side: (None if side in dropped_sides else sources[side]) for side in _SELECTION_SIDES},
+        "dropped_sides": dropped_sides,
+        "open_sides": open_sides,
+        "unresolved_sides": unresolved_sides,
     }
 
 
@@ -780,12 +833,44 @@ def _resolve_audio_selection(
     output_override: str | None = None,
     configured_streams: list[int] | None = None,
     configured_signature: str | None = None,
+    profile_record: dict[str, Any] | None = None,
+    apply_client_profile: bool = False,
 ) -> dict[str, Any]:
+    """Resolve the transcribe/output audio choice.
+
+    ``apply_client_profile`` is set by ``prepare`` only: it applies the
+    profile track rule (R4) and drops a saved selection that came from a
+    different client profile version.
+    """
     tracks = _json_read(root / "03_ANALYSIS" / "tracks.json")
     replace_both = legacy_override is not None or (
         transcribe_override is not None and output_override is not None
     )
-    saved = None if replace_both else _read_saved_audio_selection(root, media, tracks)
+    profile_identity = client_profiles.identity(profile_record) if profile_record else None
+    saved = (
+        None
+        if replace_both
+        else _read_saved_audio_selection(root, media, tracks, profile_identity, check_profile=apply_client_profile)
+    )
+    selection_path = root / "03_ANALYSIS" / "voice_selection.json"
+    stale_profile_selection = bool(
+        apply_client_profile
+        and not replace_both
+        and (
+            (saved is not None and saved["dropped_sides"])
+            or (
+                saved is None
+                and selection_path.is_file()
+                and any(_selection_sources(_json_read(selection_path)).values())
+            )
+        )
+    )
+    sources: dict[str, Any] = dict(saved["sources"]) if saved else {side: None for side in _SELECTION_SIDES}
+    # Sides with no usable saved value: a client profile may fill them.
+    open_sides = set(saved["open_sides"]) if saved else set(_SELECTION_SIDES)
+    # Outside prepare the undecided marker is carried forward unchanged.
+    carried_unresolved = set(saved["unresolved_sides"]) if saved and not apply_client_profile else set()
+    track_rule_status = "saved_selection" if saved else "not_applied"
     transcribe = list(saved["transcribe_global_stream_indexes"]) if saved else []
     output = list(saved["output_global_stream_indexes"]) if saved else []
     fallback_used = bool(saved and saved["legacy_fallback_used"])
@@ -798,35 +883,97 @@ def _resolve_audio_selection(
         output = list(transcribe)
         fallback_used = True
         selected_by_user = True
+        sources = {side: None for side in _SELECTION_SIDES}
+        open_sides = set()
+        carried_unresolved = set()
+        track_rule_status = "explicit_selection"
     else:
+        # Overriding one side leaves the other side's origin untouched.
         if transcribe_override is not None:
             transcribe = _parse_stream_list(transcribe_override)
             selected_by_user = True
+            sources["transcribe"] = None
+            open_sides.discard("transcribe")
+            carried_unresolved.discard("transcribe")
+            track_rule_status = "explicit_selection"
         if output_override is not None:
             output = _parse_stream_list(output_override)
             selected_by_user = True
+            sources["output"] = None
+            open_sides.discard("output")
+            carried_unresolved.discard("output")
+            track_rule_status = "explicit_selection"
 
-    if not saved and legacy_override is None and transcribe_override is None and output_override is None:
-        if configured_streams and configured_signature == canonical_hash(tracks["audio_streams"]):
+    current_signature = canonical_hash(tracks["audio_streams"])
+    no_override = legacy_override is None and transcribe_override is None and output_override is None
+    filled_sides: set[str] = set()
+    if open_sides and apply_client_profile and profile_record is not None:
+        # R4: a client profile fills every side without a saved or explicit
+        # choice, and replaces the configured default selection.
+        rule = profile_record["settings"]["audio_track_rule"]
+        label = f"{profile_record['profile_id']}@{profile_record['version']}"
+        if rule is None:
+            if track_rule_status != "explicit_selection":
+                track_rule_status = "not_set"
+        elif rule["track_signature"] == current_signature:
+            profile_source = {"kind": "client_profile", **(profile_identity or {})}
+            filled_sides = set(open_sides)
+            if "transcribe" in open_sides:
+                transcribe = list(rule["transcribe_stream_indexes"])
+                sources["transcribe"] = profile_source
+            if "output" in open_sides:
+                output = list(rule["output_stream_indexes"])
+                sources["output"] = profile_source
+            selected_by_user = True
+            track_rule_status = "applied"
+            print(
+                f"클라이언트 프로필 {label}의 트랙 선택 규칙을 적용했습니다"
+                f"({', '.join('전사' if side == 'transcribe' else '출력' for side in _SELECTION_SIDES if side in open_sides)}): "
+                f"전사 {transcribe}, 출력 {output}"
+            )
+        else:
+            track_rule_status = "track_layout_mismatch"
+            print(
+                f"새 원본의 오디오 트랙 구성이 클라이언트 프로필 {label}에 저장된 구성과 달라 트랙 선택 규칙을 적용하지 않았습니다. "
+                "미리듣기 후 vea select-audio로 트랙을 다시 선택하세요."
+            )
+    elif not saved and no_override:
+        if configured_streams and configured_signature == current_signature:
             transcribe = [int(value) for value in configured_streams]
             output = list(transcribe)
             selected_by_user = True
             fallback_used = True
+            open_sides = set()
         elif configured_streams:
             print("저장된 녹화 환경의 오디오 구성이 달라 기본 보이스 선택을 적용하지 않았습니다. 트랙을 다시 선택하세요.")
 
     allowed = {item.global_index for item in media.audio_streams}
     _validate_stream_indexes(transcribe, allowed, "전사")
     _validate_stream_indexes(output, allowed, "출력")
-    return {
+    result: dict[str, Any] = {
         "schema_version": 1,
         "transcribe_global_stream_indexes": transcribe,
         "output_global_stream_indexes": output,
-        "track_signature": canonical_hash(tracks["audio_streams"]),
+        "track_signature": current_signature,
         "source_fingerprint": tracks.get("source_fingerprint") or {},
         "selected_by_user": selected_by_user,
         "legacy_fallback_used": fallback_used,
     }
+    if apply_client_profile:
+        unresolved = open_sides - filled_sides
+    else:
+        unresolved = carried_unresolved
+    if unresolved:
+        result["unresolved_sides"] = [side for side in _SELECTION_SIDES if side in unresolved]
+    if any(sources.values()):
+        result["selected_from_by_side"] = sources
+        if sources["transcribe"] == sources["output"]:
+            result["selected_from"] = sources["transcribe"]
+    if apply_client_profile and profile_record is not None:
+        result["client_profile_track_rule"] = track_rule_status
+    if stale_profile_selection:
+        result["replaced_client_profile_selection"] = True
+    return result
 
 
 def _selected_streams(root: Path, media: MediaInfo, override: str | None) -> list[int]:
@@ -865,6 +1012,193 @@ def _full_source_audio(root: Path, requested_stream_index: int | None) -> tuple[
             f"원본에 전체 오디오 스트림 인덱스 {requested_stream_index}가 없습니다. 사용 가능: {sorted(available)}"
         )
     return source, requested_stream_index
+
+
+def _client_profile_changes(args: argparse.Namespace) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    if getattr(args, "settings_json", None):
+        loaded = _json_read(args.settings_json)
+        if not isinstance(loaded, dict):
+            raise client_profiles.ClientProfileError("--settings-json은 설정 섹션 객체여야 합니다.")
+        changes.update(loaded)
+    if getattr(args, "clear_glossary", False):
+        changes["glossary"] = {"terms": [], "corrections": []}
+    if getattr(args, "glossary", None):
+        changes["glossary"] = client_profiles.glossary_from_file(args.glossary)
+    if getattr(args, "clear_track_rule", False):
+        changes["audio_track_rule"] = None
+    if getattr(args, "track_rule_from", None):
+        changes["audio_track_rule"] = client_profiles.track_rule_from_project(args.track_rule_from)
+    silence = dict(changes.get("silence") or {})
+    if getattr(args, "min_gap", None) is not None:
+        silence["min_silence_gap_seconds"] = args.min_gap
+    if getattr(args, "subtitle_tail", None) is not None:
+        silence["subtitle_tail_seconds"] = args.subtitle_tail
+    if silence:
+        changes["silence"] = silence
+    padding = dict(changes.get("cut_padding") or {})
+    if getattr(args, "padding_before", None) is not None:
+        padding["before_seconds"] = args.padding_before
+    if getattr(args, "padding_after", None) is not None:
+        padding["after_seconds"] = args.padding_after
+    if padding:
+        changes["cut_padding"] = padding
+    if getattr(args, "clear_recipe", False):
+        changes["recipe"] = None
+    if getattr(args, "recipe_id", None) or getattr(args, "recipe_version", None):
+        if not (args.recipe_id and args.recipe_version):
+            raise client_profiles.ClientProfileError("--recipe-id와 --recipe-version을 함께 지정하세요.")
+        changes["recipe"] = {"recipe_id": args.recipe_id, "recipe_version": args.recipe_version}
+    return changes
+
+
+def _print_client_profile(record: dict[str, Any]) -> None:
+    settings = record["settings"]
+    print(f"프로필: {record['profile_id']}@{record['version']} ({record.get('display_name') or record['profile_id']})")
+    print(f"content_hash: {record['content_hash']}")
+    if record.get("parent"):
+        print(f"이전 버전: {record['parent']['profile_id']}@{record['parent']['version']}")
+    if record.get("cloned_from"):
+        print(f"복제 원본: {record['cloned_from']['profile_id']}@{record['cloned_from']['version']}")
+    glossary = settings["glossary"]
+    print(f"용어집: 용어 {len(glossary['terms'])}개, 교정 규칙 {len(glossary['corrections'])}개")
+    rule = settings["audio_track_rule"]
+    if rule:
+        print(
+            f"트랙 선택 규칙: 전사 {rule['transcribe_stream_indexes']}, 출력 {rule['output_stream_indexes']} "
+            f"(트랙 구성 {rule['track_signature'][:12]})"
+        )
+    else:
+        print("트랙 선택 규칙: 없음(원본마다 선택)")
+    silence = settings["silence"]
+    print(f"무음 기준: 최소 간격 {silence['min_silence_gap_seconds']}초, 자막 꼬리 {silence['subtitle_tail_seconds']}초")
+    padding = settings["cut_padding"]
+    print(f"컷 앞뒤 여백: 앞 {padding['before_seconds']}초, 뒤 {padding['after_seconds']}초")
+    recipe = settings["recipe"]
+    print(f"Recipe: {recipe['recipe_id']}@{recipe['recipe_version']}" if recipe else "Recipe: 없음")
+    if record.get("note"):
+        print(f"메모: {record['note']}")
+
+
+def _command_client_profile(args: argparse.Namespace) -> int:
+    action = args.client_profile_command
+    if action == "status":
+        root = Path(args.project_dir).expanduser().resolve()
+        record = client_profiles.active_project_profile(root)
+        if args.json:
+            print(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True))
+        elif record is None:
+            print("이 프로젝트에는 적용된 클라이언트 프로필이 없습니다.")
+        else:
+            _print_client_profile(record)
+            track_rule = (_json_read(root / "project.json").get("client_profile") or {}).get("track_rule")
+            if track_rule:
+                print(f"트랙 규칙 적용 결과: {track_rule}")
+        return 0
+    config = _load_config(getattr(args, "config", None))
+    store = Path(args.store).expanduser() if args.store else client_profiles.default_store_dir(config)
+    if action == "create":
+        record = client_profiles.create_profile(
+            store, args.profile_id, _client_profile_changes(args), display_name=args.display_name, note=args.note
+        )
+    elif action == "update":
+        changes = _client_profile_changes(args)
+        if not changes:
+            raise client_profiles.ClientProfileError("바꿀 설정을 하나 이상 지정하세요.")
+        record = client_profiles.update_profile(store, args.profile_id, changes, note=args.note)
+    elif action == "clone":
+        record = client_profiles.clone_profile(
+            store, args.source_ref, args.profile_id, display_name=args.display_name, note=args.note
+        )
+    elif action == "show":
+        record = client_profiles.load_profile(store, args.profile_ref)
+    elif action == "history":
+        profile_id, _version = client_profiles.parse_ref(args.profile_ref)
+        records = client_profiles.history(store, profile_id)
+        if args.json:
+            print(json.dumps(records, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            for item in records:
+                print(f"{item['profile_id']}@{item['version']}  {item['created_at']}  {item['content_hash'][:12]}  {item.get('note') or ''}")
+        return 0
+    elif action == "list":
+        rows = client_profiles.list_profiles(store)
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            if not rows:
+                print(f"저장된 클라이언트 프로필이 없습니다: {store}")
+            for row in rows:
+                print(f"{row['profile_id']}  최신 v{row['latest_version']}  (버전 {len(row['versions'])}개)")
+        return 0
+    elif action == "diff":
+        left = client_profiles.load_profile(store, args.left_ref)
+        right = client_profiles.load_profile(store, args.right_ref)
+        differences = client_profiles.diff_settings(left["settings"], right["settings"])
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "left": client_profiles.identity(left),
+                        "right": client_profiles.identity(right),
+                        "differences": differences,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        elif not differences:
+            print("설정 차이가 없습니다.")
+        else:
+            for item in differences:
+                print(f"{item['key']}: {item['left']!r} → {item['right']!r}")
+        return 0
+    else:  # pragma: no cover - argparse restricts the choices
+        raise ValueError(f"지원하지 않는 client-profile 명령입니다: {action}")
+    if args.json:
+        print(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        if action in {"create", "update", "clone"}:
+            print(f"저장했습니다: {store / record['profile_id'] / ('v%04d.json' % record['version'])}")
+        _print_client_profile(record)
+    return 0
+
+
+def _resolve_prepare_client_profile(
+    args: argparse.Namespace,
+    project_dir: Path,
+    config: dict[str, Any],
+    preserve_client_request: bool,
+) -> dict[str, Any] | None:
+    """Pick the client profile for this run (R4).
+
+    ``--client-profile`` reads the profile store. ``roughcut``/``resume`` reuse
+    the project's own snapshot so a later store change cannot alter them. A
+    plain ``prepare`` without the option runs without any profile.
+    """
+    reference = getattr(args, "client_profile", None)
+    request_path = project_dir / "02_INSTRUCTIONS" / "request.json"
+    previous = _json_read(request_path) if request_path.is_file() else {}
+    previous_pointer = previous.get("client_profile") if isinstance(previous, dict) else None
+    if reference:
+        store = getattr(args, "client_profile_store", None) or client_profiles.default_store_dir(config)
+        record = client_profiles.load_profile(store, reference)
+    elif preserve_client_request and previous_pointer:
+        record = client_profiles.active_project_profile(project_dir)
+    else:
+        if previous_pointer:
+            print(
+                f"이전 실행의 클라이언트 프로필 {previous_pointer.get('profile_id')}@{previous_pointer.get('version')}은 "
+                "이번 실행에 적용하지 않았습니다. 같은 프로필을 쓰려면 --client-profile을 지정하세요."
+            )
+        return None
+    if record is not None:
+        print(
+            f"클라이언트 프로필: {record['profile_id']}@{record['version']} "
+            f"(content_hash {record['content_hash'][:12]})"
+        )
+    return record
 
 
 def _command_prepare(args: argparse.Namespace) -> int:
@@ -938,6 +1272,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
     audio_settings = config.get("audio", {})
     configured_streams = audio_settings.get("selected_voice_stream_indexes", [])
     configured_signature = audio_settings.get("track_signature")
+    profile_record = _resolve_prepare_client_profile(args, project_dir, config, preserve_client_request)
     if args.sample_rate is None:
         args.sample_rate = int(project_settings.get("audio_sample_rate", 48000))
     if args.crossfade_ms is None:
@@ -987,6 +1322,14 @@ def _command_prepare(args: argparse.Namespace) -> int:
         "config_file": "config.toml" if project_config.is_file() else None,
         "hash_media": args.hash_media,
     }
+    if profile_record is not None:
+        # Snapshot first, then the pointer: request.json never names a
+        # profile version the project does not hold.
+        request_record["client_profile"] = client_profiles.write_project_snapshot(project_dir, profile_record)
+        metadata["client_profile"] = dict(request_record["client_profile"])
+    else:
+        metadata.pop("client_profile", None)
+    atomic_write_json(project_dir / "project.json", metadata)
     atomic_write_json(project_dir / "02_INSTRUCTIONS" / "request.json", request_record)
     if not preserve_client_request:
         _write_text(project_dir / "02_INSTRUCTIONS" / "client_request.txt", instruction_text)
@@ -1077,7 +1420,20 @@ def _command_prepare(args: argparse.Namespace) -> int:
         output_override=output_override,
         configured_streams=configured_streams,
         configured_signature=configured_signature,
+        profile_record=profile_record,
+        apply_client_profile=True,
     )
+    if selection.pop("replaced_client_profile_selection", False):
+        # The earlier selection came from another client profile. Record the
+        # current (possibly empty) choice so later commands cannot reuse it.
+        print("이전 클라이언트 프로필의 트랙 선택 규칙으로 저장된 오디오 선택을 이번 실행에 쓰지 않았습니다.")
+        _persist_audio_selection(project_dir, selection)
+    if profile_record is not None:
+        metadata["client_profile"] = {
+            **client_profiles.identity(profile_record),
+            "track_rule": selection.get("client_profile_track_rule"),
+        }
+        atomic_write_json(project_dir / "project.json", metadata)
     transcribe_selected = list(selection["transcribe_global_stream_indexes"])
     output_selected = list(selection["output_global_stream_indexes"])
 
@@ -1172,16 +1528,19 @@ def _command_prepare(args: argparse.Namespace) -> int:
         # interrupted, so resume does not silently lose a reviewed selection.
         _persist_audio_selection(project_dir, selection)
     instructions_path = project_dir / "03_ANALYSIS" / "instructions.json"
-    parse_signature = canonical_hash(
-        {
-            "instruction_text": instruction_text,
-            "source_file": str(source),
-            "source_fingerprint": source_fp,
-            "fps": fps.to_json(),
-            "duration_seconds": str(Fraction(str(media.duration))),
-            "parser_version": 6,
-        }
-    )
+    default_padding = client_profiles.padding_seconds(profile_record)
+    parse_inputs: dict[str, Any] = {
+        "instruction_text": instruction_text,
+        "source_file": str(source),
+        "source_fingerprint": source_fp,
+        "fps": fps.to_json(),
+        "duration_seconds": str(Fraction(str(media.duration))),
+        "parser_version": 6,
+    }
+    if default_padding is not None:
+        # R4: the profile's default padding changes the parsed ranges.
+        parse_inputs["client_profile_padding"] = [str(value) for value in default_padding]
+    parse_signature = canonical_hash(parse_inputs)
     parsed: InstructionSet | None = None
     if checkpoint.cached("instruction_parse", parse_signature, [instructions_path]):
         try:
@@ -1198,6 +1557,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
                 source_file=str(source),
                 fps=fps,
                 duration=Fraction(str(media.duration)),
+                default_padding=default_padding,
             )
             atomic_write_json(instructions_path, parsed.to_dict())
         except Exception as exc:
@@ -1290,6 +1650,8 @@ def _command_prepare(args: argparse.Namespace) -> int:
     edit_map["instruction_fingerprint"] = canonical_hash(instruction_text)
     edit_map["source_duration_seconds"] = media.duration
     edit_map["source_is_vfr_heuristic"] = bool(media.video and media.video.get("is_vfr_heuristic"))
+    if profile_record is not None:
+        edit_map["client_profile"] = client_profiles.identity(profile_record)
     if cfr_conversion:
         edit_map["cfr_conversion"] = {
             "map_file": "03_ANALYSIS/cfr_time_map.json",
@@ -1383,6 +1745,20 @@ def _command_prepare(args: argparse.Namespace) -> int:
             except Exception as exc:
                 checkpoint.fail("audio_roughcut", exc)
                 raise
+        else:
+            # The WAV depends only on the transcribe streams and cuts, so it is
+            # reused. The selection record beside it must still follow the
+            # current output choice (R4: switching profiles changes outputs).
+            recorded = _json_read(voice_tracks_path)
+            current_fields = {
+                "output_global_stream_indexes": output_selected,
+                "legacy_fallback_used": selection["legacy_fallback_used"],
+            }
+            if any(recorded.get(key) != value for key, value in current_fields.items()):
+                atomic_write_json(voice_tracks_path, {**recorded, **current_fields})
+                stage_metadata = checkpoint.data.get("stages", {}).get("audio_roughcut", {}).get("metadata")
+                # Re-record output fingerprints so the cache stays valid.
+                checkpoint.complete("audio_roughcut", stage_metadata)
     else:
         checkpoint.data["stages"]["audio_roughcut"] = {
             "status": "needs_review",
@@ -1614,6 +1990,18 @@ def _command_relink(args: argparse.Namespace) -> int:
 def _command_transcribe(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
     config_result = _load_config_result(args.config, root, getattr(args, "profile", None))
+    glossary_override = args.glossary
+    active_profile = client_profiles.active_project_profile(root)
+    if active_profile is not None and glossary_override is None:
+        # R4: the project's client profile glossary wins over a configured
+        # default. An explicit --glossary still wins over both.
+        profile_glossary = client_profiles.project_glossary_path(root, active_profile)
+        if profile_glossary is not None:
+            glossary_override = str(profile_glossary)
+            print(
+                f"클라이언트 프로필 {active_profile['profile_id']}@{active_profile['version']}의 용어집을 사용합니다: "
+                f"{client_profiles.PROJECT_GLOSSARY.as_posix()}"
+            )
     settings = resolve_transcription_settings(
         config_result,
         {
@@ -1625,7 +2013,7 @@ def _command_transcribe(args: argparse.Namespace) -> int:
             "beam_size": args.beam_size,
             "chunk_seconds": args.chunk_seconds,
             "word_timestamps": args.word_timestamps,
-            "glossary_file": args.glossary,
+            "glossary_file": glossary_override,
             "cpu_fallback": args.cpu_fallback,
             "backend": getattr(args, "backend", None),
         },
@@ -2131,6 +2519,18 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         "generate_silence_candidate_list": True,
         **config.get("smart_silence_split", {}),
     }
+    active_profile = client_profiles.active_project_profile(root)
+    if active_profile is not None:
+        # R4: the project's client profile silence thresholds replace the
+        # configured defaults; explicit command options still win.
+        profile_silence = active_profile["settings"]["silence"]
+        # Same numeric type as the TOML defaults, so plan consumers see numbers.
+        settings["min_silence_gap_seconds"] = float(profile_silence["min_silence_gap_seconds"])
+        settings["subtitle_tail_seconds"] = float(profile_silence["subtitle_tail_seconds"])
+        print(
+            f"클라이언트 프로필 {active_profile['profile_id']}@{active_profile['version']}의 무음 기준을 사용합니다: "
+            f"최소 간격 {profile_silence['min_silence_gap_seconds']}초, 자막 꼬리 {profile_silence['subtitle_tail_seconds']}초"
+        )
     if args.min_gap is not None:
         settings["min_silence_gap_seconds"] = args.min_gap
     if args.subtitle_tail is not None:
@@ -2260,6 +2660,7 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         "end_time_kind": end_time_kind,
         "settings": settings,
         "premiere_split_api": "SequenceEditor.createRazorTrackAction@27.1+",
+        "client_profile": client_profiles.identity(active_profile) if active_profile is not None else None,
         # R3: a changed request or rough cut changes which ranges are preserved.
         "instructions_fingerprint": file_fingerprint(instructions_path, full_hash=True) if instructions_path.is_file() else None,
         "edit_map_fingerprint": file_fingerprint(edit_map_path, full_hash=True) if edit_map_path.is_file() else None,
@@ -3074,6 +3475,70 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--include-source", action="store_true", help="원본 영상의 사본을 프로젝트에 포함")
         command.add_argument("--hash-media", action="store_true", help="대용량 원본 전체 SHA-256 계산 (기본 설정도 SHA-256)")
         command.add_argument("--config", help="TOML 설정 파일")
+        command.add_argument(
+            "--client-profile",
+            help="적용할 클라이언트(채널) 프로필. 예: channel-a 또는 channel-a@3 (R4)",
+        )
+        command.add_argument("--client-profile-store", help="클라이언트 프로필 저장소 폴더(기본: 사용자 설정 폴더)")
+
+    command = sub.add_parser("client-profile", help="채널별 클라이언트 프로필 저장·복제·버전·차이 확인 (R4)")
+    profile_sub = command.add_subparsers(dest="client_profile_command", required=True)
+
+    def add_store(child_parser: argparse.ArgumentParser) -> None:
+        child_parser.add_argument("--store", help="클라이언트 프로필 저장소 폴더(기본: 사용자 설정 폴더)")
+        child_parser.add_argument("--config", help="TOML 설정 파일([client_profiles].store_dir)")
+        child_parser.add_argument("--json", action="store_true", help="JSON으로 출력")
+
+    def add_settings(child_parser: argparse.ArgumentParser) -> None:
+        child_parser.add_argument("--settings-json", help="설정 섹션을 담은 JSON 파일")
+        child_parser.add_argument("--glossary", help="용어집 파일(텍스트·TSV·JSON). 내용을 프로필에 복사합니다")
+        child_parser.add_argument("--track-rule-from", help="오디오 선택을 마친 VEA 프로젝트 폴더에서 트랙 선택 규칙 저장")
+        child_parser.add_argument("--min-gap", help="무음 후보 최소 간격(초)")
+        child_parser.add_argument("--subtitle-tail", help="자막 끝 뒤 여유(초)")
+        child_parser.add_argument("--padding-before", help="유지 구간 앞 기본 여백(초)")
+        child_parser.add_argument("--padding-after", help="유지 구간 뒤 기본 여백(초)")
+        child_parser.add_argument("--recipe-id", help="연결할 Recipe ID(참조만 기록)")
+        child_parser.add_argument("--recipe-version", help="연결할 Recipe 버전")
+        child_parser.add_argument("--note", default="", help="버전 메모")
+
+    child = profile_sub.add_parser("create", help="새 프로필 v1 저장")
+    child.add_argument("profile_id")
+    child.add_argument("--display-name", default="")
+    add_store(child)
+    add_settings(child)
+    child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("update", help="최신 버전에 변경을 적용해 새 버전 저장(기존 버전은 그대로)")
+    child.add_argument("profile_id")
+    add_store(child)
+    add_settings(child)
+    child.add_argument("--clear-track-rule", action="store_true", help="트랙 선택 규칙 제거")
+    child.add_argument("--clear-glossary", action="store_true", help="용어집 비우기")
+    child.add_argument("--clear-recipe", action="store_true", help="Recipe 참조 제거")
+    child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("clone", help="기존 프로필 버전을 새 프로필 v1로 복제")
+    child.add_argument("source_ref", help="복제할 프로필. 예: channel-a 또는 channel-a@2")
+    child.add_argument("profile_id", help="새 프로필 ID")
+    child.add_argument("--display-name", default="")
+    child.add_argument("--note", default="")
+    add_store(child)
+    child.set_defaults(handler=_command_client_profile)
+    for action, help_text in (("show", "프로필 버전 내용 표시"), ("history", "프로필의 모든 버전 표시")):
+        child = profile_sub.add_parser(action, help=help_text)
+        child.add_argument("profile_ref")
+        add_store(child)
+        child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("list", help="저장된 프로필 목록")
+    add_store(child)
+    child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("diff", help="두 프로필 버전의 설정 차이")
+    child.add_argument("left_ref")
+    child.add_argument("right_ref")
+    add_store(child)
+    child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("status", help="프로젝트에 적용된 프로필 스냅샷 확인")
+    child.add_argument("project_dir")
+    child.add_argument("--json", action="store_true", help="JSON으로 출력")
+    child.set_defaults(handler=_command_client_profile)
 
     command = sub.add_parser("receive", help="외주 원본과 의뢰문 접수 후 준비")
     add_prepare_arguments(command)
