@@ -91,7 +91,7 @@
 | T3 | 1시간 다중 트랙 | 트랙 3개 이상, 순서·활성·음소거 유지(R5) |
 | T4 | 3시간 이상 VFR | VFR→CFR proxy, 장시간 싱크, 중간 강제 종료 후 `vea resume`(R6) |
 | T5 | 지시 충돌 의뢰서 | `prepare` 코드 2로 멈춤, 충돌 해소 후 진행(R3) |
-| T6 | 수정 재출력 | 의뢰 수정 → `APPROVAL_STALE` 확인 → 재승인·새 인계 묶음, 이전 묶음 불변(R5·R6) |
+| T6 | 수정 재출력 | 의뢰 수정 → 편집 계획 재생성(`vea prepare`/`vea roughcut`)과 컷 변경 확인 → 기존 승인으로 `build` 시 `APPROVAL_STALE` → 재승인·새 인계 묶음, 이전 묶음 불변(R5·R6). 절차는 [3.3](#33-t6-수정-재출력-절차) |
 
 ### 3.1 프로젝트별 기록표
 
@@ -125,7 +125,22 @@
 3. `vea premiere-handoff approve` → `build` → Premiere에서 가져오기 → `observation_template.json` 작성 → `vea premiere-handoff verify`([통합 실기 체크리스트 5A](../INTEGRATION_TEST_CHECKLIST.md#5a-r5-편집-가능한-인계-실기-대조-m)).
 4. 의뢰서의 유지·보존 구간을 하나씩 결과 타임라인과 대조해 누락 수를 적습니다.
 5. 끝난 뒤 원본 SHA-256을 다시 계산해 1과 비교합니다.
-6. T4는 처리 중 강제 종료 1회 이상 후 `vea resume`, T6은 의뢰 수정 후 기존 승인으로 `build`가 거부되는지 먼저 확인합니다.
+6. T4는 처리 중 강제 종료 1회 이상 후 `vea resume`을 실행합니다. T6은 아래 3.3 절차를 따릅니다.
+
+### 3.3 T6 수정 재출력 절차
+
+인계 승인은 의뢰서 파일이 아니라 **생성된 편집 계획**(`04_ROUGHCUT/edit_map.json`의 컷, 원본 요약, 출력 오디오 선택, 자막 해시, 검사점)에 결속됩니다(`engine/src/vea/premiere_handoff.py`의 `check_approval`). 그래서 의뢰서만 고치고 편집 계획을 다시 만들지 않으면 `build`는 기존 묶음을 `ready`로 재사용하며, 이것은 정상 동작입니다. 의뢰서 수정 직후의 `build` 결과를 승인 거부 검사로 쓰지 않습니다.
+
+1. **수정 전 기록.** 현재 승인 ID(A), `04_ROUGHCUT/premiere_handoff_plan.json`의 `plan_id`, `04_ROUGHCUT/edit_map.json` SHA-256, `06_HANDOFF/premiere/<A>/` 안 모든 파일의 SHA-256을 적습니다.
+2. **의뢰서 수정.** 이전 의뢰문을 프로젝트 밖에 복사해 둔 뒤, 유지·삭제 구간이 실제로 바뀌는 수정을 새 의뢰문 파일로 만듭니다(문구만 바뀌고 컷이 같은 수정은 T6으로 세지 않습니다).
+3. **편집 계획 재생성.** `vea prepare --source <SOURCE> --instructions-file <새 의뢰문> --project-dir <PROJECT>`를 실행합니다([편집자 가이드 6.2](../EDITOR_GUIDE.md#62-의뢰문을-고친-뒤)). 저장된 의뢰문을 직접 고친 경우는 `vea roughcut <PROJECT>`입니다. 코드 2(R3 지시 충돌)면 의뢰서를 고쳐 다시 실행합니다.
+4. **컷 변경 확인.** `edit_map.json` SHA-256이 1과 다르고, 바뀐 유지·삭제 구간이 의뢰서 수정 내용과 맞는지 확인합니다. 같으면 편집 계획이 바뀌지 않은 것이므로 5로 가지 않고 2부터 다시 합니다.
+5. **기존 승인 거부 확인.** 재승인 없이 `vea premiere-handoff build <PROJECT>`를 실행합니다. 기대: 코드 2, `APPROVAL_STALE`(바뀐 항목에 `plan_id`·`operation_fingerprint` 등), `06_HANDOFF/premiere/` 아래 새 폴더 없음. 여기서 코드 0이나 묶음 재사용이 나오면 4절에 **승인 우회**로 기록합니다.
+6. **재승인.** 자막이 새 컷에 맞는지 확인하고(러프컷 시간축 검수본이면 새 러프컷 기준으로 갱신) `vea premiere-handoff preview <PROJECT> [옵션]`으로 컷을 검토한 뒤 같은 옵션으로 `vea premiere-handoff approve <PROJECT> [옵션]`을 실행합니다. 기대: 코드 0, 새 승인 ID(B), 새 `plan_id`가 1과 다름.
+7. **새 묶음 생성.** `vea premiere-handoff build <PROJECT>` → 코드 0, `06_HANDOFF/premiere/<B>/` 생성, `handoff_bundle.json` 상태 `ready`. 이어서 새 묶음으로 [통합 실기 체크리스트 5A](../INTEGRATION_TEST_CHECKLIST.md#5a-r5-편집-가능한-인계-실기-대조-m)의 가져오기·`verify`를 수행합니다.
+8. **이전 묶음 불변.** `06_HANDOFF/premiere/<A>/` 모든 파일의 SHA-256을 다시 계산해 1과 같은지, 원본 SHA-256이 처음과 같은지 확인합니다. 다르면 4절에 **원본 손상**(원본) 또는 FAIL(묶음)로 기록합니다.
+
+3.1 기록표의 T6 행에는 A·B 승인 ID, 5의 반환 코드, 8의 해시 비교 결과를 증거 ID와 함께 적습니다.
 
 ## 4. Block 조건 기록 (조건 3)
 

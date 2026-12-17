@@ -66,7 +66,7 @@ CI와 같은 순서로 저장소 루트에서 실행했습니다.
 | 1시간 다중 트랙 | 트랙 순서·음소거 유지(R5) | 합성만 | 미측정 |
 | 3시간 이상 VFR | VFR→CFR proxy, 싱크 유지, 중단 재개(R6) | 합성 VFR 짧은 클립만(`test_vfr_proxy_continuity.py`) | 미측정 |
 | 지시 충돌 의뢰서 | 충돌 시 코드 2로 멈추고 일부 구간만으로 진행하지 않음(R3) | 자동 49건 | 부분 |
-| 수정 재출력 | 의뢰 수정 후 재승인·새 묶음, 이전 묶음 불변(R5·R6) | 자동(`test_reapproval_after_change_builds_new_bundle_without_touching_old` 등) | 부분 |
+| 수정 재출력 | 의뢰 수정 → 편집 계획 재생성·컷 변경 확인 → 기존 승인 `APPROVAL_STALE` → 재승인·새 묶음, 이전 묶음 불변(R5·R6). 승인은 의뢰서가 아니라 생성된 편집 계획에 결속되므로 의뢰서만 고친 상태의 `build`는 기존 묶음을 재사용함([체크리스트 3.3](amo-17-베타-및-설치-검증-체크리스트.md#33-t6-수정-재출력-절차)) | 자동(`test_build_refuses_stale_approval_and_writes_nothing`의 `edit_map` 변경 사례, `test_reapproval_after_change_builds_new_bundle_without_touching_old` 등) | 부분 |
 | R1~R7 자동 회귀 | 전체 통과 | 1,397개 통과 / 실패 0 | 충족(자동 범위) |
 | 내부 수치: 싱크 오차 | 검사점별 영상·음성·자막 1프레임 이하 | 판정 로직만 자동 검증, 실측 없음 | 실기 대기 |
 | 내부 수치: 유지 구간 누락 | 0건 | 합성에서 0건, 실제 프로젝트 없음 | 미측정 |
