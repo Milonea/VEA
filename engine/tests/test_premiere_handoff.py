@@ -923,3 +923,190 @@ def test_mute_range_verdict_does_not_depend_on_array_order(expected, observed, p
             verdicts.add(comparison["mute_ranges"]["passed"])
             assert comparison["passed"] is comparison["mute_ranges"]["passed"]
     assert verdicts == {passed}
+
+
+# ---------------------------------------------------------------------------
+# review fixes: serialized ledger updates, retry after a failed ledger write, subtitle TOCTOU
+
+
+def test_approve_during_build_does_not_lose_issued_approval(project, monkeypatch):
+    import threading
+    import time
+
+    approval_a = handoff.approve_plan(project)["approval"]["approval_id"]
+    original_lock = handoff._ledger_lock
+    main_thread = threading.current_thread()
+    state = {"started": False, "approve_done": threading.Event(), "result": None}
+
+    def run_approve():
+        state["result"] = handoff.approve_plan(project)["approval"]["approval_id"]
+        state["approve_done"].set()
+
+    worker = threading.Thread(target=run_approve)
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def interleaving_lock(root, timeout=None):
+        with original_lock(root, timeout):
+            if threading.current_thread() is main_thread and not state["started"]:
+                # build holds the lock and is about to read-modify-write the
+                # ledger; approve B starts now and must wait for it.
+                state["started"] = True
+                worker.start()
+                assert not state["approve_done"].wait(0.3)
+            yield
+
+    monkeypatch.setattr(handoff, "_ledger_lock", interleaving_lock)
+    result = handoff.build_bundle(project)
+    worker.join(10)
+    assert state["approve_done"].is_set()
+    approval_b = state["result"]
+    issued = _load(project / handoff.LEDGER_FILE)["issued"]
+    assert {approval_a, approval_b} <= set(issued)
+    assert issued[approval_a]["bundle"]["manifest_sha256"]
+    assert result["folder"].name == approval_a
+    # B is the current approval and was not lost from the ledger.
+    assert handoff.build_bundle(project)["folder"].name == approval_b
+
+
+def test_concurrent_approvals_all_stay_in_ledger(project):
+    import threading
+
+    results: list[str] = []
+    errors: list[BaseException] = []
+
+    def run():
+        try:
+            results.append(handoff.approve_plan(project)["approval"]["approval_id"])
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert not errors
+    assert set(results) <= set(_load(project / handoff.LEDGER_FILE)["issued"])
+    assert len(results) == 6
+
+
+def _fail_ledger_write_once(monkeypatch, state_to_fail: str):
+    original = handoff._record_bundle_state
+    calls = {"failed": False}
+
+    def flaky(root, approval_id, manifest_sha256, state):
+        if state == state_to_fail and not calls["failed"]:
+            calls["failed"] = True
+            raise OSError("일시적인 원장 쓰기 실패(테스트)")
+        return original(root, approval_id, manifest_sha256, state)
+
+    monkeypatch.setattr(handoff, "_record_bundle_state", flaky)
+    return calls
+
+
+def test_ledger_write_failure_right_after_publish_allows_retry(project, monkeypatch):
+    approval_id = handoff.approve_plan(project)["approval"]["approval_id"]
+    calls = _fail_ledger_write_once(monkeypatch, "published")
+    first = handoff.build_bundle(project)
+    assert calls["failed"] and first["reused"] is False
+    entry = _load(project / handoff.LEDGER_FILE)["issued"][approval_id]["bundle"]
+    assert entry["state"] == "pending"
+    retry = handoff.build_bundle(project)
+    assert retry["reused"] is True and retry["status"] == "ready"
+    assert retry["manifest"] == first["manifest"]
+    assert _load(project / handoff.LEDGER_FILE)["issued"][approval_id]["bundle"]["state"] == "published"
+    observation = project / "observation.json"
+    observation.write_text(json.dumps(_observation_from_expected(first["folder"])), encoding="utf-8")
+    assert handoff.verify_observation(project, observation)["status"] == "verified"
+
+
+def test_ledger_write_failure_before_publish_leaves_nothing_and_retry_builds(project, monkeypatch):
+    approval_id = handoff.approve_plan(project)["approval"]["approval_id"]
+    _fail_ledger_write_once(monkeypatch, "pending")
+    with pytest.raises(OSError, match="일시적인"):
+        handoff.build_bundle(project)
+    bundle_root = project / handoff.BUNDLE_ROOT
+    assert not (bundle_root / approval_id).exists()
+    assert not [path for path in bundle_root.iterdir() if path.name.startswith(".")]
+    retry = handoff.build_bundle(project)
+    assert retry["reused"] is False and retry["status"] == "ready"
+
+
+def test_rename_failure_after_pending_record_allows_retry(project, monkeypatch):
+    approval_id = handoff.approve_plan(project)["approval"]["approval_id"]
+    original_rename = handoff.os.rename
+    calls = {"n": 0}
+
+    def flaky_rename(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("일시적인 공개 실패(테스트)")
+        return original_rename(src, dst)
+
+    monkeypatch.setattr(handoff.os, "rename", flaky_rename)
+    with pytest.raises(OSError, match="공개 실패"):
+        handoff.build_bundle(project)
+    assert not (project / handoff.BUNDLE_ROOT / approval_id).exists()
+    retry = handoff.build_bundle(project)
+    assert retry["reused"] is False
+    assert _load(project / handoff.LEDGER_FILE)["issued"][approval_id]["bundle"]["state"] == "published"
+
+
+def test_subtitle_swapped_after_approval_check_and_restored_never_reaches_output(project, monkeypatch):
+    approval_id = handoff.approve_plan(project)["approval"]["approval_id"]
+    subtitle = project / "07_TRANSCRIPTS" / "transcript_reviewed.srt"
+    original_bytes = subtitle.read_bytes()
+    original_check = handoff.check_approval
+    original_report = handoff._missing_media_report
+
+    def check_then_swap(root):
+        result = original_check(root)
+        subtitle.write_text(ROUGHCUT_SRT.replace("둘째 문장", "끼어든 문장"), encoding="utf-8")
+        return result
+
+    def restore_then_report(xml_path, plan, root):
+        subtitle.write_bytes(original_bytes)
+        return original_report(xml_path, plan, root)
+
+    monkeypatch.setattr(handoff, "check_approval", check_then_swap)
+    monkeypatch.setattr(handoff, "_missing_media_report", restore_then_report)
+    with pytest.raises(handoff.ApprovalProblem) as caught:
+        handoff.build_bundle(project)
+    assert caught.value.code == "APPROVAL_STALE"
+    assert caught.value.changed_fields == ["input_fingerprint"]
+    assert not (project / handoff.BUNDLE_ROOT / approval_id).exists()
+
+    # With the original file in place the same approval builds, from the approved bytes.
+    subtitle.write_bytes(original_bytes)
+    monkeypatch.setattr(handoff, "check_approval", original_check)
+    monkeypatch.setattr(handoff, "_missing_media_report", original_report)
+    result = handoff.build_bundle(project)
+    text = (result["folder"] / "roughcut_cut.srt").read_text(encoding="utf-8-sig")
+    assert "끼어든 문장" not in text and "둘째 문장" in text
+
+
+def test_subtitle_bytes_are_parsed_once_from_the_checked_copy(project, monkeypatch):
+    handoff.approve_plan(project)
+    subtitle = project / "07_TRANSCRIPTS" / "transcript_reviewed.srt"
+    original_bytes = subtitle.read_bytes()
+    real_read_bytes = Path.read_bytes
+
+    def read_then_swap(self):
+        data = real_read_bytes(self)
+        if self == subtitle:
+            # The file changes right after the single read; output must still
+            # come from the checked bytes.
+            subtitle.write_text(ROUGHCUT_SRT.replace("첫 문장", "끼어든 문장"), encoding="utf-8")
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", read_then_swap)
+    result = handoff.build_bundle(project)
+    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
+    text = (result["folder"] / "roughcut_cut.srt").read_text(encoding="utf-8-sig")
+    assert "끼어든 문장" not in text and "첫 문장" in text
+    # The live media check notices the changed file, so the run is not ready.
+    assert result["status"] == "needs_relink"
+    assert [e["status"] for e in result["media_check"]["entries"] if e["role"] == "subtitle_input"] == ["changed"]
+    subtitle.write_bytes(original_bytes)

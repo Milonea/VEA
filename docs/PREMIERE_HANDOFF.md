@@ -57,6 +57,10 @@ vea premiere-handoff verify <PROJECT> --observation <관측 기록 JSON>
 
 **생성 기록과 재사용.** `build`는 묶음을 만든 뒤 `handoff_bundle.json`의 SHA-256을 묶음 밖 원장(`04_ROUGHCUT/premiere_handoff_ledger.json`의 해당 승인 항목 `bundle`)에 고정합니다. 다시 실행하거나 `verify`할 때는 원장에 그 승인 ID가 발급돼 있는지, manifest의 승인 ID·계획 ID·결속 digest가 발급 기록과 같은지, manifest 해시가 원장 기록과 같은지, 묶음 파일 해시가 manifest와 같은지를 모두 확인합니다. 다른 승인으로 만든 묶음을 복사해 넣거나 파일과 manifest를 함께 고쳐도 거부합니다. 재사용할 때는 이전 결과를 믿지 않고 현재 원본·자막을 다시 확인해 `10_REPORTS/premiere_handoff_media_check.json`에 쓰며, 누락·변경이면 묶음은 그대로 두고 보류(반환 코드 2)합니다.
 
+**동시 실행과 재시도.** `approve`와 `build`의 원장 읽기·쓰기는 OS 파일 잠금(`04_ROUGHCUT/.premiere_handoff_ledger.lock`, 프로세스가 끝나면 OS가 풀어 줌)으로 한 번에 하나씩만 실행하므로, 생성 중에 다른 승인이 끝나도 발급 기록이 사라지지 않습니다. `build`는 묶음을 공개(폴더 이름 변경)하기 전에 manifest 해시를 원장에 `pending`으로 먼저 고정하고, 공개 뒤 `published`로 바꿉니다. 공개 전 원장 쓰기가 실패하면 아무것도 공개하지 않고, 공개 직후 원장 쓰기가 실패해도 같은 승인으로 다시 실행하면 고정된 해시와 같은 묶음을 재사용합니다.
+
+**자막은 한 번만 읽습니다.** `build`는 자막 파일을 한 번 읽어 그 바이트의 SHA-256을 승인 때 해시와 대조하고, 같은 바이트로 SRT와 검사점을 만듭니다. 승인 확인 뒤 파일이 잠시 바뀌었다가 돌아와도 바뀐 문장이 출력에 들어가지 않으며, 읽은 바이트가 다르면 `APPROVAL_STALE`로 아무것도 쓰지 않습니다.
+
 | 파일 | 내용 |
 | --- | --- |
 | `roughcut.xml` | 고정 계획의 컷으로 만든 FCP7 XML(xmeml v5). 같은 계획이면 `prepare`의 `04_ROUGHCUT/roughcut.xml`과 바이트 단위로 같습니다 |

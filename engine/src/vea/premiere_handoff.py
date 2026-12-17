@@ -36,12 +36,14 @@ import platform
 import re
 import shutil
 import tempfile
+import time
 import uuid
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import unquote, urlparse
 
 from . import __version__
@@ -49,12 +51,14 @@ from .checkpoint import atomic_write_json, atomic_write_text, canonical_hash
 from .media import AudioStream, MediaInfo
 from .models import FrameRate, TimelineClip
 from .premiere import export_fcp7_xml
-from .subtitles import SubtitleSegment, read_srt, write_srt
+from .subtitles import SubtitleSegment, parse_srt, write_srt
 from .timecode import frames_to_seconds, parse_timecode, seconds_to_frames
 
 PLAN_FILE = "04_ROUGHCUT/premiere_handoff_plan.json"
 APPROVAL_FILE = "04_ROUGHCUT/premiere_handoff_approval.json"
 LEDGER_FILE = "04_ROUGHCUT/premiere_handoff_ledger.json"
+LEDGER_LOCK_FILE = "04_ROUGHCUT/.premiere_handoff_ledger.lock"
+LEDGER_LOCK_TIMEOUT_SECONDS = 60.0
 BUNDLE_ROOT = "06_HANDOFF/premiere"
 BUNDLE_MANIFEST = "handoff_bundle.json"
 REPORT_JSON = "10_REPORTS/premiere_handoff_verification.json"
@@ -466,6 +470,52 @@ def binding_for(plan: dict[str, Any]) -> dict[str, str]:
     }
 
 
+@contextmanager
+def _ledger_lock(root: Path, timeout: float | None = None) -> Iterator[None]:
+    """Serialize every read-modify-write of the approval ledger.
+
+    An OS advisory lock (``flock`` / ``msvcrt.locking``) on a sidecar lock file
+    is released by the OS when the process ends, so a crash cannot leave a
+    stale lock behind. Separate opens of the file also exclude each other
+    inside one process.
+    """
+    path = root / LEDGER_LOCK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+b")
+    deadline = time.monotonic() + (LEDGER_LOCK_TIMEOUT_SECONDS if timeout is None else timeout)
+    try:
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise HandoffError("다른 VEA 작업이 인계 승인 원장을 쓰고 있습니다. 끝난 뒤 다시 실행하세요.")
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
 def _load_ledger(root: Path) -> dict[str, Any]:
     path = root / LEDGER_FILE
     if not path.is_file():
@@ -526,15 +576,20 @@ def approve_plan(
         "binding_digest": _fingerprint(binding),
         "approved_at": approved_at or datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
     }
-    ledger = _load_ledger(root)
-    ledger["issued"][approval_id] = {
-        "binding_digest": record["binding_digest"],
-        "plan_id": plan["plan_id"],
-        "approved_at": record["approved_at"],
-    }
-    atomic_write_json(root / PLAN_FILE, plan)
-    atomic_write_json(root / APPROVAL_FILE, record)
-    atomic_write_json(root / LEDGER_FILE, ledger)
+    with _ledger_lock(root):
+        # Read the ledger under the lock so a concurrent build or approve
+        # cannot overwrite this entry with an older copy (or vice versa).
+        ledger = _load_ledger(root)
+        ledger["issued"][approval_id] = {
+            "binding_digest": record["binding_digest"],
+            "plan_id": plan["plan_id"],
+            "approved_at": record["approved_at"],
+        }
+        # The ledger entry comes first: an approval file never names an id
+        # the ledger has not issued.
+        atomic_write_json(root / LEDGER_FILE, ledger)
+        atomic_write_json(root / PLAN_FILE, plan)
+        atomic_write_json(root / APPROVAL_FILE, record)
     return {"plan": plan, "approval": record}
 
 
@@ -829,17 +884,42 @@ def load_bundle(root: Path, approval_id: str) -> tuple[Path, dict[str, Any]]:
     return root / BUNDLE_ROOT / approval_id, manifest
 
 
-def _record_built_bundle(root: Path, approval_id: str, folder: Path) -> None:
+def _record_bundle_state(root: Path, approval_id: str, manifest_sha256: str, state: str) -> None:
+    """Pin the bundle manifest hash in the ledger. Caller holds the ledger lock."""
     ledger = _load_ledger(root)
     entry = ledger["issued"].get(approval_id)
     if not isinstance(entry, dict):
         raise ApprovalProblem("APPROVAL_NOT_ISSUED", "이 프로젝트 원장이 발급하지 않은 승인 기록입니다.")
-    entry["bundle"] = {
+    previous = entry.get("bundle") if isinstance(entry.get("bundle"), dict) else {}
+    bundle = {
         "folder": f"{BUNDLE_ROOT}/{approval_id}",
-        "manifest_sha256": _sha256_file(folder / BUNDLE_MANIFEST),
-        "built_at": datetime.now(timezone.utc).isoformat(),
+        "manifest_sha256": manifest_sha256,
+        "state": state,
+        "recorded_at": previous.get("recorded_at") if previous.get("manifest_sha256") == manifest_sha256 else None,
     }
+    bundle["recorded_at"] = bundle["recorded_at"] or datetime.now(timezone.utc).isoformat()
+    if state == "published":
+        bundle["published_at"] = datetime.now(timezone.utc).isoformat()
+    entry["bundle"] = bundle
     atomic_write_json(root / LEDGER_FILE, ledger)
+
+
+def _reuse_bundle(root: Path, approval_id: str, record: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    """Reuse the existing folder for this approval. Caller holds the ledger lock."""
+    target = root / BUNDLE_ROOT / approval_id
+    manifest, problem = _bundle_problem(root, approval_id)
+    if manifest is None:
+        raise HandoffError(
+            f"{BUNDLE_ROOT}/{approval_id}이 이미 있지만 생성 기록과 다릅니다({problem}). "
+            "덮어쓰지 않았습니다. 새로 승인해 다른 묶음을 만드세요."
+        )
+    if manifest["plan_id"] != plan["plan_id"] or manifest["binding_digest"] != record["binding_digest"]:
+        raise HandoffError(f"{BUNDLE_ROOT}/{approval_id}은 현재 승인과 다른 계획의 묶음입니다. 덮어쓰지 않았습니다.")
+    issued = _load_ledger(root)["issued"][approval_id]
+    if issued["bundle"].get("state") != "published":
+        # A previous run published the folder but stopped before marking it.
+        _record_bundle_state(root, approval_id, issued["bundle"]["manifest_sha256"], "published")
+    return manifest
 
 
 def build_bundle(project_dir: str | Path) -> dict[str, Any]:
@@ -849,14 +929,8 @@ def build_bundle(project_dir: str | Path) -> dict[str, Any]:
     approval_id = record["approval_id"]
     target = root / BUNDLE_ROOT / approval_id
     if target.exists():
-        manifest, problem = _bundle_problem(root, approval_id)
-        if manifest is None:
-            raise HandoffError(
-                f"{BUNDLE_ROOT}/{approval_id}이 이미 있지만 생성 기록과 다릅니다({problem}). "
-                "덮어쓰지 않았습니다. 새로 승인해 다른 묶음을 만드세요."
-            )
-        if manifest["plan_id"] != plan["plan_id"] or manifest["binding_digest"] != record["binding_digest"]:
-            raise HandoffError(f"{BUNDLE_ROOT}/{approval_id}은 현재 승인과 다른 계획의 묶음입니다. 덮어쓰지 않았습니다.")
+        with _ledger_lock(root):
+            manifest = _reuse_bundle(root, approval_id, record, plan)
         # Reuse never trusts the earlier media check: look at the source now.
         current = _missing_media_report(target / BUNDLE_FILES["xml"], plan, root)
         return _result(root, target, manifest, current, reused=True)
@@ -865,7 +939,25 @@ def build_bundle(project_dir: str | Path) -> dict[str, Any]:
     clips = [_clip_from_dict(item) for item in plan["clips"]]
     media = _media_from_dict(plan["media"])
     subtitle_path = root / plan["subtitle"]["path"]
-    segments = read_srt(subtitle_path)
+    # Read the subtitle once, check those bytes against the approved hash and
+    # build everything from the same bytes, so a file swapped (and restored)
+    # between the approval check and here cannot reach the output.
+    try:
+        subtitle_bytes = subtitle_path.read_bytes()
+    except OSError as exc:
+        raise ApprovalProblem("APPROVAL_STALE", f"자막 파일을 읽을 수 없습니다: {plan['subtitle']['path']}", ["input_fingerprint"]) from exc
+    if hashlib.sha256(subtitle_bytes).hexdigest() != plan["subtitle"]["sha256"]:
+        raise ApprovalProblem(
+            "APPROVAL_STALE",
+            f"자막 파일이 승인 때와 다릅니다: {plan['subtitle']['path']}. 미리보기를 다시 확인하고 새로 승인하세요.",
+            ["input_fingerprint"],
+        )
+    try:
+        # Same newline handling as reading the file in text mode.
+        subtitle_text = subtitle_bytes.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError as exc:
+        raise HandoffError(f"자막 파일이 UTF-8이 아닙니다: {plan['subtitle']['path']}") from exc
+    segments = parse_srt(subtitle_text, plan["subtitle"]["path"])
     cues, dropped = map_subtitles(segments, clips, fps, plan["subtitle"]["timebase"])
     if not cues:
         raise HandoffError("컷 이후 시간축에 남는 자막이 없습니다. 자막 시간 기준(--srt-timebase)을 확인하세요.")
@@ -978,12 +1070,33 @@ def build_bundle(project_dir: str | Path) -> dict[str, Any]:
         atomic_write_json(staging / BUNDLE_FILES["observation_template"], template)
         manifest["files"][BUNDLE_FILES["observation_template"]] = _file_record(staging / BUNDLE_FILES["observation_template"])
         atomic_write_json(staging / BUNDLE_MANIFEST, manifest)
-        os.rename(staging, target)
+        manifest_sha256 = _sha256_file(staging / BUNDLE_MANIFEST)
+        with _ledger_lock(root):
+            if target.exists():
+                # Another build of the same approval published first.
+                shutil.rmtree(staging, ignore_errors=True)
+                manifest = _reuse_bundle(root, approval_id, record, plan)
+                reused = True
+            else:
+                # Pin the hash before publishing: if the process stops right
+                # after the rename, a retry with the same approval finds a
+                # folder that matches the ledger and reuses it.
+                _record_bundle_state(root, approval_id, manifest_sha256, "pending")
+                os.rename(staging, target)
+                reused = False
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    _record_built_bundle(root, approval_id, target)
-    return _result(root, target, manifest, missing, reused=False)
+    if not reused:
+        # Best effort only: the pending record already identifies the folder.
+        try:
+            with _ledger_lock(root):
+                _record_bundle_state(root, approval_id, manifest_sha256, "published")
+        except (OSError, HandoffError):
+            pass
+        return _result(root, target, manifest, missing, reused=False)
+    current = _missing_media_report(target / BUNDLE_FILES["xml"], plan, root)
+    return _result(root, target, manifest, current, reused=True)
 
 
 def _result(root: Path, folder: Path, manifest: dict[str, Any], media_check: dict[str, Any], *, reused: bool) -> dict[str, Any]:
