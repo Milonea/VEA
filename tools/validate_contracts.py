@@ -29,7 +29,14 @@ def main() -> int:
         print("contract validation: FAIL")
         print("\n".join(f"- {failure}" for failure in failures))
         return 1
-    standalone = ("premiere-subtitle-verification-v1", "premiere-handoff-observation-v1")
+    standalone = (
+        "premiere-subtitle-verification-v1",
+        "premiere-handoff-observation-v1",
+        "vea-license-v1",
+        "vea-setup-check-v1",
+        "vea-diagnostics-bundle-v1",
+        "vea-sample-project-v1",
+    )
     for name in standalone:
         schema_doc = json.loads((ROOT / "contracts" / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
         Draft202012Validator.check_schema(schema_doc)

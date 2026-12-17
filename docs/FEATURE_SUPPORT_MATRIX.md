@@ -15,6 +15,7 @@
 | 의뢰서 지시 충돌·잘못된 시간 범위 차단(R3) | 구현 | 유지·삭제 동시 지시, 유지/보존·삭제 겹침, 보존 구간 내 컷, 역전·범위 초과·겹침 구간을 `prepare`에서 코드 2로 차단하는 엔진 회귀 테스트 |
 | 클라이언트(채널) 프로필과 Recipe 참조(R4) | 구현 | 용어집·트랙 선택 규칙·무음 기준·컷 앞뒤 여백을 불변 버전으로 저장·복제·차이 비교(`vea client-profile`), 프로젝트 스냅샷만 읽어 A→B→A 전환 누출 0건·같은 입력/버전 출력 구간·순서 일치, 새 원본 트랙 구성이 다르면 재선택 요구를 확인하는 엔진·FFmpeg 합성 회귀 테스트; Recipe는 ID·버전 참조만 기록(실행 미연결), 실제 채널 원본·Premiere 확인은 별도 |
 | 편집 가능한 Premiere 인계(R5) | 구현, host 검증 대기 | `vea premiere-handoff preview/approve/build/verify`: 승인(`ApprovalRecord`)된 계획 하나에서 XML·컷 이후 SRT·원본↔출력 시간 대응표·누락 미디어 보고서·기대 검사값을 함께 생성, 승인 뒤 변경·변조는 생성 거부, 관측 기록 계약(`premiere-handoff-observation-v1`)으로 검사점별 영상·음성·자막 1프레임 이내·트랙 순서·음소거 범위 대조. 엔진·FFmpeg 합성 회귀 테스트; 실제 Premiere 가져오기 대조는 [체크리스트 5A](INTEGRATION_TEST_CHECKLIST.md) 대기 |
+| 혼자 설치하고 해결할 수 있는 배포(R7) | 구현, host 검증 대기 | 한국어·영어 [설치 안내](INSTALL.ko.md), `vea setup check`(오류 코드별 `vea recover` 안내), 합성 샘플 프로젝트(`vea sample create`), 동의 기반 진단 내보내기(원본·의뢰문 항상 제외, 전사문 기본 제외, 식별 경로 가림), Ed25519 서명 라이선스 인증과 오프라인 재확인(만료·포함 버전·기기·시계 되돌림·변조 거부). 엔진 단위·FFmpeg 합성 통합·구매 시뮬레이션 회귀 테스트; 실제 결제·메일 발송과 실기 설치는 [체크리스트 8A](INTEGRATION_TEST_CHECKLIST.md) 대기 |
 | Smart Silence Premiere UXP 검토 패널 | 코드 이전, host 검증 대기 | 순수 JS 테스트; 설치·토큰·시퀀스 동작 미재검증 |
 | Premiere Preflight / Dry-run / 결속 승인(`ApprovalRecord`) | 공통 안전 모듈 구현 | 합성 Mock 테스트(계획·대상·입력·작업 변경 및 변조 기록 차단; Dry-run 결속을 apply에서 재검증); 실제 UXP Adapter 미연결 |
 | 프로젝트별 Media Import Cache, error sanitization | 공통 모듈 이전 | Node.js 단위 테스트; Premiere 성능 검증 대기 |

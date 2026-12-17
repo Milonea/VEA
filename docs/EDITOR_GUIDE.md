@@ -94,9 +94,12 @@
 ### 4.0 환경과 Workspace 확인 (자동)
 
 ```bash
+vea setup check
 vea doctor
 vea workspace resolve
 ```
+
+`vea setup check`가 실패나 경고를 보이면 함께 나온 오류 코드로 `vea recover <코드>`를 실행합니다. 처음 설치했다면 `vea sample create <새 폴더> --run`으로 합성 샘플을 끝까지 돌려 봅니다. 설치·라이선스·진단 내보내기 절차는 [설치 안내](INSTALL.ko.md)에 있습니다.
 
 Workspace manifest(`.vea-workspace.json`)가 없는 저장장치라면 먼저 미리보기로 확인하고, 내용이 맞을 때만 `--apply`로 씁니다.
 
@@ -385,6 +388,9 @@ vea project index <PROJECT>
 | `premiere-handoff approve` | `edit_map.json`, `media_info.json`, `project.json`, 자막(프로젝트 안) | `04_ROUGHCUT/premiere_handoff_plan.json`·`_approval.json`·`_ledger.json` | 새 승인마다 계획·승인 기록을 교체하고 원장에 추가(이전 승인 ID도 원장에 남음). `preview`는 쓰지 않음 |
 | `premiere-handoff build` | 위 입력과 승인 기록 | `06_HANDOFF/premiere/<승인 ID>/` 새 폴더 | 승인이 바뀌었거나 변조됐으면 쓰지 않음. 같은 승인 폴더가 있으면 원장에 고정한 생성 기록·승인 ID·계획 ID·digest·해시가 모두 같을 때만 재사용(다르면 거부)하고, 재사용 때도 현재 원본을 다시 확인해 누락·변경이면 묶음을 둔 채 코드 2. `04_ROUGHCUT/roughcut.xml`·원본은 바꾸지 않음 |
 | `premiere-handoff verify` | 관측 기록, 인계 묶음 | `10_REPORTS/premiere_handoff_verification.json`·`.md` | 확인 없이 교체 |
+| `sample create` | 없음(FFmpeg 시험 신호) | 지정한 새 폴더의 합성 원본·의뢰문·`sample.json`·`README.txt` | 폴더가 비어 있지 않으면 거부 |
+| `diagnostics export` | 환경, 라이선스 상태, 프로젝트의 `checkpoint.json`·`project.json`·`10_REPORTS/validation.json`(전사문은 옵션) | `--output` ZIP 하나 | 동의 없으면 쓰지 않음, 기존 파일 거부. 원본 미디어·의뢰문은 읽지 않음 |
+| `license activate` | 라이선스 파일 | 사용자 라이선스 폴더의 `license.json`·`activation.json` | 검증을 통과한 경우에만 교체. 유효한 구매 라이선스를 시험판으로 바꾸지 않음 |
 | UXP 패널 | 기준 `.prproj` | `08_PREMIERE`의 새 REVIEW 사본 | 기준본은 Save As로 보존 |
 
 공통으로, 엔진이 정하는 기본 출력 경로는 프로젝트 폴더 안이며, 엔진은 원본 미디어를 지우지 않습니다. ffmpeg 출력은 프로젝트 폴더 안의 임시 파일에 쓴 뒤 교체합니다. 엔진은 `.prproj`를 해시 계산용으로 읽기만 합니다.
@@ -471,5 +477,6 @@ vea relink <PROJECT> --source <새 원본 경로>
 
 - [PREMIERE_SUBTITLE_VERIFICATION.md](PREMIERE_SUBTITLE_VERIFICATION.md): 자막 검증 JSON 작성 절차
 - [PREMIERE_HANDOFF.md](PREMIERE_HANDOFF.md): 승인된 계획 하나로 만드는 Premiere 인계 묶음과 실기 대조(R5)
+- [INSTALL.ko.md](INSTALL.ko.md) / [INSTALL.en.md](INSTALL.en.md): 설치, 환경 검사, 샘플 프로젝트, 라이선스 인증, 오류별 복구, 진단 내보내기(R7)
 - [UXP Silence Review 패널 README](../integrations/premiere/uxp/silence-review/README.md)
 - [PREMIERE_INTEGRATION.md](PREMIERE_INTEGRATION.md), [EXTERNAL_WORKSPACE.md](EXTERNAL_WORKSPACE.md), [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md)

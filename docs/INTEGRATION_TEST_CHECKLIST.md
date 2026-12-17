@@ -155,6 +155,22 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 ]
 ```
 
+## 8A. R7 자가 설치·구매 시뮬레이션 (A + M)
+
+[설치 안내(한국어)](INSTALL.ko.md)·[영어](INSTALL.en.md)만 보고 진행하며, 안내에 없는 조치를 했다면 그 내용을 기록합니다(안내 누락으로 FAIL). 결제는 저장소의 시뮬레이터로 대신하고, 실제 판매처 결제·메일 발송은 판매처 연동 후 같은 단계로 다시 확인합니다. 시험용 키·라이선스 파일은 `<IT>\store\` 같은 저장소 밖 폴더에만 둡니다.
+
+| # | 명령·조작 | 기대 결과 |
+| --- | --- | --- |
+| 8A.1 (M) | VEA를 설치한 적 없는 사용자 계정에서 안내 2단계 설치 스크립트 실행 | 설치 끝에 `vea setup check` 결과 출력. 실패 항목이 있으면 화면의 해결 방법만으로 해결 |
+| 8A.2 | `vea setup check` → `vea setup check --lang en` → FFmpeg를 PATH에서 잠시 빼고 다시 실행 | 처음 둘은 코드 0(경고 허용). PATH에서 뺀 경우 코드 2, `FFMPEG_MISSING`·`FFPROBE_MISSING`과 설치 방법 표시. 원복 후 코드 0 |
+| 8A.3 | `vea sample create <IT>\sample --run` | 코드 0, `project\04_ROUGHCUT\roughcut.xml`, 마지막 줄 `검증 상태: 자동 검사 통과`. 같은 명령 재실행은 코드 2 `SAMPLE_TARGET_NOT_EMPTY`, 기존 파일 그대로 |
+| 8A.4 (M) | 8A.3의 XML을 Premiere에서 가져오기 | 컷 3개(원본 0–2초, 3–5초, 6–8초), 오디오 트랙 2개 |
+| 8A.5 | `vea diagnostics export --output <IT>\diag.zip --project-dir <IT>\sample\project` → `--yes`를 붙여 다시 | 첫째 코드 2, 파일 없음. 둘째 코드 0. ZIP 안에 `.mkv`·`.wav`·`instructions`·사용자 이름·`<IT>` 경로 문자열이 없음(압축을 풀어 검색) |
+| 8A.6 | `python tools\license_store_simulator.py init --dir <IT>\store` → `issue --edition trial --output <IT>\trial.json` → `VEA_LICENSE_SANDBOX_KEYRING`를 `<IT>\store\keyring.json`으로 설정 → `vea license activate <IT>\trial.json` → `vea license status` | 코드 0, `trial [sandbox] 인증됨`, 남은 일수 14 |
+| 8A.7 (M) | 네트워크(Wi-Fi·LAN)를 끄고 `vea license status` → `vea roughcut <IT>\sample\project` | 둘 다 코드 0 |
+| 8A.8 | `vea license machine-code` 값으로 `issue --edition standard --machine-code <값> --output <IT>\purchased.json` → `vea license activate <IT>\purchased.json` → 다른 컴퓨터에서 같은 파일 인증 | 이 컴퓨터는 코드 0 `standard`. 다른 컴퓨터는 코드 3 `LICENSE_MACHINE_MISMATCH`와 기기 변경 안내 |
+| 8A.9 | 판매처 연동 후: 실제 시험판 신청·구매 → 메일의 라이선스 파일로 8A.6–8A.8 반복 | 판매자에게 연락하지 않고 완료. **판매처 연동 전까지 검증 대기** |
+
 ## 9. 실행 기록표
 
 | 항목 | 기록 |
@@ -177,5 +193,6 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 | 6 자막·Smart Silence | 검증 대기 | | |
 | 7 UXP 패널 | 검증 대기 | | |
 | 8 복구·Workspace·Extension | 검증 대기 | | |
+| 8A R7 자가 설치·구매 시뮬레이션 | 검증 대기 | | |
 
 기대와 다른 결과는 FAIL로 적고 재현 단계·화면 문구·반환 코드를 함께 남깁니다. 미실행 항목을 PASS로 적지 않습니다. 세부 relink·출력 보호 시나리오는 [Windows 호스트 검증표](WINDOWS_HOST_VALIDATION_CHECKLIST.md)의 P2 리허설 순서를 추가로 따릅니다.

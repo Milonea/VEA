@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vea.local/contracts/vea-setup-check-v1.schema.json",
+  "title": "VEA setup check report v1 (R7, AMO-11)",
+  "description": "Output of `vea setup check --json`. Every non-pass check carries a recovery code (`vea recover <code>`).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "vea_version",
+    "build_channel",
+    "license_required",
+    "platform",
+    "status",
+    "checks",
+    "recovery_codes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vea-setup-check-v1"
+    },
+    "vea_version": {
+      "type": "string"
+    },
+    "build_channel": {
+      "enum": [
+        "source",
+        "release"
+      ]
+    },
+    "license_required": {
+      "type": "boolean"
+    },
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "system",
+        "python"
+      ],
+      "properties": {
+        "system": {
+          "type": "string"
+        },
+        "python": {
+          "type": "string"
+        }
+      }
+    },
+    "status": {
+      "enum": [
+        "pass",
+        "warn",
+        "fail"
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 9,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "status",
+          "code",
+          "detail"
+        ],
+        "properties": {
+          "id": {
+            "enum": [
+              "python_version",
+              "ffmpeg",
+              "ffprobe",
+              "ffmpeg_runs",
+              "transcriber",
+              "workspace",
+              "disk_space",
+              "license_folder_writable",
+              "license"
+            ]
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "warn",
+              "fail",
+              "skip"
+            ]
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Z][A-Z0-9_]+$"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "warn",
+                    "fail"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "code": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "recovery_codes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]+$"
+      }
+    }
+  }
+}

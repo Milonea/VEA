@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vea.local/contracts/vea-diagnostics-bundle-v1.schema.json",
+  "title": "VEA diagnostics bundle manifest v1 (R7, AMO-11)",
+  "description": "diagnostics.json inside the ZIP made by `vea diagnostics export`. Written only after consent; source media and client requests are never included; transcripts and identifying paths only by explicit option.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "created_at",
+    "vea_version",
+    "consent",
+    "privacy",
+    "contents",
+    "excluded"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vea-diagnostics-bundle-v1"
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    },
+    "vea_version": {
+      "type": "string"
+    },
+    "consent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "granted",
+        "method",
+        "granted_at",
+        "options"
+      ],
+      "properties": {
+        "granted": {
+          "const": true
+        },
+        "method": {
+          "enum": [
+            "flag",
+            "prompt"
+          ]
+        },
+        "granted_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "include_transcripts",
+            "include_paths"
+          ],
+          "properties": {
+            "include_transcripts": {
+              "type": "boolean"
+            },
+            "include_paths": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_media",
+        "client_request",
+        "transcripts",
+        "identifying_paths",
+        "network"
+      ],
+      "properties": {
+        "source_media": {
+          "const": "never_included"
+        },
+        "client_request": {
+          "const": "never_included"
+        },
+        "transcripts": {
+          "enum": [
+            "excluded_by_default",
+            "included_by_consent"
+          ]
+        },
+        "identifying_paths": {
+          "enum": [
+            "redacted_by_default",
+            "included_by_consent"
+          ]
+        },
+        "network": {
+          "const": "not_used"
+        }
+      }
+    },
+    "contents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "category",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "not": {
+              "pattern": "^/|^[A-Za-z]:|\\.\\."
+            }
+          },
+          "category": {
+            "enum": [
+              "environment",
+              "setup_check",
+              "license_status",
+              "project_summary",
+              "transcript"
+            ]
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "category",
+          "files",
+          "reason"
+        ],
+        "properties": {
+          "category": {
+            "enum": [
+              "source_media",
+              "client_request",
+              "transcript",
+              "identifying_paths"
+            ]
+          },
+          "files": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "enum": [
+              "never_included",
+              "excluded_by_default",
+              "redacted_by_default",
+              "included_by_consent"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

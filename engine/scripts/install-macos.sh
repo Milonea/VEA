@@ -27,6 +27,8 @@ fi
 python3 -m venv --copies .venv-macos
 .venv-macos/bin/python -m pip install -e ".$EXTRAS"
 .venv-macos/bin/vea doctor
+# R7: 환경 검사와 오류별 복구 안내(실패해도 설치는 유지하고 안내만 표시)
+.venv-macos/bin/vea setup check || echo "필수 검사 실패: 위 안내 또는 vea recover <코드>로 해결하세요." >&2
 
 if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
   echo "FFmpeg/FFprobe가 없습니다. 코드 검사와 단위 테스트는 가능하지만 미디어 처리는 별도 설치가 필요합니다." >&2

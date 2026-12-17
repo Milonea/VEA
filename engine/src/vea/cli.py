@@ -43,6 +43,12 @@ from .models import EditDecision, FrameRate, InstructionSet, TimelineClip
 from .package import finalize_handoff, premiere_verification_status, refresh_codex_handoff_report, write_cuts_csv, _has_verified_premiere_subtitles
 from .premiere import export_fcp7_xml, export_video_only_source_xml
 from . import premiere_handoff
+from . import diagnostics as diagnostics_export
+from . import distribution_build
+from . import licensing
+from . import recovery
+from . import sample_project
+from . import setup_check
 from .paths import normalize_path, same_path
 from .project import find_existing_projects, initialize_project, safe_project_name
 from .relink import relink_project
@@ -3444,6 +3450,185 @@ def _command_doctor(args: argparse.Namespace) -> int:
     return exit_code
 
 
+# ---------------------------------------------------------------------------
+# R7 (AMO-11): self-service install, license, recovery, diagnostics, sample
+
+# Commands that must work without a license so a user can install, check,
+# activate and recover alone.
+LICENSE_EXEMPT_COMMANDS = frozenset({"doctor", "config", "setup", "license", "recover", "diagnostics", "sample"})
+
+
+def _language(args: argparse.Namespace) -> str:
+    return recovery.resolve_language(getattr(args, "lang", None))
+
+
+def _print_recovery(code: str, language: str, detail: str | None = None) -> None:
+    for line in recovery.format_guidance(code, language, detail):
+        print(line, file=sys.stderr)
+
+
+def _setup_report(args: argparse.Namespace) -> dict[str, Any]:
+    config_result = _load_config_result(getattr(args, "config", None), profile=getattr(args, "profile", None))
+    return setup_check.run_checks(
+        config=config_result.values,
+        workspace_root=getattr(args, "video_workspace_root", None),
+    )
+
+
+def _command_setup_check(args: argparse.Namespace) -> int:
+    language = _language(args)
+    report = _setup_report(args)
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=True, indent=2))
+        return setup_check.exit_code(report)
+    label = {"pass": "통과", "warn": "경고", "fail": "실패", "skip": "건너뜀"}
+    if language == "en":
+        label = {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "skip": "SKIP"}
+    print(f"VEA {report['vea_version']} ({report['build_channel']}) setup check")
+    for item in report["checks"]:
+        print(f"[{label[item['status']]}] {item['id']}: {item['detail']}")
+    for item in report["checks"]:
+        if item["code"]:
+            for line in recovery.format_guidance(item["code"], language):
+                print(line)
+    summary = {"pass": "모든 필수 검사 통과", "warn": "필수 검사 통과(일부 기능 제한)", "fail": "필수 검사 실패"}
+    if language == "en":
+        summary = {"pass": "All required checks passed", "warn": "Required checks passed (some features limited)", "fail": "Required checks failed"}
+    print(summary[report["status"]])
+    return setup_check.exit_code(report)
+
+
+def _license_status_lines(status: licensing.LicenseStatus, language: str) -> list[str]:
+    if status.valid:
+        remaining = ""
+        if status.days_remaining is not None:
+            remaining = f", {status.days_remaining}일 남음" if language == "ko" else f", {status.days_remaining} days left"
+        environment = "" if status.environment == "production" else f" [{status.environment}]"
+        if language == "en":
+            return [f"License: {status.edition}{environment} activated (offline re-verification){remaining}"]
+        return [f"라이선스: {status.edition}{environment} 인증됨(오프라인 재확인){remaining}"]
+    if not status.required and status.code == "LICENSE_MISSING":
+        return ["License: not required for the public source build" if language == "en" else "라이선스: 공개 소스 빌드에서는 필요하지 않습니다"]
+    return []
+
+
+def _command_license(args: argparse.Namespace) -> int:
+    language = _language(args)
+    action = args.license_action
+    if action == "machine-code":
+        print(licensing.machine_code())
+        return 0
+    try:
+        if action == "activate":
+            status = licensing.activate(args.license_file)
+        else:
+            status = licensing.check_installed()
+    except licensing.LicenseError as error:
+        if getattr(args, "json", False):
+            print(json.dumps({"state": "invalid", "valid": False, "code": error.code, "detail": error.detail}, ensure_ascii=True, indent=2))
+        _print_recovery(error.code, language, error.detail)
+        return recovery.CATALOG[error.code].exit_code
+    if getattr(args, "json", False):
+        print(json.dumps(status.to_dict(), ensure_ascii=True, indent=2))
+    else:
+        for line in _license_status_lines(status, language):
+            print(line)
+    if status.valid or (not status.required and status.code == "LICENSE_MISSING"):
+        return 0
+    if not getattr(args, "json", False):
+        _print_recovery(status.code or "UNEXPECTED_ERROR", language, status.detail)
+    return recovery.CATALOG.get(status.code or "", recovery.CATALOG["UNEXPECTED_ERROR"]).exit_code
+
+
+def _command_recover(args: argparse.Namespace) -> int:
+    language = _language(args)
+    if args.list or not args.code:
+        for code, entry in recovery.CATALOG.items():
+            print(f"{code}\t{entry.severity}\t{entry.text[language]['title']}")
+        return 0
+    code = args.code.strip().upper()
+    if code not in recovery.CATALOG:
+        print(f"알 수 없는 오류 코드: {code}. `vea recover --list`로 목록을 봅니다." if language == "ko" else f"Unknown error code: {code}. See `vea recover --list`.", file=sys.stderr)
+        return 2
+    if getattr(args, "json", False):
+        print(json.dumps(recovery.guidance(code, language), ensure_ascii=True, indent=2))
+        return 0
+    for line in recovery.format_guidance(code, language):
+        print(line)
+    return 0
+
+
+def _command_diagnostics_export(args: argparse.Namespace) -> int:
+    language = _language(args)
+    report = _setup_report(args)
+    status = licensing.check_installed(record=False)
+    try:
+        plan = diagnostics_export.plan_bundle(
+            setup_report=report,
+            license_status=status.to_dict(),
+            project_dir=args.project_dir,
+            include_transcripts=args.include_transcripts,
+            include_paths=args.include_paths,
+        )
+    except diagnostics_export.DiagnosticsError as error:
+        _print_recovery(error.code, language, error.detail)
+        return recovery.CATALOG[error.code].exit_code
+    preview = plan.preview()
+    if language == "en":
+        print("Diagnostics bundle preview (nothing is sent; a local file is created only with your consent)")
+        print("Included:")
+    else:
+        print("진단 묶음 미리보기(어디에도 전송하지 않으며, 동의한 경우에만 로컬 파일을 만듭니다)")
+        print("포함:")
+    for item in preview["included"]:
+        print(f"  - {item['name']} ({item['category']}, {item['bytes']} B)")
+    print("Excluded:" if language == "en" else "제외:")
+    for item in preview["excluded"]:
+        count = "" if item["category"] == "identifying_paths" else f" ({item['files']})"
+        print(f"  - {item['category']}: {item['reason']}{count}")
+    method = "flag" if args.yes else None
+    if method is None and diagnostics_export.is_interactive():
+        prompt = "Create this diagnostics file? [y/N] " if language == "en" else "이 진단 파일을 만들까요? [y/N] "
+        try:
+            answer = input(prompt)
+        except EOFError:
+            answer = ""
+        method = "prompt" if answer.strip().casefold() in {"y", "yes", "예", "네"} else None
+    try:
+        result = diagnostics_export.write_bundle(plan, args.output, consent_method=method)
+    except diagnostics_export.DiagnosticsError as error:
+        _print_recovery(error.code, language, error.detail)
+        return recovery.CATALOG[error.code].exit_code
+    print(f"{'Diagnostics file' if language == 'en' else '진단 파일'}: {result['output']} (sha256 {result['sha256']})")
+    return 0
+
+
+def _command_sample_create(args: argparse.Namespace) -> int:
+    language = _language(args)
+    folder = Path(args.folder).expanduser().resolve()
+    try:
+        manifest = sample_project.create_sample(folder)
+    except sample_project.SampleError as error:
+        _print_recovery(error.code, language, error.detail)
+        return recovery.CATALOG[error.code].exit_code
+    print(f"{'Sample project' if language == 'en' else '샘플 프로젝트'}: {folder}")
+    print(f"{'Next' if language == 'en' else '다음 명령'}: cd \"{folder}\" && {manifest['next_commands'][0]}")
+    if not args.run:
+        return 0
+    return main(sample_project.prepare_arguments(folder))
+
+
+def _license_gate(args: argparse.Namespace) -> int | None:
+    """Release builds check the activated license offline before processing."""
+    if not distribution_build.REQUIRE_LICENSE or args.command in LICENSE_EXEMPT_COMMANDS:
+        return None
+    status = licensing.check_installed()
+    if status.valid:
+        return None
+    _print_recovery(status.code or "UNEXPECTED_ERROR", recovery.resolve_language(None), status.detail)
+    return recovery.CATALOG.get(status.code or "", recovery.CATALOG["UNEXPECTED_ERROR"]).exit_code
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vea", description="Cross-platform Video Editing Automation")
     parser.add_argument("--version", action="version", version=f"vea {__version__}")
@@ -3458,6 +3643,58 @@ def build_parser() -> argparse.ArgumentParser:
         help="사용 가능 여부를 확인할 전사 backend (없으면 종료 코드 2, 다른 backend로 바꾸지 않음)",
     )
     command.set_defaults(handler=_command_doctor)
+
+    command = sub.add_parser("setup", help="설치 환경 검사와 오류별 복구 안내 (R7)")
+    setup_sub = command.add_subparsers(dest="setup_action", required=True)
+    child = setup_sub.add_parser("check", help="Python·FFmpeg·전사 엔진·작업 폴더·디스크·라이선스 검사 (실패 시 종료 코드 2)")
+    child.add_argument("--config", help="TOML 설정 레이어 추가")
+    child.add_argument("--video-workspace-root", help="명시적으로 확인할 영상 워크스페이스 루트")
+    child.add_argument("--json", action="store_true", help="vea-setup-check-v1 JSON 출력")
+    child.add_argument("--lang", choices=recovery.LANGUAGES, help="안내 언어 (기본: VEA_LANG, LANG, ko)")
+    child.set_defaults(handler=_command_setup_check)
+
+    command = sub.add_parser("license", help="라이선스 인증과 오프라인 재확인 (R7)")
+    license_sub = command.add_subparsers(dest="license_action", required=True)
+    child = license_sub.add_parser("activate", help="판매처가 발급한 라이선스 파일을 이 컴퓨터에 인증 (네트워크 사용 안 함)")
+    child.add_argument("license_file")
+    child.add_argument("--json", action="store_true")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_license)
+    child = license_sub.add_parser("status", help="인증된 라이선스를 로컬 파일만으로 다시 확인")
+    child.add_argument("--json", action="store_true")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_license)
+    child = license_sub.add_parser("machine-code", help="구매 시 입력할 이 컴퓨터의 코드(하드웨어 정보는 해시로만 표시)")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_license)
+
+    command = sub.add_parser("recover", help="오류 코드별 복구 안내 (한국어·영어)")
+    command.add_argument("code", nargs="?", help="예: FFMPEG_MISSING")
+    command.add_argument("--list", action="store_true", help="모든 오류 코드 목록")
+    command.add_argument("--json", action="store_true")
+    command.add_argument("--lang", choices=recovery.LANGUAGES)
+    command.set_defaults(handler=_command_recover)
+
+    command = sub.add_parser("diagnostics", help="사용자 동의 기반 진단 묶음 (원본·전사문·식별 경로 기본 제외)")
+    diagnostics_sub = command.add_subparsers(dest="diagnostics_action", required=True)
+    child = diagnostics_sub.add_parser("export", help="포함·제외 목록을 보여 주고 동의하면 로컬 ZIP 생성 (전송하지 않음)")
+    child.add_argument("--output", required=True, help="만들 ZIP 파일 (기존 파일은 덮어쓰지 않음)")
+    child.add_argument("--project-dir", help="상태 요약을 포함할 프로젝트 폴더")
+    child.add_argument("--include-transcripts", action="store_true", help="전사문·자막을 포함(기본 제외)")
+    child.add_argument("--include-paths", action="store_true", help="식별 경로·사용자·호스트 이름을 그대로 포함(기본 가림)")
+    child.add_argument("--yes", action="store_true", help="표시된 내용으로 진단 파일 생성에 동의")
+    child.add_argument("--config", help="TOML 설정 레이어 추가")
+    child.add_argument("--video-workspace-root", help="명시적으로 확인할 영상 워크스페이스 루트")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_diagnostics_export)
+
+    command = sub.add_parser("sample", help="처음 실행용 합성 샘플 프로젝트")
+    sample_sub = command.add_subparsers(dest="sample_action", required=True)
+    child = sample_sub.add_parser("create", help="새 폴더에 합성 원본·의뢰문·다음 명령 안내 생성")
+    child.add_argument("folder")
+    child.add_argument("--run", action="store_true", help="만든 뒤 바로 prepare 실행")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_sample_create)
 
     command = sub.add_parser("config", help="공통·OS·로컬·프로젝트 설정 레이어 검사")
     config_sub = command.add_subparsers(dest="config_action", required=True)
@@ -3846,10 +4083,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        blocked = _license_gate(args)
+        if blocked is not None:
+            return blocked
         return int(args.handler(args))
     except KeyboardInterrupt:
         print("작업이 중단되었습니다. 완료된 체크포인트는 보존했습니다.", file=sys.stderr)
         return 130
     except Exception as exc:
         print(f"vea: {type(exc).__name__}: {exc}", file=sys.stderr)
+        code = "FFMPEG_MISSING" if "ffmpeg를 찾을 수 없습니다" in str(exc) else (
+            "FFPROBE_MISSING" if "ffprobe를 찾을 수 없습니다" in str(exc) else "UNEXPECTED_ERROR"
+        )
+        print(f"vea: 복구 안내 / recovery: vea recover {code}", file=sys.stderr)
         return 1
