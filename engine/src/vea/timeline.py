@@ -66,6 +66,13 @@ def resolve_intervals(
     for start, end, _ in intervals:
         if start < 0 or end <= start or end > duration:
             raise TimelineError(f"편집 구간이 원본 범위를 벗어납니다: {start}–{end}초 (원본 {duration}초)")
+    for cut_start, cut_end in deletes:
+        for start, end, edit in intervals:
+            if edit.preserve and cut_start < end and start < cut_end:
+                # R3: an explicit preservation always wins over a removal.
+                raise TimelineError(
+                    f"보존 지시 {edit.ordering}의 구간({start}–{end}초)과 삭제 구간({cut_start}–{cut_end}초)이 충돌합니다. 의뢰서를 검토하세요."
+                )
     for cut in deletes:
         for interval in list(intervals):
             intervals.remove(interval)
@@ -73,6 +80,11 @@ def resolve_intervals(
     for point in cut_points:
         if point <= 0 or point >= duration:
             continue
+        for start, end, edit in intervals:
+            if edit.preserve and start < point < end:
+                raise TimelineError(
+                    f"보존 지시 {edit.ordering}의 구간({start}–{end}초) 안에 컷 지점({point}초)이 있어 충돌합니다. 의뢰서를 검토하세요."
+                )
         split_intervals: list[tuple[Fraction, Fraction, EditDecision]] = []
         for start, end, edit in intervals:
             if start < point < end:
@@ -112,6 +124,7 @@ def build_timeline(
             notes=edit.notes,
             ordering=edit.ordering,
             mute_audio=edit.mute_audio,
+            preserve=edit.preserve,
         )
         clips.append(clip)
         cursor += clip.duration_frames

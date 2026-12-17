@@ -27,7 +27,7 @@ from .disk_space import (
 )
 from .environment import collect_environment, select_transcription_device
 from .glossary import revert_glossary_corrections
-from .instruction_parser import parse_instructions
+from .instruction_parser import blocking_edits, parse_instructions
 from .media import (
     AudioStream,
     MediaInfo,
@@ -72,7 +72,7 @@ from .workspace import (
     create_workspace_manifest,
     resolve_workspace,
 )
-from .silence_split import analyze_caption_gaps, read_whisper_json, write_candidate_artifacts
+from .silence_split import analyze_caption_gaps, apply_instruction_guards, read_whisper_json, write_candidate_artifacts
 from .versioning import (
     PROJECT_STAGES,
     create_version_snapshot,
@@ -285,6 +285,7 @@ def _clips_from_map(data: dict[str, Any]) -> list[TimelineClip]:
                 notes=item.get("notes", ""),
                 ordering=int(item.get("ordering", 0)),
                 mute_audio=bool(item.get("mute_audio", False)),
+                preserve=item.get("preserve") is True,
             )
         )
     return clips
@@ -1178,7 +1179,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
             "source_fingerprint": source_fp,
             "fps": fps.to_json(),
             "duration_seconds": str(Fraction(str(media.duration))),
-            "parser_version": 5,
+            "parser_version": 6,
         }
     )
     parsed: InstructionSet | None = None
@@ -1204,6 +1205,31 @@ def _command_prepare(args: argparse.Namespace) -> int:
             raise
     if parsed is not None and checkpoint.data.get("stages", {}).get("instruction_parse", {}).get("status") != "completed":
         checkpoint.complete("instruction_parse", {"edit_count": len(parsed.edits), "status": parsed.interpretation_status})
+    blocked_edits = blocking_edits(parsed.edits)
+    if blocked_edits:
+        # R3: contradictory instructions and invalid time ranges stop the run
+        # instead of being dropped silently from the rough cut.
+        write_validation_report(
+            project_dir / "10_REPORTS" / "validation.md",
+            [
+                ValidationIssue("needs_review", "instruction_conflict", issue)
+                for issue in (parsed.issues or ["충돌하거나 잘못된 편집 지시가 있습니다."])
+            ],
+        )
+        orderings = ", ".join(f"{edit.ordering}({edit.validation_status})" for edit in blocked_edits)
+        checkpoint.fail(
+            "timeline",
+            TimelineError(f"의뢰서 지시 충돌 또는 잘못된 시간 범위: {orderings}"),
+            status="needs_review",
+        )
+        print(
+            "의뢰서 지시가 서로 충돌하거나 시간 범위가 잘못되어 러프컷 생성을 막았습니다. "
+            f"지시 {orderings}을(를) 검토해 의뢰문을 고친 뒤 `vea roughcut`으로 다시 실행하세요. "
+            f"확인 결과: {project_dir / '03_ANALYSIS/instructions.json'}"
+        )
+        for issue in parsed.issues:
+            print(f"- 확인 필요: {issue}")
+        return 2
     if not any(edit.action in {"keep", "delete"} and edit.source_out is not None for edit in parsed.edits):
         write_validation_report(
             project_dir / "10_REPORTS" / "validation.md",
@@ -2037,6 +2063,7 @@ def _update_silence_split_manifest(
         "input_sha256": plan.get("input", {}).get("sha256"),
         "cue_count": plan.get("input", {}).get("cue_count"),
         "candidate_count": len(plan.get("analysis", {}).get("candidates", [])),
+        "protected_candidate_count": len(plan.get("analysis", {}).get("protected_candidates", [])),
         "marker_count": premiere_result.get("marker_count", 0),
         "premiere_caption_item_count": premiere_result.get("premiere_caption_item_count"),
         "caption_count_matches_srt": premiere_result.get("caption_count_matches_srt"),
@@ -2213,6 +2240,8 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         if frames:
             sequence_duration = Fraction(int(frames), 1) / fps
 
+    instructions_path = root / "03_ANALYSIS" / "instructions.json"
+    instructions_data = _json_read(instructions_path) if instructions_path.is_file() else None
     cut_frames: set[int] = set()
     for clip in edit_map.get("clips", []):
         for key in ("timeline_start_frame", "timeline_end_frame"):
@@ -2231,6 +2260,9 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         "end_time_kind": end_time_kind,
         "settings": settings,
         "premiere_split_api": "SequenceEditor.createRazorTrackAction@27.1+",
+        # R3: a changed request or rough cut changes which ranges are preserved.
+        "instructions_fingerprint": file_fingerprint(instructions_path, full_hash=True) if instructions_path.is_file() else None,
+        "edit_map_fingerprint": file_fingerprint(edit_map_path, full_hash=True) if edit_map_path.is_file() else None,
     }
     signature = canonical_hash(settings_signature)
     analysis = analyze_caption_gaps(
@@ -2243,6 +2275,7 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         existing_cut_frames=cut_frames,
         edit_map=edit_map,
     )
+    analysis = apply_instruction_guards(analysis, edit_map=edit_map, instructions=instructions_data)
     if verification_matches and verified_reference.get("cue_count") is not None and int(verified_reference["cue_count"]) != cue_count:
         analysis.update(
             {
@@ -2398,6 +2431,14 @@ def _command_silence_split(args: argparse.Namespace) -> int:
             )
     else:
         lines.append("후보가 없거나 입력 검증 때문에 계산을 보류했습니다.")
+    if analysis.get("protected_candidates"):
+        lines.extend(["", "## 의뢰서 보존 구간으로 제외한 후보", ""])
+        for item in analysis["protected_candidates"]:
+            owners = ", ".join(str(value) for value in item.get("protected_by_orderings", []))
+            lines.append(
+                f"- {item['candidate_id']}: {item['sequence_start']}–{item['sequence_end']}초 "
+                f"(보존 지시 {owners}, 분할하지 않음)"
+            )
     if analysis.get("issues"):
         lines.extend(["", "## 확인 필요", ""])
         lines.extend(f"- {item.get('code', 'issue')}: {item.get('message', '')}" for item in analysis["issues"])

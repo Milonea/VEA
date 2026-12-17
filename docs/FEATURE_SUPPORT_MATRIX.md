@@ -11,7 +11,8 @@
 | 타임코드, CFR/VFR mapping, 자막, Glossary, checkpoint, version/report | 코드 이전, R6 체크포인트 무결성 강화 | SHA-256 기본 입력 지문, 대상·단계 상태·산출물 해시 검증; 합성 중단 후 재개 회귀 테스트; 실제 파일과 cross-OS 검사 별도 |
 | Whisper CPU/CUDA | 코드 이전, host 검증 대기 | optional dependencies와 capability 검사; 실제 CPU/CUDA 런타임 미검증 |
 | Whisper MLX | 미구현 | 원본에서도 backend 실행 경로가 확인되지 않음 |
-| Smart Silence Split 계산 | 코드 이전 | Python 테스트와 합성 fixture; 실제 Premiere 결과는 별도 확인 |
+| Smart Silence Split 계산 | 코드 이전, R3 의뢰서 보존 우선 | Python 테스트와 합성 fixture; 의뢰서 보존 구간 후보 제외·지시 충돌 차단 회귀 테스트; 실제 Premiere 결과는 별도 확인 |
+| 의뢰서 지시 충돌·잘못된 시간 범위 차단(R3) | 구현 | 유지·삭제 동시 지시, 유지/보존·삭제 겹침, 보존 구간 내 컷, 역전·범위 초과·겹침 구간을 `prepare`에서 코드 2로 차단하는 엔진 회귀 테스트 |
 | Smart Silence Premiere UXP 검토 패널 | 코드 이전, host 검증 대기 | 순수 JS 테스트; 설치·토큰·시퀀스 동작 미재검증 |
 | Premiere Preflight / Dry-run / 결속 승인(`ApprovalRecord`) | 공통 안전 모듈 구현 | 합성 Mock 테스트(계획·대상·입력·작업 변경 및 변조 기록 차단; Dry-run 결속을 apply에서 재검증); 실제 UXP Adapter 미연결 |
 | 프로젝트별 Media Import Cache, error sanitization | 공통 모듈 이전 | Node.js 단위 테스트; Premiere 성능 검증 대기 |
