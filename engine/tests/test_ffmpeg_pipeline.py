@@ -1291,3 +1291,152 @@ def test_regeneration_snapshots_pair_before_writes(synthetic_media, tmp_path, mo
     assert main(argv) == 1
     assert [path.read_bytes() for path in paths] == before
     assert len(list((project / "04_ROUGHCUT" / "snapshots").iterdir())) == 1
+
+
+def _clip_ranges(project: Path) -> list[tuple[int, int, int, int, int]]:
+    edit_map = json.loads((project / "04_ROUGHCUT" / "edit_map.json").read_text(encoding="utf-8"))
+    return [
+        (
+            clip["ordering"],
+            clip["source_in_frame"],
+            clip["source_out_frame"],
+            clip["timeline_start_frame"],
+            clip["timeline_end_frame"],
+        )
+        for clip in edit_map["clips"]
+    ]
+
+
+def test_client_profiles_switch_a_b_a_without_leak_and_reproduce_ranges(synthetic_media, tmp_path, capsys):
+    """R4: A → B → A on the same source keeps settings apart and repeats A exactly."""
+    store = tmp_path / "profile store"
+    reference = tmp_path / "reference project"
+    instructions = "00:00:00.5~00:00:01 유지\n00:00:01.5~00:00:02.5 유지"
+    # Review the tracks once, then save the reviewed choice as channel A's rule.
+    assert main(["prepare", "--source", str(synthetic_media), "--instructions", instructions, "--project-dir", str(reference)]) == 2
+    assert main(["select-audio", str(reference), "--transcribe-streams", "1", "--output-streams", "1"]) == 0
+    assert main(
+        [
+            "client-profile", "create", "channel-a", "--store", str(store),
+            "--track-rule-from", str(reference),
+            "--padding-before", "0.2", "--padding-after", "0.2", "--min-gap", "1.2",
+        ]
+    ) == 0
+    rule_a = json.loads((store / "channel-a" / "v0001.json").read_text(encoding="utf-8"))["settings"]["audio_track_rule"]
+    assert main(["client-profile", "clone", "channel-a", "channel-b", "--store", str(store)]) == 0
+    settings_b = tmp_path / "b.json"
+    settings_b.write_text(
+        json.dumps(
+            {
+                "audio_track_rule": {**rule_a, "transcribe_stream_indexes": [2], "output_stream_indexes": [2]},
+                "cut_padding": {"before_seconds": "0", "after_seconds": "0"},
+                "glossary": {"terms": ["채널B"], "corrections": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["client-profile", "update", "channel-b", "--store", str(store), "--settings-json", str(settings_b)]) == 0
+
+    project = tmp_path / "shared project"
+
+    def run(profile: str) -> dict:
+        code = main(
+            [
+                "prepare", "--source", str(synthetic_media), "--instructions", instructions,
+                "--project-dir", str(project), "--client-profile", profile, "--client-profile-store", str(store),
+            ]
+        )
+        assert code == 0
+        return {
+            "ranges": _clip_ranges(project),
+            "selection": json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8")),
+            "snapshot": json.loads((project / "02_INSTRUCTIONS" / "client_profile.json").read_text(encoding="utf-8")),
+            "request": json.loads((project / "02_INSTRUCTIONS" / "request.json").read_text(encoding="utf-8")),
+            "voice_tracks": json.loads((project / "05_AUDIO" / "voice_tracks.json").read_text(encoding="utf-8")),
+        }
+
+    first_a = run("channel-a")
+    b = run("channel-b")
+    second_a = run("channel-a")
+
+    # A pads each kept range by 0.2s (6 frames); B has no padding.
+    assert first_a["ranges"] == [(1, 9, 36, 0, 27), (2, 39, 81, 27, 69)]
+    assert b["ranges"] == [(1, 15, 30, 0, 15), (2, 45, 75, 15, 45)]
+    # Same input, version and settings: identical output ranges and order.
+    assert second_a["ranges"] == first_a["ranges"]
+    assert first_a["selection"]["transcribe_global_stream_indexes"] == [1]
+    assert b["selection"]["transcribe_global_stream_indexes"] == [2]
+    assert b["selection"]["output_global_stream_indexes"] == [2]
+    assert second_a["selection"]["transcribe_global_stream_indexes"] == [1]
+    assert second_a["selection"]["output_global_stream_indexes"] == [1]
+    assert second_a["voice_tracks"]["transcribe_global_stream_indexes"] == [1]
+    assert second_a["snapshot"] == first_a["snapshot"]
+    assert second_a["request"]["client_profile"] == first_a["request"]["client_profile"]
+    # No B value survives in the second A run.
+    leaked = json.dumps(
+        {key: second_a[key] for key in ("snapshot", "request", "selection")}, ensure_ascii=False, sort_keys=True
+    )
+    assert b["snapshot"]["content_hash"] not in leaked
+    assert "채널B" not in leaked
+    metadata = json.loads((project / "project.json").read_text(encoding="utf-8"))
+    assert metadata["client_profile"]["profile_id"] == "channel-a"
+    assert metadata["client_profile"]["track_rule"] == "applied"
+    capsys.readouterr()
+    assert main(["client-profile", "status", str(project), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["profile_id"] == "channel-a"
+
+    # roughcut reuses the project snapshot, not a newer store version.
+    assert main(["client-profile", "update", "channel-a", "--store", str(store), "--padding-after", "0.5"]) == 0
+    assert main(["roughcut", str(project)]) == 0
+    assert _clip_ranges(project) == first_a["ranges"]
+
+    # A plain prepare without --client-profile applies no profile at all.
+    assert main(["prepare", "--source", str(synthetic_media), "--instructions", instructions, "--project-dir", str(project)]) == 2
+    request = json.loads((project / "02_INSTRUCTIONS" / "request.json").read_text(encoding="utf-8"))
+    assert "client_profile" not in request
+    assert "client_profile" not in json.loads((project / "project.json").read_text(encoding="utf-8"))
+    selection = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+    assert selection["transcribe_global_stream_indexes"] == []
+    assert "selected_from" not in selection
+
+
+def test_client_profile_track_rule_requires_reselection_for_new_track_layout(synthetic_media, tmp_path, capsys):
+    store = tmp_path / "store"
+    reference = tmp_path / "reference"
+    instructions = "00:00:00~00:00:01 유지"
+    assert main(["prepare", "--source", str(synthetic_media), "--instructions", instructions, "--project-dir", str(reference)]) == 2
+    assert main(["select-audio", str(reference), "--transcribe-streams", "1", "--output-streams", "1,2"]) == 0
+    assert main(["client-profile", "create", "channel-a", "--store", str(store), "--track-rule-from", str(reference)]) == 0
+
+    single_track = tmp_path / "single track.mkv"
+    result = subprocess.run(
+        [
+            FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=2",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+            "-map", "0:v:0", "-map", "1:a:0", "-t", "2", "-c:v", "mpeg4", "-q:v", "8", "-c:a", "pcm_s16le",
+            str(single_track),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        pytest.skip(f"현재 FFmpeg 빌드에서 합성 소스 생성 실패: {result.stderr}")
+    project = tmp_path / "new layout"
+    capsys.readouterr()
+    code = main(
+        [
+            "prepare", "--source", str(single_track), "--instructions", instructions, "--project-dir", str(project),
+            "--client-profile", "channel-a", "--client-profile-store", str(store),
+        ]
+    )
+    output = capsys.readouterr().out
+    assert code == 2
+    assert "트랙을 다시 선택하세요" in output
+    metadata = json.loads((project / "project.json").read_text(encoding="utf-8"))
+    assert metadata["client_profile"]["track_rule"] == "track_layout_mismatch"
+    assert not (project / "03_ANALYSIS" / "voice_selection.json").exists()
+    # After a person reselects, the same profile still drives padding/silence.
+    assert main(["select-audio", str(project), "--transcribe-streams", "1", "--output-streams", "1"]) == 0
+    assert main(["resume", str(project)]) == 0
+    assert json.loads((project / "02_INSTRUCTIONS" / "request.json").read_text(encoding="utf-8"))["client_profile"]["profile_id"] == "channel-a"

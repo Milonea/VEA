@@ -2,6 +2,10 @@
 
 이 문서는 공개 저장소에서 실제 구현·검증된 변경만 기록합니다. 아직 릴리스 태그는 만들지 않았습니다.
 
+## Unreleased — 2026-12-18
+
+- R4 클라이언트 프로필과 Recipe(AMO-14): 채널별 용어집, 오디오 트랙 선택 규칙, 무음 기준(`min_silence_gap_seconds`·`subtitle_tail_seconds`), 컷 앞뒤 기본 여백, Recipe 참조를 저장소 밖 프로필 저장소에 불변 버전(`<id>/v0001.json`, `content_hash`)으로 저장합니다. `vea client-profile create/update/clone/show/history/list/diff/status`로 저장·복제·버전·차이를 관리하고, `prepare --client-profile <id>[@버전]`은 선택한 버전을 `02_INSTRUCTIONS/client_profile.json`에 복사해 `request.json`이 해시로 가리키게 합니다. `roughcut`·`resume`·`transcribe`·`silence-split`은 이 프로젝트 스냅샷만 읽으므로 채널 A → B → A 전환 때 B 설정이 A로 새지 않고, 같은 입력·버전·설정이면 출력 구간과 순서가 같습니다. 트랙 규칙은 새 원본의 오디오 트랙 구성이 저장된 구성과 같을 때만 적용하고 다르면 다시 선택하도록 멈춥니다. 프로필 기본 여백은 명시 여백이 없는 유지 구간에만 적용하며 원본 범위·삭제 구간·컷 지점·이웃 유지 구간과 겹치지 않게 줄입니다.
+
 ## Unreleased — 2026-12-17
 
 - R3 의뢰서와 자동 컷의 충돌 처리(AMO-13): 의뢰문의 명시적 보존(`보존`, `그대로`, `삭제하지 말고`, `컷 금지`, `preserve` 등, 구조화 의뢰문의 `preserve`)을 `instructions.json`과 `edit_map.json`에 `preserve=true`로 기록하고, `silence-split`은 보존 클립과 겹치는 무음 후보를 분할 목록에서 빼 `protected_candidates`로만 남깁니다. UXP 분할 계획도 보존 후보를 거부합니다. 유지·삭제가 함께 있는 지시, 유지/보존과 삭제의 겹침, 보존 구간 안의 컷 지점은 `conflict`로, 역전·범위 초과·겹침 구간과 함께 `prepare`에서 코드 2로 막아 일부 구간만으로 러프컷을 만들지 않습니다. 파서 버전을 올려 기존 해석 캐시를 다시 계산합니다.

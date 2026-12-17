@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import re
+from contextvars import ContextVar
 from fractions import Fraction
 from typing import Any
 
@@ -105,6 +106,17 @@ def _line_padding(line: str) -> tuple[Fraction, Fraction]:
         Fraction(before.group(1).replace(",", ".")) if before else Fraction(0),
         Fraction(after.group(1).replace(",", ".")) if after else Fraction(0),
     )
+
+
+def _line_has_padding(line: str) -> bool:
+    return any(pattern.search(line) for pattern in (*_SYMMETRIC_PADDING, _BEFORE_PADDING, _AFTER_PADDING))
+
+
+_PADDING_KEYS = ("padding_before_seconds", "padding_before", "padding_after_seconds", "padding_after", "padding")
+
+# R4: default padding from the active client profile, set only for the
+# duration of one ``parse_instructions`` call.
+_DEFAULT_PADDING: ContextVar[tuple[Fraction, Fraction] | None] = ContextVar("vea_default_padding", default=None)
 
 
 def _bool_value(value: Any) -> bool:
@@ -232,6 +244,7 @@ def _from_structured(
             interpretation_status="needs_review" if conflict or invalid else interpretation,
             validation_status="conflict" if conflict else ("invalid" if invalid else "pending"),
             preserve=preserve and action == "keep" and not conflict,
+            padding_explicit=any(row.get(key) not in (None, "") for key in _PADDING_KEYS),
         )
         result.edits.append(edit)
     _validate(result, duration)
@@ -369,6 +382,7 @@ def _parse_text(
                         interpretation_status=interpretation,
                         validation_status="conflict" if conflict else "pending",
                         preserve=preserve,
+                        padding_explicit=_line_has_padding(line),
                     )
                 )
             # R3: a single cut point written on the same line as a range
@@ -440,7 +454,66 @@ def blocking_edits(edits: list[EditDecision]) -> list[EditDecision]:
     return [edit for edit in edits if edit.validation_status in BLOCKING_VALIDATION_STATUSES]
 
 
+def _apply_default_padding(
+    result: InstructionSet,
+    default: tuple[Fraction, Fraction],
+    duration: Fraction | None,
+) -> None:
+    """Give keep ranges without explicit padding the client profile default.
+
+    The default never makes a valid request invalid: it is clamped to the
+    source bounds, stops at cut points and other ranges, and shares the gap
+    between two padded keep ranges equally. Explicit instruction padding is
+    left untouched, so R3 still blocks explicit padding that leaves the source.
+    The rule depends only on the parsed edits, so it is deterministic.
+    """
+    before_default, after_default = default
+    if before_default <= 0 and after_default <= 0:
+        return
+    ranges = [
+        edit
+        for edit in result.edits
+        if edit.source_out is not None
+        and edit.source_out > edit.source_in
+        and edit.validation_status not in {"conflict", "invalid"}
+        and edit.padding_before >= 0
+        and edit.padding_after >= 0
+    ]
+    eligible = [edit for edit in ranges if edit.action == "keep" and not edit.padding_explicit]
+    eligible_ids = {id(edit) for edit in eligible}
+    for edit in eligible:
+        assert edit.source_out is not None
+        room_before = edit.source_in
+        room_after = (duration - edit.source_out) if duration is not None else after_default
+        for other in result.edits:
+            if other is edit or other.source_file != edit.source_file:
+                continue
+            if other.action == "cut_at" and other.source_out is None:
+                if other.source_in <= edit.source_in:
+                    room_before = min(room_before, edit.source_in - other.source_in)
+                elif other.source_in >= edit.source_out:
+                    room_after = min(room_after, other.source_in - edit.source_out)
+                continue
+            if not any(other is item for item in ranges):
+                continue
+            assert other.source_out is not None
+            shared = id(other) in eligible_ids
+            other_start = other.source_in - (0 if shared else other.padding_before)
+            other_end = other.source_out + (0 if shared else other.padding_after)
+            divisor = 2 if shared else 1
+            if other_end <= edit.source_in:
+                room_before = min(room_before, (edit.source_in - other_end) / divisor)
+            elif other_start >= edit.source_out:
+                room_after = min(room_after, (other_start - edit.source_out) / divisor)
+        edit.padding_before = max(Fraction(0), min(before_default, room_before))
+        edit.padding_after = max(Fraction(0), min(after_default, room_after))
+        edit.padding_source = "client_profile"
+
+
 def _validate(result: InstructionSet, duration: Fraction | None) -> None:
+    default_padding = _DEFAULT_PADDING.get()
+    if default_padding is not None:
+        _apply_default_padding(result, default_padding, duration)
     valid_ranges: list[EditDecision] = []
     seen: dict[tuple[Fraction, Fraction | None, str, str | None], EditDecision] = {}
     seen_orderings: set[int] = set()
@@ -561,8 +634,28 @@ def parse_instructions(
     source_file: str | None = None,
     fps: FrameRate | None = None,
     duration: Fraction | None = None,
+    default_padding: tuple[Fraction, Fraction] | None = None,
 ) -> InstructionSet:
-    """Parse JSON, CSV, or conservative line-oriented natural-language instructions."""
+    """Parse JSON, CSV, or conservative line-oriented natural-language instructions.
+
+    ``default_padding`` (before, after) comes from the active client profile
+    (R4) and applies only to keep ranges without explicit padding.
+    """
+    token = _DEFAULT_PADDING.set(
+        (Fraction(default_padding[0]), Fraction(default_padding[1])) if default_padding is not None else None
+    )
+    try:
+        return _parse_instructions(text, source_file, fps, duration)
+    finally:
+        _DEFAULT_PADDING.reset(token)
+
+
+def _parse_instructions(
+    text: str,
+    source_file: str | None,
+    fps: FrameRate | None,
+    duration: Fraction | None,
+) -> InstructionSet:
     stripped = text.strip()
     if not stripped:
         raise ValueError("Instruction text is empty")
