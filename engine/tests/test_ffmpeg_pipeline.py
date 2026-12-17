@@ -1537,3 +1537,38 @@ def test_output_only_profile_switch_updates_voice_tracks_record(synthetic_media,
     assert checkpoint.cached("audio_roughcut", stage["signature"], stage["outputs"])
     xml_root = ET.parse(project / "04_ROUGHCUT" / "roughcut.xml").getroot()
     assert [track.findtext("enabled") for track in xml_root.findall("./sequence/media/audio/track")] == ["TRUE", "FALSE"]
+
+
+def test_undecided_output_side_returns_to_active_profile_rule_after_ruleless_profile(synthetic_media, tmp_path):
+    """R4 review: A → B(no track rule) → A keeps the manual transcribe choice and restores only A's output rule."""
+    store = _profiles_with_rules(synthetic_media, tmp_path, {"channel-a": ([1], [1])})
+    assert main(["client-profile", "create", "channel-b", "--store", str(store)]) == 0
+    project = tmp_path / "ruleless switch"
+
+    overridden = _prepare_with_profile(synthetic_media, project, store, "channel-a", "--transcribe-streams", "2")
+    assert overridden["selection"] == ([2], [1])
+
+    ruleless = _prepare_with_profile(synthetic_media, project, store, "channel-b")
+    assert ruleless["selection"] == ([2], [])
+    saved = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+    assert saved["unresolved_sides"] == ["output"]
+
+    back = _prepare_with_profile(synthetic_media, project, store, "channel-a")
+    assert back["selection"] == ([2], [1])
+    assert back["voice_tracks"] == ([2], [1])
+    assert back["sources"]["transcribe"] is None
+    assert back["sources"]["output"]["profile_id"] == "channel-a"
+    saved = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+    assert "unresolved_sides" not in saved
+
+
+def test_output_side_emptied_on_purpose_is_not_refilled_by_profile(synthetic_media, tmp_path):
+    store = _profiles_with_rules(synthetic_media, tmp_path, {"channel-a": ([1], [1])})
+    assert main(["client-profile", "create", "channel-b", "--store", str(store)]) == 0
+    project = tmp_path / "intentional empty"
+    chosen = _prepare_with_profile(
+        synthetic_media, project, store, "channel-a", "--transcribe-streams", "2", "--output-streams", ""
+    )
+    assert chosen["selection"] == ([2], [])
+    assert _prepare_with_profile(synthetic_media, project, store, "channel-b")["selection"] == ([2], [])
+    assert _prepare_with_profile(synthetic_media, project, store, "channel-a")["selection"] == ([2], [])
