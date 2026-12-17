@@ -32,6 +32,13 @@ test("recipe safety policies cannot be disabled", () => {
   assert.ok(validateContract("EditingRecipe", recipe).some((error) => error.includes("require approval")));
 });
 
+test("audio selection keeps transcription and output targets separate", () => {
+  const selection = structuredClone(fixtures.AudioSelection);
+  assert.deepEqual(selection.transcribe_global_stream_indexes, [1]);
+  assert.deepEqual(selection.output_global_stream_indexes, [2]);
+  assert.deepEqual(validateContract("AudioSelection", selection), []);
+});
+
 test("asset paths cannot be absolute or escape the workspace", () => {
   assert.ok(validateContract("MediaAsset", { ...fixtures.MediaAsset, relative_path: "C:/private/file.mov" }).length > 0);
   assert.ok(validateContract("MediaAsset", { ...fixtures.MediaAsset, relative_path: "../../private/file.mov" }).length > 0);

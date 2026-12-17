@@ -230,12 +230,17 @@ def refresh_codex_handoff_report(project_dir: str | Path) -> Path:
     source_rate_text = f", 원본 {source_rate}fps" if source_rate else ""
 
     voice_tracks = _read_json_if_present(root / "05_AUDIO" / "voice_tracks.json")
-    selected_streams = voice_tracks.get("selected_global_stream_indexes", [])
-    if not selected_streams:
-        voice_selection = _read_json_if_present(root / "03_ANALYSIS" / "voice_selection.json")
-        selected_streams = voice_selection.get("selected_global_stream_indexes", [])
-    if not isinstance(selected_streams, list):
-        selected_streams = []
+    voice_selection = _read_json_if_present(root / "03_ANALYSIS" / "voice_selection.json")
+    audio_selection = voice_selection or voice_tracks or metadata.get("audio_selection", {})
+    transcribe_streams = audio_selection.get("transcribe_global_stream_indexes")
+    output_streams = audio_selection.get("output_global_stream_indexes")
+    if transcribe_streams is None and output_streams is None:
+        # Pre-AMO-12 projects stored one selection for both purposes.
+        transcribe_streams = output_streams = audio_selection.get("selected_global_stream_indexes", [])
+    if not isinstance(transcribe_streams, list):
+        transcribe_streams = []
+    if not isinstance(output_streams, list):
+        output_streams = []
     track_inventory = _read_json_if_present(root / "03_ANALYSIS" / "tracks.json")
     available_audio = track_inventory.get("audio_streams", [])
     if not isinstance(available_audio, list):
@@ -409,16 +414,16 @@ def refresh_codex_handoff_report(project_dir: str | Path) -> Path:
     next_actions = []
     if review_needed:
         next_actions.append("위 확인 항목을 담당 에이전트가 의뢰 원문과 대조하고, 추측이 필요한 항목은 사용자에게 확인합니다.")
-    if available_audio and not selected_streams:
-        next_actions.append("오디오 미리듣기를 확인한 뒤 `vea select-audio PROJECT --streams INDEX`로 보이스 스트림을 선택합니다.")
+    if available_audio and not transcribe_streams:
+        next_actions.append("오디오 미리듣기를 확인한 뒤 `vea select-audio PROJECT --transcribe-streams INDEX --output-streams INDEX`로 두 대상을 선택합니다.")
     if not compatibility.get("premiere_import_verified", False):
         next_actions.append("대상 컴퓨터의 Premiere에서 XML을 가져와 컷 편집 가능 여부와 영상·오디오 싱크를 확인합니다.")
     roughcut_voice_exists = (root / "05_AUDIO" / "roughcut_voice.wav").is_file()
-    if not transcript_paths and selected_streams and not roughcut_voice_exists:
-        next_actions.append("Windows에서 원본 경로를 확인한 뒤 `vea audio PROJECT`로 선택된 보이스의 컷 정렬 WAV를 만들고, `vea verify PROJECT` 통과 후 `vea transcribe PROJECT`를 실행합니다.")
-    elif not transcript_paths and selected_streams:
+    if not transcript_paths and transcribe_streams and not roughcut_voice_exists:
+        next_actions.append("Windows에서 원본 경로를 확인한 뒤 `vea audio PROJECT`로 전사 대상 보이스의 컷 정렬 WAV를 만들고, `vea verify PROJECT` 통과 후 `vea transcribe PROJECT`를 실행합니다.")
+    elif not transcript_paths and transcribe_streams:
         next_actions.append("Windows에서 `vea verify PROJECT` 후 `vea transcribe PROJECT`를 실행해 SRT와 검토 리포트를 생성합니다.")
-    if not transcript_paths and not available_audio and not selected_streams:
+    if not transcript_paths and not available_audio and not transcribe_streams:
         next_actions.append("이 원본에는 확인된 오디오 스트림이 없습니다. 영상 편집 진행 여부를 확인합니다.")
     if human_audio_review_pending or premiere_human_review_pending:
         if ai_review_complete:
@@ -487,7 +492,8 @@ def refresh_codex_handoff_report(project_dir: str | Path) -> Path:
         f"- 영상: {duration_text}, {resolution}{source_rate_text}",
         f"- 타임라인: {manifest.get('clip_count', 0)}개 컷, FPS {fps_text}",
         f"- 지시 해석/검증: {interpretation_status} / {parse_validation_status}",
-        f"- 선택된 보이스 스트림(전체 FFprobe 인덱스): {', '.join(map(str, selected_streams)) if selected_streams else '미선택'}",
+        f"- 전사 대상 오디오 스트림(전체 FFprobe 인덱스): {', '.join(map(str, transcribe_streams)) if transcribe_streams else '미선택'}",
+        f"- Premiere 출력 오디오 스트림(전체 FFprobe 인덱스): {', '.join(map(str, output_streams)) if output_streams else '미선택'}",
         f"- Premiere 자막 표시 검증: {premiere_status}",
         f"- 담당 에이전트 자막 1차 검토: {'완료 (`10_REPORTS/transcript_ai_review.md`)' if ai_review_complete else '미수행'}",
         f"- 전·후 선택용 SRT: before={'있음' if before_review_srt_exists else '없음'}, after AI={'있음' if after_ai_review_srt_exists else '없음'}, 사람 검수본={'있음' if reviewed_srt_exists else '미확정'}",
@@ -604,6 +610,11 @@ def finalize_handoff(
     )
     atomic_write_text(root / "validation.md", validation_path.read_text(encoding="utf-8"))
     project_meta = _read_json_if_present(root / "project.json")
+    audio_selection = _read_json_if_present(root / "03_ANALYSIS" / "voice_selection.json")
+    if not audio_selection:
+        audio_selection = project_meta.get("audio_selection", {})
+    if not isinstance(audio_selection, dict):
+        audio_selection = {}
     recorded_fingerprint = project_meta.get("source_fingerprint", {})
     if not isinstance(recorded_fingerprint, dict):
         recorded_fingerprint = {}
@@ -672,6 +683,7 @@ def finalize_handoff(
         "duration_seconds": media.duration,
         "video": media.video,
         "audio_streams": [stream.to_dict() for stream in media.audio_streams],
+        "audio_selection": audio_selection,
         "timeline_fps": fps.to_json() if fps else None,
         "clip_count": len(clips) if clips is not None else 0,
         "assets": assets,

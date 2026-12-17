@@ -113,8 +113,21 @@ def test_probe_finds_named_delayed_audio_streams(synthetic_media):
     assert [item.audio_ordinal for item in media.audio_streams] == [0, 1]
     assert media.audio_streams[0].global_index != media.audio_streams[0].audio_ordinal
     assert media.audio_streams[0].candidate == "voice_candidate"
+    assert media.audio_streams[0].title == "Mic"
+    assert media.audio_streams[0].channels == 1
+    assert media.audio_streams[0].sample_rate == 48000
     assert media.audio_streams[1].candidate == "game_or_mix_candidate"
+    assert media.audio_streams[1].title == "Game"
     assert media.audio_streams[1].start_time >= 0.45
+
+
+def test_inspect_displays_fps_track_names_and_channels(synthetic_media, capsys):
+    assert main(["inspect", str(synthetic_media)]) == 0
+    output = capsys.readouterr().out
+    assert "FPS 30" in output
+    assert "VFR 의심 False" in output
+    assert "이름=Mic" in output and "이름=Game" in output
+    assert "1ch" in output
 
 
 def test_full_source_transcription_selects_saved_global_audio_stream(
@@ -134,6 +147,10 @@ def test_full_source_transcription_selects_saved_global_audio_stream(
             "2",
         ]
     ) == 0
+    selection = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+    assert selection["transcribe_global_stream_indexes"] == [2]
+    assert selection["output_global_stream_indexes"] == [2]
+    assert selection["legacy_fallback_used"] is True
     assert cli._full_source_audio(project, None) == (synthetic_media.resolve(), 2)
 
     measured_frequencies: list[float] = []
@@ -181,6 +198,85 @@ def test_full_source_transcription_selects_saved_global_audio_stream(
         )
     )
     assert chunk["requested"]["audio_stream_index"] == 2
+
+
+def test_transcribe_and_premiere_output_audio_choices_are_independent(synthetic_media, tmp_path):
+    project = tmp_path / "separate audio choices"
+    assert main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:03 유지",
+            "--project-dir",
+            str(project),
+        ]
+    ) == 2
+    assert main(
+        [
+            "select-audio",
+            str(project),
+            "--transcribe-streams",
+            "1",
+            "--output-streams",
+            "2",
+        ]
+    ) == 0
+    assert main(["resume", str(project)]) == 0
+
+    selection = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+    assert selection["transcribe_global_stream_indexes"] == [1]
+    assert selection["output_global_stream_indexes"] == [2]
+    metadata = json.loads((project / "project.json").read_text(encoding="utf-8"))
+    assert metadata["audio_selection"]["transcribe_global_stream_indexes"] == [1]
+    assert metadata["audio_selection"]["output_global_stream_indexes"] == [2]
+
+    voice_tracks = json.loads((project / "05_AUDIO" / "voice_tracks.json").read_text(encoding="utf-8"))
+    assert voice_tracks["transcribe_global_stream_indexes"] == [1]
+    assert voice_tracks["output_global_stream_indexes"] == [2]
+    assert (project / "05_AUDIO" / "voice_stream_00_global_1.wav").is_file()
+    assert not (project / "05_AUDIO" / "voice_stream_01_global_2.wav").exists()
+
+    xml_root = ET.parse(project / "04_ROUGHCUT" / "roughcut.xml").getroot()
+    audio_tracks = xml_root.findall("./sequence/media/audio/track")
+    assert [track.findtext("enabled") for track in audio_tracks] == ["FALSE", "TRUE"]
+
+
+def test_prepare_blocks_selected_unsupported_audio_before_instruction_analysis(
+    synthetic_media, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        "vea.cli.preflight_media_streams",
+        lambda media: media.diagnostics.append(
+            {
+                "code": "audio_codec_unsupported",
+                "severity": "error",
+                "message": "오디오 스트림 1을 AAC 또는 PCM WAV로 재인코딩하세요.",
+                "stream_index": 1,
+            }
+        ) or media.diagnostics,
+    )
+    project = tmp_path / "unsupported selected audio"
+    assert main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:03 유지",
+            "--project-dir",
+            str(project),
+            "--transcribe-streams",
+            "1",
+            "--output-streams",
+            "2",
+        ]
+    ) == 2
+    assert not (project / "03_ANALYSIS" / "instructions.json").exists()
+    assert "재인코딩하세요" in capsys.readouterr().out
+    report = json.loads((project / "10_REPORTS" / "validation.json").read_text(encoding="utf-8"))
+    assert any(issue["code"] == "audio_codec_unsupported" for issue in report["issues"])
 
 
 def test_full_source_requires_stream_when_multiple_voice_tracks_are_selected(synthetic_media, tmp_path):
@@ -470,6 +566,87 @@ def test_prepare_builds_manifest_edit_map_audio_and_checkpoint(synthetic_media, 
     assert all(item["path"] != "checkpoint.json" for item in manifest["assets"])
 
 
+def test_transcribe_refuses_stale_roughcut_when_transcribe_selection_is_cleared(
+    synthetic_media, tmp_path, capsys
+):
+    project = tmp_path / "cleared voice selection project"
+    assert main(
+        [
+            "prepare",
+            "--source",
+            str(synthetic_media),
+            "--instructions",
+            "00:00:00~00:00:01 유지",
+            "--project-dir",
+            str(project),
+            "--audio-streams",
+            "1",
+        ]
+    ) == 0
+    stale_wav = project / "05_AUDIO" / "roughcut_voice.wav"
+    assert stale_wav.is_file()
+
+    assert main(
+        [
+            "select-audio",
+            str(project),
+            "--transcribe-streams",
+            "",
+            "--output-streams",
+            "2",
+        ]
+    ) == 0
+    assert main(["resume", str(project)]) == 0
+    # Prepare records the empty current selection but leaves old files for review.
+    assert stale_wav.is_file()
+    voice_tracks = json.loads((project / "05_AUDIO" / "voice_tracks.json").read_text(encoding="utf-8"))
+    assert voice_tracks["transcribe_global_stream_indexes"] == [1]
+
+    assert main(["transcribe", str(project), "--allow-non-windows"]) == 1
+    assert "전사 대상 오디오 스트림이 비어 있습니다" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("manual_fps", [None, "30"], ids=["no_manual_fps", "manual_fps"])
+def test_prepare_handles_missing_probe_fps_with_validation_or_manual_recovery(
+    synthetic_media, tmp_path, monkeypatch, manual_fps
+):
+    original_probe = cli.probe_media
+
+    def probe_without_frame_rate(path):
+        media = original_probe(path)
+        assert media.video is not None
+        media.video["frame_rate"] = None
+        return media
+
+    monkeypatch.setattr(cli, "probe_media", probe_without_frame_rate)
+    project = tmp_path / ("missing fps " + (manual_fps or "report"))
+    argv = [
+        "prepare",
+        "--source",
+        str(synthetic_media),
+        "--instructions",
+        "00:00:00~00:00:01 유지",
+        "--project-dir",
+        str(project),
+    ]
+    if manual_fps is not None:
+        argv.extend(["--fps", manual_fps, "--audio-streams", "1"])
+
+    code = main(argv)
+    if manual_fps is None:
+        assert code == 2
+        report = json.loads((project / "10_REPORTS" / "validation.json").read_text(encoding="utf-8"))
+        (issue,) = [item for item in report["issues"] if item["code"] == "frame_rate_missing"]
+        assert "--fps" in issue["message"]
+        assert "CFR" in issue["message"]
+        assert not (project / "03_ANALYSIS" / "instructions.json").exists()
+    else:
+        assert code == 0
+        edit_map = json.loads((project / "04_ROUGHCUT" / "edit_map.json").read_text(encoding="utf-8"))
+        assert edit_map["fps"] == {"numerator": 30, "denominator": 1}
+        assert (project / "05_AUDIO" / "roughcut_voice.wav").is_file()
+
+
 def test_prepare_reuses_valid_probe_and_parse_checkpoints(synthetic_media, tmp_path, monkeypatch):
     project = tmp_path / "cached project"
     probe_calls = 0
@@ -662,7 +839,8 @@ def test_prepare_creates_spread_audio_previews_when_tracks_need_review(synthetic
     assert code == 2
     previews = list((project / "05_AUDIO" / "previews").glob("*.wav"))
     assert len(previews) == 2
-    assert "vea select-audio PROJECT --streams INDEX" in (project / "10_REPORTS" / "codex_handoff.md").read_text(encoding="utf-8")
+    handoff = (project / "10_REPORTS" / "codex_handoff.md").read_text(encoding="utf-8")
+    assert "vea select-audio PROJECT --transcribe-streams INDEX --output-streams INDEX" in handoff
     checkpoint = json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))
     assert checkpoint["stages"]["audio_previews"]["status"] == "completed"
 

@@ -17,6 +17,7 @@ import pytest
 
 import vea.config as config_module
 from vea import cli, transcriber
+from _transcription_fakes import register_default_roughcut
 
 GIB = 1024**3
 
@@ -112,6 +113,8 @@ def _write_audio(path: Path) -> None:
         output.setsampwidth(2)
         output.setframerate(16_000)
         output.writeframes(b"\0\0" * 16_000)
+    if path.name == "roughcut_voice.wav":
+        register_default_roughcut(path.parent.parent)
 
 
 @pytest.fixture

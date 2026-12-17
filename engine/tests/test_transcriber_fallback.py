@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from vea import cli, transcriber
+from _transcription_fakes import register_default_roughcut
 
 
 def _write_test_audio(path: Path) -> None:
@@ -19,6 +20,41 @@ def _write_test_audio(path: Path) -> None:
         output.setsampwidth(2)
         output.setframerate(16_000)
         output.writeframes(b"\0\0" * 16_000)
+    if path.name == "roughcut_voice.wav":
+        register_default_roughcut(path.parent.parent)
+
+
+def test_default_roughcut_validation_accepts_legacy_voice_tracks_selection(tmp_path: Path) -> None:
+    project = tmp_path / "legacy project"
+    audio = project / "05_AUDIO" / "roughcut_voice.wav"
+    _write_test_audio(audio)
+    selection_path = project / "03_ANALYSIS" / "voice_selection.json"
+    selection_path.unlink()
+    (project / "project.json").write_text('{"schema_version": 1}', encoding="utf-8")
+
+    voice_tracks_path = project / "05_AUDIO" / "voice_tracks.json"
+    voice_tracks = json.loads(voice_tracks_path.read_text(encoding="utf-8"))
+    voice_tracks.pop("schema_version", None)
+    voice_tracks.pop("transcribe_global_stream_indexes", None)
+    voice_tracks.pop("output_global_stream_indexes", None)
+    voice_tracks.pop("roughcut_voice_fingerprint", None)
+    voice_tracks["selected_global_stream_indexes"] = [1]
+    voice_tracks_path.write_text(json.dumps(voice_tracks), encoding="utf-8")
+
+    assert transcriber.validate_default_roughcut_selection(project) is None
+
+
+def test_default_roughcut_validation_rejects_explicit_empty_selection(tmp_path: Path) -> None:
+    project = tmp_path / "empty selection project"
+    audio = project / "05_AUDIO" / "roughcut_voice.wav"
+    _write_test_audio(audio)
+    selection_path = project / "03_ANALYSIS" / "voice_selection.json"
+    selection = json.loads(selection_path.read_text(encoding="utf-8"))
+    selection["transcribe_global_stream_indexes"] = []
+    selection_path.write_text(json.dumps(selection), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="전사 대상 오디오 스트림이 비어 있습니다"):
+        transcriber.validate_default_roughcut_selection(project)
 
 
 def test_macos_cpu_transcription_is_allowed_without_non_windows_override(

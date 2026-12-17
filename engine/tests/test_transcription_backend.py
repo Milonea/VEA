@@ -18,6 +18,7 @@ from _transcription_fakes import (
     SCENARIOS,
     FakeWhisperFactory,
     normalized_transcript_outputs,
+    register_default_roughcut,
     run_scenario,
     write_silent_wav,
 )
@@ -173,6 +174,7 @@ def test_missing_backend_fails_and_is_not_replaced(tmp_path, monkeypatch) -> Non
     monkeypatch.setitem(sys.modules, "faster_whisper", None)  # import raises ImportError
     project = tmp_path / "project"
     write_silent_wav(project / "05_AUDIO" / "roughcut_voice.wav", 2.0)
+    register_default_roughcut(project)
     with pytest.raises(BackendUnavailableError, match="faster-whisper가 설치되지 않았습니다"):
         transcriber.transcribe_project(project, device="cpu", compute_type="int8", allow_non_windows=True)
     # Still a RuntimeError, as before PCC-02, so the CLI exit code stays 1.
@@ -787,6 +789,7 @@ def mac_host(monkeypatch, tmp_path):
 def _project(tmp_path: Path, with_request: bool = False) -> Path:
     project = tmp_path / "project"
     write_silent_wav(project / "05_AUDIO" / "roughcut_voice.wav", 2.0)
+    register_default_roughcut(project)
     if with_request:
         (project / "02_INSTRUCTIONS").mkdir(parents=True)
         (project / "02_INSTRUCTIONS" / "request.json").write_text("{}", encoding="utf-8")

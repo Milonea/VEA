@@ -15,7 +15,7 @@
 | 0 | 환경·Workspace 확인 | `vea doctor`, `vea workspace resolve` | 자동 | 화면 출력 |
 | 1 | 원본·의뢰문 접수, 러프컷 준비 | `vea prepare` (또는 같은 handler인 `vea receive`) | 자동 | `project.json`, `02_INSTRUCTIONS/`, `03_ANALYSIS/`, `04_ROUGHCUT/`, `manifest.json` |
 | 2 | (VFR일 때) CFR proxy 만들기 | `vea cfr-proxy` → `vea resume` | 사람이 실행 | `cfr-proxy`: `01_SOURCE/*_cfr_*.mp4`와 sidecar `*.mp4.vea-cfr-map.json` / 이어지는 `resume`(또는 `prepare`): `03_ANALYSIS/cfr_time_map.json` |
-| 3 | 보이스 트랙 청취·선택 | `vea select-audio` → `vea resume` | **사람** | `03_ANALYSIS/voice_selection.json`, `05_AUDIO/roughcut_voice.wav` |
+| 3 | 전사·Premiere 출력 오디오 선택 | `vea select-audio` → `vea resume` | **사람** | `03_ANALYSIS/voice_selection.json`, `05_AUDIO/roughcut_voice.wav` |
 | 4 | 자동 검증·보고 | `vea verify`, `vea report` | 자동 | `verify`: `10_REPORTS/validation.md`, `10_REPORTS/codex_handoff.md` / `report`: `project_versions.json`, `manifest.json`, `10_REPORTS/codex_handoff.md` |
 | 5 | Premiere에서 러프컷 XML 가져오기 | Premiere 수동 | **사람** | `08_PREMIERE/*.prproj` |
 | 6 | 전사 | `vea transcribe` (재개: `vea resume --transcribe`) | 자동 | `07_TRANSCRIPTS/transcript.{srt,json,txt}`, `transcript_review.md` |
@@ -37,7 +37,7 @@
 | --- | --- | --- |
 | `01_SOURCE` | `--include-source`로 복사한 원본 사본, `cfr-proxy`가 만든 CFR proxy와 sidecar `.vea-cfr-map.json` | `prepare`, `handoff`, `cfr-proxy` |
 | `02_INSTRUCTIONS` | `client_request.txt`(의뢰문 원문), `request.json`(재개용 요청 기록) | `prepare` |
-| `03_ANALYSIS` | `media_info.json`, `tracks.json`, `instructions.json`, `voice_selection.json`, `cfr_time_map.json`(CFR proxy를 쓸 때 `prepare`/`resume`이 생성), `pending_voice_selection.json`(VFR 원본에 `--audio-streams`를 줬을 때 `prepare`가 생성) | `prepare`, `select-audio` |
+| `03_ANALYSIS` | `media_info.json`, `tracks.json`, `media_preflight.json`, `instructions.json`, `voice_selection.json`, `cfr_time_map.json`(CFR proxy를 쓸 때 `prepare`/`resume`이 생성), `pending_voice_selection.json`(VFR 원본에서 오디오를 선택했을 때 `prepare`가 생성) | `prepare`, `select-audio` |
 | `04_ROUGHCUT` | `edit_map.json`, `cuts.csv`, `roughcut.xml`, 타임스탬프가 붙은 XML 버전 사본 | `prepare`, `roughcut`, `relink` |
 | `05_AUDIO` | `previews/*.wav`(트랙 미리듣기), `voice_stream_*.wav`, `roughcut_voice.wav`, `voice_tracks.json` | `prepare`, `audio` |
 | `06_HANDOFF` | 폴더만 만들어지며 현재 엔진은 여기에 쓰지 않습니다. 전달 정보 위치는 [4.4](#44-자동-검증과-보고-자동)를 봅니다 | 없음 |
@@ -155,21 +155,23 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 - 단, `resume --config`는 저장된 설정 파일보다 우선하고, `--hash-media`는 저장된 값과 OR로 적용됩니다. `--sample-rate`, `--crossfade-ms`, `--profile`도 재개 명령에서 지정할 수 있습니다.
 - 그래서 처음 `prepare`에 `--fps`를 줬다면(또는 설정의 `project.sequence_fps`) `request.json`에 그 값이 남아 있습니다. `cfr-proxy`를 `--fps` 없이 실행하면 그 값을 그대로 쓰고 “프로젝트 요청의 시퀀스 FPS …로 CFR proxy를 만듭니다”를 출력합니다. `--fps`를 직접 줄 때는 같은 값을 고르세요. proxy FPS와 시퀀스 FPS가 다르면 `resume`이 실패합니다.
 - **기본 FPS 선택 규칙**(`--fps`도 `request.json`의 FPS도 없을 때): VFR 원본의 FFprobe 평균 FPS는 1590/89(약 17.87)처럼 시퀀스에 쓸 수 없는 값이 나올 수 있어 그대로 쓰지 않습니다. 표준값(23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60) 중 ① 평균과 1% 이내인 값, ② 없으면 컨테이너 기준 `r_frame_rate`가 표준값일 때 그 값, ③ 둘 다 아니면 평균 이상인 가장 작은 표준값(최대 60)을 고릅니다. 고른 값과 규칙은 출력과 sidecar의 `fps_selection`에 남습니다. 원하는 값이 다르면 `--fps`로 지정합니다.
-- **보이스 선택 이어받기:** VFR 원본에 `prepare --audio-streams`를 줬다면 코드 2로 멈출 때 그 선택을 `03_ANALYSIS/pending_voice_selection.json`에 오디오 순번으로 기록합니다. proxy로 다시 `prepare`하거나 `resume`하면 같은 오디오 순번의 proxy 스트림으로 바꿔 자동 적용하고 “VFR 원본에서 고른 보이스(…)를 CFR proxy 전체 스트림 […]로 이어서 사용합니다”를 출력합니다. 이어받기 전에 proxy의 원본이 보이스를 고른 바로 그 파일인지 확인합니다. `cfr-proxy`는 변환 직전과 직후에 원본 전체 SHA-256을 계산해 둘이 다르면 proxy를 남기지 않고 실패하며, 변환에 쓴 해시를 sidecar의 `source_fingerprint.sha256`에 기록합니다. 이어받을 때는 이 변환 해시가 보이스를 고른 원본의 해시와 같아야 합니다. 변환 후 원본을 되돌려 놓아 현재 파일만 일치하는 경우도 이 대조로 거부합니다. 원본 경로, 크기·수정 시각, 전체 SHA-256 중 하나라도 다르거나, sidecar에 변환 해시가 없거나(이전 버전 기록), 원본을 찾을 수 없거나, 오디오 스트림 수가 다르면 적용하지 않고 다시 선택하라고 안내합니다. 이 확인 때문에 VFR 원본 전체를 보이스 기록 때 한 번, 변환 전후 두 번, 이어받을 때 한 번 읽습니다(큰 파일은 그만큼 시간이 걸립니다). `select-audio`로 만든 `voice_selection.json`이 있으면 그 선택이 우선합니다.
+- **미디어 사전 진단:** `inspect`와 `prepare`는 FPS·VFR 의심 여부, 각 오디오 스트림 이름·채널 수·샘플레이트를 표시하고 FFmpeg로 영상 프레임과 오디오 샘플을 디코딩해 확인합니다. 미지원 코덱, 디코딩 실패, 비어 있는 트랙은 `media_preflight.json`과 검증 보고서에 원인과 재인코딩/트랙 재선택 방법을 기록합니다. 선택한 스트림에 문제가 있으면 의뢰문 분석 전에 준비를 보류합니다. OBS 게임음 트랙은 후보 정보만 제공하며 자동으로 전사하지 않으므로 미리 듣고 전사 대상을 골라야 합니다.
+- **VFR 오디오 선택 이어받기:** VFR 원본에서 `--transcribe-streams`와 `--output-streams`(또는 이전 `--audio-streams`)를 지정하면 코드 2로 멈출 때 두 선택을 각각 오디오 순번으로 기록합니다. CFR proxy로 다시 `prepare`하거나 `resume`하면 같은 순번을 각 대상에 이어 적용합니다. 이어받기 전에 proxy가 선택 당시 원본에서 만들어졌는지 경로·크기·수정 시각·전체 SHA-256으로 확인합니다. 원본이 바뀌었거나, sidecar에 변환 해시가 없거나, 스트림 수가 달라지면 이전 선택은 적용하지 않고 다시 고르도록 안내합니다. `select-audio`에서 저장한 현재 선택이 있으면 pending 선택보다 우선합니다.
 - `04_ROUGHCUT/roughcut.xml` 또는 `edit_map.json`이 이미 있으면 proxy로 바꾸지 않고 실패합니다.
 - 같은 이름의 proxy가 이미 있으면 덮어쓰지 않고 실패합니다.
 
-### 4.3 보이스 트랙 선택 (사람)
+### 4.3 전사·Premiere 출력 오디오 선택 (사람)
 
-`prepare`는 보이스가 선택되지 않았으면 `05_AUDIO/previews/`에 트랙별 미리듣기를 만들고 코드 2로 끝납니다. 트랙 이름은 후보 정보일 뿐이므로 반드시 들어 보고 고릅니다.
+`prepare`는 전사 대상이 선택되지 않았으면 `05_AUDIO/previews/`에 트랙별 미리듣기를 만들고 확인을 요청합니다. `voice_selection.json`과 `project.json`에는 두 목록을 별도 기록합니다. 전사 목록은 `roughcut_voice.wav`와 전사 입력을 정하고, 출력 목록은 FCP7 XML에서 Premiere에 활성 상태로 가져올 오디오 트랙을 정합니다. 트랙 이름·후보 분류는 참고 정보일 뿐 자동 전사 판정이 아니므로 반드시 들어 보고 고릅니다.
 
 ```bash
-vea select-audio <PROJECT> --streams 1,2
+vea select-audio <PROJECT> --transcribe-streams 1 --output-streams 2
 vea resume <PROJECT>
 ```
 
-- `--streams`에는 FFprobe **전체 스트림 인덱스**를 씁니다. `prepare` 출력과 `03_ANALYSIS/tracks.json`의 `global_index`를 확인하세요.
-- 처음부터 알고 있다면 `vea prepare ... --audio-streams 1,2`로 한 번에 지정할 수도 있습니다.
+- 새 옵션에는 FFprobe **전체 스트림 인덱스**를 씁니다. `prepare` 출력과 `03_ANALYSIS/tracks.json`의 `global_index`를 확인하세요. 두 옵션은 각각 여러 인덱스를 받을 수 있습니다.
+- `vea select-audio PROJECT --streams 1,2`와 `vea prepare ... --audio-streams 1,2`는 하위 호환 입력입니다. 예전처럼 두 용도에 같은 목록을 적용하고, 메타데이터에 `legacy_fallback_used: true`를 남깁니다.
+- 처음부터 분리해 알고 있다면 `vea prepare ... --transcribe-streams 1 --output-streams 2`로 지정할 수 있습니다. `vea audio PROJECT --transcribe-streams 1`은 컷 정렬 전사 WAV만 다시 만듭니다.
 - 원본이나 트랙 구성이 바뀌면 이전 선택은 재사용되지 않고 다시 선택하라는 오류가 납니다.
 - 보이스 오디오만 다시 만들려면 `vea audio <PROJECT>`를 씁니다.
 
@@ -321,7 +323,7 @@ vea project index <PROJECT>
 | --- | --- | --- | --- |
 | `prepare`/`receive`/`resume`/`roughcut` | 원본(읽기 전용), 의뢰문 | 프로젝트 폴더 안 `02_`~`05_`, `10_REPORTS`, 루트 JSON | 기존 프로젝트가 다른 원본에 연결되어 있으면 거부. `--include-source`는 복사만 하며, 다른 내용의 같은 이름 파일이 있으면 덮어쓰지 않음. edit_map·cuts는 기존 파일을 한 스냅샷 폴더에 보존한 뒤 교체(5.2) |
 | `cfr-proxy` | 원본 | `01_SOURCE/*_cfr_*.mp4`, 매핑 JSON, `project.json`, `request.json` | 출력이 이미 있거나 원본과 같은 경로면 거부. 러프컷이 있으면 거부. `.part` 임시 파일 뒤 교체 |
-| `select-audio` | `tracks.json` | `03_ANALYSIS/voice_selection.json` | 확인 없이 교체 |
+| `select-audio` | `tracks.json` | `03_ANALYSIS/voice_selection.json`, `project.json` | 확인 없이 교체 |
 | `audio` | 원본, `edit_map.json` | `05_AUDIO/*.wav`, `voice_tracks.json` | 확인 없이 교체 |
 | `transcribe` | 보이스 WAV 또는 원본 오디오 | `07_TRANSCRIPTS/*`, `project.json` | 입력 지문이 같으면 청크 재사용 |
 | `subtitles` | 전사 JSON | `.srt`, 자동 생성 `.validation.json` | SRT·검증 JSON 중 하나라도 있으면 기본 거부, `--overwrite`로 교체. 입력 JSON·전사 메타데이터의 원본 별칭은 항상 거부. 확장자·쓰기 가능 여부·길이 변환·자막 검증 계산을 첫 쓰기 전에 완료. 잘못된 길이로 코드 1이면 기존 SRT·검증 JSON 보존 |
