@@ -602,7 +602,7 @@ def test_transcribe_refuses_stale_roughcut_when_transcribe_selection_is_cleared(
     voice_tracks = json.loads((project / "05_AUDIO" / "voice_tracks.json").read_text(encoding="utf-8"))
     assert voice_tracks["transcribe_global_stream_indexes"] == [1]
 
-    assert main(["transcribe", str(project)]) == 1
+    assert main(["transcribe", str(project), "--allow-non-windows"]) == 1
     assert "전사 대상 오디오 스트림이 비어 있습니다" in capsys.readouterr().err
 
 
