@@ -479,6 +479,24 @@ def _apply_default_padding(
         and edit.padding_before >= 0
         and edit.padding_after >= 0
     ]
+    # A copy of the same range (for example "유지 앞뒤 0초" followed by
+    # "보존") takes the padding the person wrote for that range, so the
+    # default never makes R3 duplicates disagree. Copies whose explicit
+    # paddings already differ are left alone and R3 still blocks them.
+    explicit_by_key: dict[tuple[Any, ...], set[tuple[Fraction, Fraction]]] = {}
+    for edit in ranges:
+        if edit.padding_explicit:
+            key = (edit.source_in, edit.source_out, edit.action, edit.source_file)
+            explicit_by_key.setdefault(key, set()).add((edit.padding_before, edit.padding_after))
+    for edit in ranges:
+        if edit.padding_explicit:
+            continue
+        explicit = explicit_by_key.get((edit.source_in, edit.source_out, edit.action, edit.source_file))
+        if explicit is None:
+            continue
+        if len(explicit) == 1:
+            edit.padding_before, edit.padding_after = next(iter(explicit))
+        edit.padding_explicit = True
     eligible = [edit for edit in ranges if edit.action == "keep" and not edit.padding_explicit]
     eligible_ids = {id(edit) for edit in eligible}
     for edit in eligible:

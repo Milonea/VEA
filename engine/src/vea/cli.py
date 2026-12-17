@@ -737,6 +737,19 @@ def _audio_output_fingerprint(path: str | Path) -> dict[str, int]:
     return {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
+_SELECTION_SIDES = ("transcribe", "output")
+
+
+def _selection_sources(record: dict[str, Any]) -> dict[str, Any]:
+    """Per-side origin of a saved selection: a client profile identity or ``None`` (person/config)."""
+    by_side = record.get("selected_from_by_side")
+    if isinstance(by_side, dict):
+        return {side: by_side.get(side) if isinstance(by_side.get(side), dict) else None for side in _SELECTION_SIDES}
+    # Earlier R4 records kept one origin for both sides.
+    legacy = record.get("selected_from")
+    return {side: legacy if isinstance(legacy, dict) else None for side in _SELECTION_SIDES}
+
+
 def _read_saved_audio_selection(
     root: Path,
     media: MediaInfo,
@@ -751,13 +764,20 @@ def _read_saved_audio_selection(
     if not record_path.is_file():
         return None
     record = _json_read(record_path)
-    selected_from = record.get("selected_from")
-    if check_profile and isinstance(selected_from, dict) and selected_from.get("kind") == "client_profile":
-        # R4: a selection that came from a client profile's track rule belongs
-        # to that profile version. Another (or no) profile re-derives it, so a
-        # channel's track choice never leaks into the next channel.
+    sources = _selection_sources(record)
+    dropped_sides: list[str] = []
+    if check_profile:
+        # R4: a side (transcribe or output) that came from a client profile's
+        # track rule belongs to that profile version. Another (or no) profile
+        # re-derives it, so a channel's track choice never leaks into the next
+        # channel. Sides a person chose explicitly are kept.
         current = {"kind": "client_profile", **profile_identity} if profile_identity else None
-        if selected_from != current:
+        dropped_sides = [
+            side
+            for side, source in sources.items()
+            if isinstance(source, dict) and source.get("kind") == "client_profile" and source != current
+        ]
+        if len(dropped_sides) == len(_SELECTION_SIDES):
             return None
     if record.get("track_signature") != canonical_hash(tracks["audio_streams"]):
         raise ValueError("오디오 구성이 바뀌어 이전 오디오 선택을 재사용할 수 없습니다. 트랙을 다시 듣고 선택하세요.")
@@ -774,6 +794,10 @@ def _read_saved_audio_selection(
     else:
         transcribe = [int(value) for value in transcribe_values or []]
         output = [int(value) for value in output_values or []]
+    if "transcribe" in dropped_sides:
+        transcribe = []
+    if "output" in dropped_sides:
+        output = []
     allowed = {item.global_index for item in media.audio_streams}
     _validate_stream_indexes(transcribe, allowed, "전사")
     _validate_stream_indexes(output, allowed, "출력")
@@ -784,7 +808,8 @@ def _read_saved_audio_selection(
         "source_fingerprint": record["source_fingerprint"],
         "selected_by_user": bool(record.get("selected_by_user", True)),
         "legacy_fallback_used": bool(record.get("legacy_fallback_used", False) or legacy),
-        **({"selected_from": selected_from} if isinstance(selected_from, dict) else {}),
+        "sources": {side: (None if side in dropped_sides else sources[side]) for side in _SELECTION_SIDES},
+        "dropped_sides": dropped_sides,
     }
 
 
@@ -816,14 +841,22 @@ def _resolve_audio_selection(
         if replace_both
         else _read_saved_audio_selection(root, media, tracks, profile_identity, check_profile=apply_client_profile)
     )
+    selection_path = root / "03_ANALYSIS" / "voice_selection.json"
     stale_profile_selection = bool(
         apply_client_profile
         and not replace_both
-        and saved is None
-        and (root / "03_ANALYSIS" / "voice_selection.json").is_file()
-        and isinstance(_json_read(root / "03_ANALYSIS" / "voice_selection.json").get("selected_from"), dict)
+        and (
+            (saved is not None and saved["dropped_sides"])
+            or (
+                saved is None
+                and selection_path.is_file()
+                and any(_selection_sources(_json_read(selection_path)).values())
+            )
+        )
     )
-    selected_from = saved.get("selected_from") if saved else None
+    sources: dict[str, Any] = dict(saved["sources"]) if saved else {side: None for side in _SELECTION_SIDES}
+    # Sides with no usable saved value: a client profile may fill them.
+    open_sides = set(saved["dropped_sides"]) if saved else set(_SELECTION_SIDES)
     track_rule_status = "saved_selection" if saved else "not_applied"
     transcribe = list(saved["transcribe_global_stream_indexes"]) if saved else []
     output = list(saved["output_global_stream_indexes"]) if saved else []
@@ -837,35 +870,49 @@ def _resolve_audio_selection(
         output = list(transcribe)
         fallback_used = True
         selected_by_user = True
-        selected_from = None
+        sources = {side: None for side in _SELECTION_SIDES}
+        open_sides = set()
         track_rule_status = "explicit_selection"
     else:
+        # Overriding one side leaves the other side's origin untouched.
         if transcribe_override is not None:
             transcribe = _parse_stream_list(transcribe_override)
             selected_by_user = True
-            selected_from = None
+            sources["transcribe"] = None
+            open_sides.discard("transcribe")
             track_rule_status = "explicit_selection"
         if output_override is not None:
             output = _parse_stream_list(output_override)
             selected_by_user = True
-            selected_from = None
+            sources["output"] = None
+            open_sides.discard("output")
             track_rule_status = "explicit_selection"
 
     current_signature = canonical_hash(tracks["audio_streams"])
     no_override = legacy_override is None and transcribe_override is None and output_override is None
-    if not saved and no_override and apply_client_profile and profile_record is not None:
-        # R4: a client profile replaces the configured default selection.
+    if open_sides and apply_client_profile and profile_record is not None:
+        # R4: a client profile fills every side without a saved or explicit
+        # choice, and replaces the configured default selection.
         rule = profile_record["settings"]["audio_track_rule"]
         label = f"{profile_record['profile_id']}@{profile_record['version']}"
         if rule is None:
-            track_rule_status = "not_set"
+            if track_rule_status != "explicit_selection":
+                track_rule_status = "not_set"
         elif rule["track_signature"] == current_signature:
-            transcribe = list(rule["transcribe_stream_indexes"])
-            output = list(rule["output_stream_indexes"])
+            profile_source = {"kind": "client_profile", **(profile_identity or {})}
+            if "transcribe" in open_sides:
+                transcribe = list(rule["transcribe_stream_indexes"])
+                sources["transcribe"] = profile_source
+            if "output" in open_sides:
+                output = list(rule["output_stream_indexes"])
+                sources["output"] = profile_source
             selected_by_user = True
-            selected_from = {"kind": "client_profile", **(profile_identity or {})}
             track_rule_status = "applied"
-            print(f"클라이언트 프로필 {label}의 트랙 선택 규칙을 적용했습니다: 전사 {transcribe}, 출력 {output}")
+            print(
+                f"클라이언트 프로필 {label}의 트랙 선택 규칙을 적용했습니다"
+                f"({', '.join('전사' if side == 'transcribe' else '출력' for side in _SELECTION_SIDES if side in open_sides)}): "
+                f"전사 {transcribe}, 출력 {output}"
+            )
         else:
             track_rule_status = "track_layout_mismatch"
             print(
@@ -893,8 +940,10 @@ def _resolve_audio_selection(
         "selected_by_user": selected_by_user,
         "legacy_fallback_used": fallback_used,
     }
-    if selected_from:
-        result["selected_from"] = selected_from
+    if any(sources.values()):
+        result["selected_from_by_side"] = sources
+        if sources["transcribe"] == sources["output"]:
+            result["selected_from"] = sources["transcribe"]
     if apply_client_profile and profile_record is not None:
         result["client_profile_track_rule"] = track_rule_status
     if stale_profile_selection:
@@ -1671,6 +1720,20 @@ def _command_prepare(args: argparse.Namespace) -> int:
             except Exception as exc:
                 checkpoint.fail("audio_roughcut", exc)
                 raise
+        else:
+            # The WAV depends only on the transcribe streams and cuts, so it is
+            # reused. The selection record beside it must still follow the
+            # current output choice (R4: switching profiles changes outputs).
+            recorded = _json_read(voice_tracks_path)
+            current_fields = {
+                "output_global_stream_indexes": output_selected,
+                "legacy_fallback_used": selection["legacy_fallback_used"],
+            }
+            if any(recorded.get(key) != value for key, value in current_fields.items()):
+                atomic_write_json(voice_tracks_path, {**recorded, **current_fields})
+                stage_metadata = checkpoint.data.get("stages", {}).get("audio_roughcut", {}).get("metadata")
+                # Re-record output fingerprints so the cache stays valid.
+                checkpoint.complete("audio_roughcut", stage_metadata)
     else:
         checkpoint.data["stages"]["audio_roughcut"] = {
             "status": "needs_review",

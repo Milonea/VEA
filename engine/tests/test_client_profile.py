@@ -392,3 +392,25 @@ def test_transcribe_uses_profile_glossary_unless_explicit(tmp_path, monkeypatch)
     _activate(project, with_glossary)
     run()
     assert Path(captured[-1]) == glossary_path
+
+
+def test_default_padding_keeps_r3_duplicate_preserve_with_explicit_zero_padding():
+    """R4 review: "유지 앞뒤 0초" + "보존" on the same range stays a merged preserve under a profile."""
+    text = "00:00:01~00:00:02 유지 앞뒤 0초\n00:00:01~00:00:02 보존"
+    plain = parse_instructions(text, source_file="src.mp4", fps=FPS, duration=Fraction(60))
+    profiled = _parse(text, padding=(Fraction(1, 5), Fraction(1, 5)))
+    assert not blocking_edits(plain.edits)
+    assert not blocking_edits(profiled.edits)
+    assert profiled.to_dict() == plain.to_dict()
+    first = profiled.edits[0]
+    assert (first.padding_before, first.padding_after, first.preserve) == (0, 0, True)
+    assert [edit.validation_status for edit in profiled.edits] == ["valid", "duplicate"]
+
+
+def test_default_padding_still_blocks_conflicting_explicit_duplicate_padding():
+    text = "00:00:01~00:00:02 유지 앞뒤 0초\n00:00:01~00:00:02 유지 앞뒤 0.5초\n00:00:01~00:00:02 보존"
+    plain = parse_instructions(text, source_file="src.mp4", fps=FPS, duration=Fraction(60))
+    profiled = _parse(text, padding=(Fraction(1, 5), Fraction(1, 5)))
+    assert [edit.validation_status for edit in plain.edits][:2] == ["overlap", "overlap"]
+    assert [edit.validation_status for edit in profiled.edits][:2] == ["overlap", "overlap"]
+    assert blocking_edits(profiled.edits)

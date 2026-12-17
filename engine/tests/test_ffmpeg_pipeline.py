@@ -1440,3 +1440,100 @@ def test_client_profile_track_rule_requires_reselection_for_new_track_layout(syn
     assert main(["select-audio", str(project), "--transcribe-streams", "1", "--output-streams", "1"]) == 0
     assert main(["resume", str(project)]) == 0
     assert json.loads((project / "02_INSTRUCTIONS" / "request.json").read_text(encoding="utf-8"))["client_profile"]["profile_id"] == "channel-a"
+
+
+def _profiles_with_rules(synthetic_media, tmp_path, rules: dict[str, tuple[list[int], list[int]]]) -> Path:
+    """Create one client profile per rule on the synthetic source's track layout."""
+    store = tmp_path / "rule store"
+    reference = tmp_path / "rule reference"
+    assert main(
+        ["prepare", "--source", str(synthetic_media), "--instructions", "00:00:00~00:00:01 유지", "--project-dir", str(reference)]
+    ) == 2
+    assert main(["select-audio", str(reference), "--transcribe-streams", "1", "--output-streams", "1"]) == 0
+    signature = json.loads((reference / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))["track_signature"]
+    for name, (transcribe, output) in rules.items():
+        settings = tmp_path / f"{name}.json"
+        settings.write_text(
+            json.dumps(
+                {
+                    "audio_track_rule": {
+                        "track_signature": signature,
+                        "transcribe_stream_indexes": transcribe,
+                        "output_stream_indexes": output,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert main(["client-profile", "create", name, "--store", str(store), "--settings-json", str(settings)]) == 0
+    return store
+
+
+def _prepare_with_profile(source: Path, project: Path, store: Path, profile: str, *extra: str) -> dict:
+    assert main(
+        [
+            "prepare", "--source", str(source), "--instructions", "00:00:00~00:00:01 유지",
+            "--project-dir", str(project), "--client-profile", profile, "--client-profile-store", str(store), *extra,
+        ]
+    ) == 0
+    selection = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+    voice_tracks = json.loads((project / "05_AUDIO" / "voice_tracks.json").read_text(encoding="utf-8"))
+    return {
+        "selection": (selection["transcribe_global_stream_indexes"], selection["output_global_stream_indexes"]),
+        "sources": selection.get("selected_from_by_side"),
+        "voice_tracks": (voice_tracks["transcribe_global_stream_indexes"], voice_tracks["output_global_stream_indexes"]),
+    }
+
+
+def test_explicit_transcribe_choice_keeps_profile_origin_of_output_side(synthetic_media, tmp_path):
+    """R4 review: overriding one side must not turn the other side's profile value into a lasting choice."""
+    store = _profiles_with_rules(synthetic_media, tmp_path, {"channel-a": ([1], [1]), "channel-b": ([2], [2])})
+    project = tmp_path / "one side override"
+
+    assert _prepare_with_profile(synthetic_media, project, store, "channel-a")["selection"] == ([1], [1])
+    overridden = _prepare_with_profile(synthetic_media, project, store, "channel-a", "--transcribe-streams", "2")
+    assert overridden["selection"] == ([2], [1])
+    assert overridden["sources"]["transcribe"] is None
+    assert overridden["sources"]["output"]["profile_id"] == "channel-a"
+
+    switched = _prepare_with_profile(synthetic_media, project, store, "channel-b")
+    # The person's transcribe choice stays; A's output value is not reused under B.
+    assert switched["selection"] == ([2], [2])
+    assert switched["voice_tracks"] == ([2], [2])
+    assert switched["sources"]["output"]["profile_id"] == "channel-b"
+
+    back = _prepare_with_profile(synthetic_media, project, store, "channel-a")
+    assert back["selection"] == ([2], [1])
+    assert back["voice_tracks"] == ([2], [1])
+    assert back["sources"]["output"]["profile_id"] == "channel-a"
+
+    # Without a profile, no profile-derived side survives.
+    assert main(
+        ["prepare", "--source", str(synthetic_media), "--instructions", "00:00:00~00:00:01 유지", "--project-dir", str(project)]
+    ) == 0
+    selection = json.loads((project / "03_ANALYSIS" / "voice_selection.json").read_text(encoding="utf-8"))
+    assert (selection["transcribe_global_stream_indexes"], selection["output_global_stream_indexes"]) == ([2], [])
+    assert "selected_from_by_side" not in selection
+
+
+def test_output_only_profile_switch_updates_voice_tracks_record(synthetic_media, tmp_path):
+    """R4 review: same transcribe streams and cuts, different output streams (A → B → A)."""
+    store = _profiles_with_rules(synthetic_media, tmp_path, {"channel-a": ([1], [1]), "channel-b": ([1], [2])})
+    project = tmp_path / "output only switch"
+    wav = project / "05_AUDIO" / "roughcut_voice.wav"
+
+    first_a = _prepare_with_profile(synthetic_media, project, store, "channel-a")
+    wav_fingerprint = hashlib.sha256(wav.read_bytes()).hexdigest()
+    b = _prepare_with_profile(synthetic_media, project, store, "channel-b")
+    second_a = _prepare_with_profile(synthetic_media, project, store, "channel-a")
+
+    assert first_a["selection"] == first_a["voice_tracks"] == ([1], [1])
+    assert b["selection"] == b["voice_tracks"] == ([1], [2])
+    assert second_a["selection"] == second_a["voice_tracks"] == ([1], [1])
+    # The WAV was reused (same transcribe stream and cuts) and the cache still verifies.
+    assert hashlib.sha256(wav.read_bytes()).hexdigest() == wav_fingerprint
+    checkpoint = cli.Checkpoint(project)
+    stage = checkpoint.data["stages"]["audio_roughcut"]
+    assert checkpoint.cached("audio_roughcut", stage["signature"], stage["outputs"])
+    xml_root = ET.parse(project / "04_ROUGHCUT" / "roughcut.xml").getroot()
+    assert [track.findtext("enabled") for track in xml_root.findall("./sequence/media/audio/track")] == ["TRUE", "FALSE"]
