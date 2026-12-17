@@ -772,3 +772,21 @@ def test_protocol_document_describes_both_decisions_and_gate():
     text = PROTOCOL.read_text(encoding="utf-8")
     for phrase in ("Product Acceptance", "Competitive Advantage", "--gate", "기준선"):
         assert phrase in text
+
+
+def test_format_report_first_line_stays_the_legacy_combined_verdict(tmp_path, capsys):
+    doc = full_passing_document()
+    doc["axes"]["recovery"] = recovery_axis(vea_seconds=250)
+    source = write(tmp_path, doc)
+
+    for gate in (None, "product", "competitive", "combined"):
+        argv = ["summarize", str(source)] + ([] if gate is None else ["--gate", gate])
+        cb.main(argv)
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[0] == "AMO-16 비교 실측 판정: 불합격"
+        assert lines[1] == "AMO-16 제품 합격(Product Acceptance): 합격"
+        assert lines[2] == "AMO-16 경쟁 우위(Competitive Advantage): 불합격"
+
+    assert cb.format_report(cb.evaluate(full_passing_document())).splitlines()[0] == "AMO-16 비교 실측 판정: 합격"
+    template = cb.format_report(cb.evaluate(json.loads(TEMPLATE.read_text(encoding="utf-8"))))
+    assert template.splitlines()[0] == "AMO-16 비교 실측 판정: 미측정"

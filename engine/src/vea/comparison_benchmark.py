@@ -818,10 +818,11 @@ VERDICT_LABELS = {PASS: "합격", FAIL: "불합격", UNMEASURED: "미측정"}
 def format_report(report: dict[str, Any]) -> str:
     product = report["product_acceptance"]
     competitive = report["competitive_advantage"]
+    # 첫 줄은 이전과 같은 종합 판정 문구를 그대로 둔다(첫 줄을 읽는 기존 호출자 호환).
     lines = [
+        f"AMO-16 비교 실측 판정: {VERDICT_LABELS[report['verdict']]}",
         f"AMO-16 제품 합격(Product Acceptance): {VERDICT_LABELS[product['verdict']]}",
         f"AMO-16 경쟁 우위(Competitive Advantage): {VERDICT_LABELS[competitive['verdict']]}",
-        f"AMO-16 비교 실측 판정: {VERDICT_LABELS[report['verdict']]} (제품 합격과 경쟁 우위를 합친 종합 판정)",
         "",
         "제품 합격 (VEA 자체 목표, 경쟁 제품 결과와 무관)",
     ]
