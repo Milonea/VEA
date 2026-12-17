@@ -1,7 +1,14 @@
 """AMO-16 비교 실측 기록의 집계와 합격 판정.
 
-실측 기록(JSON)을 읽어 네 비교 축(시간, 반복 설정, 한국어, 복구)의 합격 여부와
-경쟁 제품 대비 우위를 산출한다. 이 모듈은 숫자를 만들어 내지 않는다. 증거가
+실측 기록(JSON)을 읽어 네 비교 축(시간, 반복 설정, 한국어, 복구)에 대해 두 판정을
+따로 산출한다.
+
+- 제품 합격(Product Acceptance): VEA 자체의 품질·생산성 목표 충족 여부. VEA 자체
+  기준과 기준선(시간 축의 Premiere Pro 수동 편집) 대비 절감률만 본다.
+- 경쟁 우위(Competitive Advantage): 특정 경쟁 제품 대비 우위를 주장할 수 있는지.
+  경쟁 제품 실측이 모자라거나 특정 경쟁 제품보다 느려도 제품 합격은 막지 않는다.
+
+보고서의 ``verdict``는 이전 방식(두 판정을 합친 종합 판정)으로 호환을 위해 남긴다. 이 모듈은 숫자를 만들어 내지 않는다. 증거가
 빠졌거나 비교할 수 없는 기록은 제외하고, 표본이 모자라면 ``unmeasured``(미측정)로
 남긴다. 프로토콜은 ``docs/benchmark/amo-16-비교-실측-프로토콜.md``에 있다.
 
@@ -9,8 +16,10 @@
 
     python -m vea.comparison_benchmark validate <기록.json>
     python -m vea.comparison_benchmark summarize <기록.json> [--json] [--output 보고서.json]
+        [--gate product|competitive|combined]
 
-종료 코드: 0 모든 축 합격, 1 불합격 축 있음, 2 입력 오류, 3 불합격은 없지만 미측정 축 있음.
+종료 코드는 ``--gate``로 고른 판정을 따른다(기본 ``product``, 제품 합격):
+0 합격, 1 불합격 있음, 2 입력 오류, 3 불합격은 없지만 미측정 있음.
 """
 
 from __future__ import annotations
@@ -58,6 +67,16 @@ AXIS_COMPETITORS = {
     "korean": ("cutback", "vrew"),
     "recovery": ("makemyclip", "recut"),
 }
+
+# 제품 합격 판정에 쓰는 기준선 비교. 경쟁 제품이 아니라 VEA가 대체하려는 기존 작업
+# 흐름(Premiere Pro 수동 편집)이며, 시간 축의 생산성 목표(개입 시간 50% 절감)를 잰다.
+# 여기에 없는 비교는 모두 경쟁 우위 판정에만 쓴다.
+BASELINE_COMPARISONS = {"time": ("premiere",)}
+
+PRODUCT_GATE = "product"
+COMPETITIVE_GATE = "competitive"
+COMBINED_GATE = "combined"
+GATES = (PRODUCT_GATE, COMPETITIVE_GATE, COMBINED_GATE)
 
 # 합격 기준 (AMO-16)
 TIME_MIN_PAIRS = 20
@@ -712,9 +731,81 @@ def evaluate(document: Any) -> dict[str, Any]:
     return {
         "schema": REPORT_SCHEMA,
         "schema_version": SCHEMA_VERSION,
+        # 이전 방식의 종합 판정(제품 합격과 모든 비교를 합침). 호환을 위해 유지한다.
         "verdict": _combine(axis["verdict"] for axis in report_axes.values()),
+        "product_acceptance": product_acceptance(report_axes),
+        "competitive_advantage": competitive_advantage(report_axes),
         "axes": report_axes,
     }
+
+
+def _baselines(axis: str) -> tuple[str, ...]:
+    return BASELINE_COMPARISONS.get(axis, ())
+
+
+def product_acceptance(report_axes: dict[str, Any]) -> dict[str, Any]:
+    """VEA 자체 목표 충족 여부. 경쟁 제품 비교 결과는 보지 않는다."""
+    axes: dict[str, Any] = {}
+    for axis, result in report_axes.items():
+        verdicts = [result["vea"]["verdict"]]
+        reasons = list(result["vea"]["reasons"])
+        for baseline in _baselines(axis):
+            comparison = result["comparisons"][baseline]
+            verdicts.append(comparison["verdict"])
+            reasons.extend(f"기준선 {PRODUCT_NAMES[baseline]}: {reason}" for reason in comparison["reasons"])
+        axes[axis] = {
+            "name": result["name"],
+            "verdict": _combine(verdicts),
+            "vea_verdict": result["vea"]["verdict"],
+            "baselines": {
+                baseline: result["comparisons"][baseline]["verdict"] for baseline in _baselines(axis)
+            },
+            "reasons": reasons,
+        }
+    return {"verdict": _combine(item["verdict"] for item in axes.values()), "axes": axes}
+
+
+def competitive_advantage(report_axes: dict[str, Any]) -> dict[str, Any]:
+    """경쟁 제품별 우위 주장 가능 여부. 제품 합격 여부에는 영향을 주지 않는다."""
+    axes: dict[str, Any] = {}
+    competitors: dict[str, dict[str, str]] = {}
+    claims: list[dict[str, str]] = []
+    for axis, result in report_axes.items():
+        verdicts: dict[str, str] = {}
+        for competitor, comparison in result["comparisons"].items():
+            if competitor in _baselines(axis):
+                continue
+            verdicts[competitor] = comparison["verdict"]
+            competitors.setdefault(competitor, {})[axis] = comparison["verdict"]
+            if comparison["verdict"] == PASS:
+                claims.append({"axis": axis, "competitor": competitor})
+        axes[axis] = {
+            "name": result["name"],
+            "verdict": _combine(verdicts.values()),
+            "comparisons": verdicts,
+            "claimable": [name for name, verdict in verdicts.items() if verdict == PASS],
+            "not_advantaged": [name for name, verdict in verdicts.items() if verdict == FAIL],
+            "unmeasured": [name for name, verdict in verdicts.items() if verdict == UNMEASURED],
+        }
+    return {
+        "verdict": _combine(item["verdict"] for item in axes.values()),
+        "axes": axes,
+        "competitors": {
+            name: {"verdict": _combine(by_axis.values()), "axes": by_axis} for name, by_axis in competitors.items()
+        },
+        "claims": claims,
+    }
+
+
+def gate_verdict(report: dict[str, Any], gate: str = PRODUCT_GATE) -> str:
+    """종료 코드에 쓸 판정. product(기본)·competitive·combined(이전 방식)."""
+    if gate == PRODUCT_GATE:
+        return report["product_acceptance"]["verdict"]
+    if gate == COMPETITIVE_GATE:
+        return report["competitive_advantage"]["verdict"]
+    if gate == COMBINED_GATE:
+        return report["verdict"]
+    raise ValueError(f"알 수 없는 판정 기준: {gate}")
 
 
 # ---------------------------------------------------------------------------
@@ -725,7 +816,29 @@ VERDICT_LABELS = {PASS: "합격", FAIL: "불합격", UNMEASURED: "미측정"}
 
 
 def format_report(report: dict[str, Any]) -> str:
-    lines = [f"AMO-16 비교 실측 판정: {VERDICT_LABELS[report['verdict']]}"]
+    product = report["product_acceptance"]
+    competitive = report["competitive_advantage"]
+    # 첫 줄은 이전과 같은 종합 판정 문구를 그대로 둔다(첫 줄을 읽는 기존 호출자 호환).
+    lines = [
+        f"AMO-16 비교 실측 판정: {VERDICT_LABELS[report['verdict']]}",
+        f"AMO-16 제품 합격(Product Acceptance): {VERDICT_LABELS[product['verdict']]}",
+        f"AMO-16 경쟁 우위(Competitive Advantage): {VERDICT_LABELS[competitive['verdict']]}",
+        "",
+        "제품 합격 (VEA 자체 목표, 경쟁 제품 결과와 무관)",
+    ]
+    for axis, item in product["axes"].items():
+        lines.append(f"  [{item['name']}] {VERDICT_LABELS[item['verdict']]}")
+    lines.append("경쟁 우위 (우위 주장 가능 여부)")
+    for axis, item in competitive["axes"].items():
+        parts = [f"{PRODUCT_NAMES[name]} {VERDICT_LABELS[verdict]}" for name, verdict in item["comparisons"].items()]
+        lines.append(f"  [{item['name']}] {VERDICT_LABELS[item['verdict']]} — {', '.join(parts)}")
+    if competitive["claims"]:
+        claims = ", ".join(
+            f"{AXIS_NAMES[claim['axis']]} 대 {PRODUCT_NAMES[claim['competitor']]}" for claim in competitive["claims"]
+        )
+        lines.append(f"  주장 가능한 우위: {claims}")
+    else:
+        lines.append("  주장 가능한 우위: 없음")
     for axis, result in report["axes"].items():
         lines.append("")
         lines.append(f"[{result['name']}] {VERDICT_LABELS[result['verdict']]} (채택 기록 {result['accepted_runs']}건, 제외 {len(result['excluded_runs'])}건)")
@@ -734,8 +847,9 @@ def format_report(report: dict[str, Any]) -> str:
             lines.append(f"  VEA 자체 기준: {VERDICT_LABELS[vea['verdict']]}")
             lines.extend(f"    - {reason}" for reason in vea["reasons"])
         for competitor, comparison in result["comparisons"].items():
+            role = "기준선" if competitor in _baselines(axis) else "경쟁"
             lines.append(
-                f"  대 {PRODUCT_NAMES[competitor]}: {VERDICT_LABELS[comparison['verdict']]} (짝 {comparison['pairs']}건)"
+                f"  대 {PRODUCT_NAMES[competitor]} ({role}): {VERDICT_LABELS[comparison['verdict']]} (짝 {comparison['pairs']}건)"
             )
             if axis == "time" and comparison["median_reduction"] is not None:
                 lines.append(f"    절감률 중앙값 {comparison['median_reduction']:.1%}")
@@ -783,10 +897,16 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="action", required=True)
     child = sub.add_parser("validate", help="기록 형식 검사와 제외될 기록 목록 표시")
     child.add_argument("measurements", help="실측 기록 JSON")
-    child = sub.add_parser("summarize", help="네 비교 축의 합격·우위 판정")
+    child = sub.add_parser("summarize", help="네 비교 축의 제품 합격·경쟁 우위 판정")
     child.add_argument("measurements", help="실측 기록 JSON")
     child.add_argument("--json", action="store_true", help="판정 보고서를 JSON으로 출력")
     child.add_argument("--output", help="판정 보고서 JSON 저장 경로 (기존 파일은 덮어쓰지 않음)")
+    child.add_argument(
+        "--gate",
+        choices=GATES,
+        default=PRODUCT_GATE,
+        help="종료 코드에 쓸 판정: product(제품 합격, 기본), competitive(경쟁 우위), combined(이전 종합 판정)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -808,7 +928,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(format_report(report))
-    return EXIT_CODES[report["verdict"]]
+    return EXIT_CODES[gate_verdict(report, args.gate)]
 
 
 if __name__ == "__main__":
