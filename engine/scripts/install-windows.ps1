@@ -82,6 +82,11 @@ if ($WithCuda) {
 if ($LASTEXITCODE -ne 0) {
     throw "vea doctor에서 오류가 발생했습니다."
 }
+# R7: 환경 검사(ASCII JSON). 실패 항목은 `vea recover <code>`로 해결 방법을 봅니다.
+& $VeaExe setup check --json
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "vea setup check에서 필수 검사 실패가 있습니다. 위 recovery_codes를 vea recover <code>로 확인하세요."
+}
 Write-Host "Windows 가상환경: $VenvDir"
 $ActivateScript = Join-Path $VenvDir "Scripts\Activate.ps1"
 Write-Host ('활성화: & "{0}"' -f $ActivateScript)

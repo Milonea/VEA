@@ -1,0 +1,69 @@
+{
+  "schema": "vea-diagnostics-bundle-v1",
+  "created_at": "2026-12-18T00:00:00Z",
+  "vea_version": "0.1.0",
+  "consent": {
+    "granted": true,
+    "method": "flag",
+    "granted_at": "2026-12-18T00:00:00Z",
+    "options": {
+      "include_transcripts": false,
+      "include_paths": false
+    }
+  },
+  "privacy": {
+    "source_media": "never_included",
+    "client_request": "never_included",
+    "transcripts": "excluded_by_default",
+    "identifying_paths": "redacted_by_default",
+    "network": "not_used"
+  },
+  "contents": [
+    {
+      "name": "environment.json",
+      "category": "environment",
+      "bytes": 3,
+      "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    },
+    {
+      "name": "setup_check.json",
+      "category": "setup_check",
+      "bytes": 3,
+      "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    },
+    {
+      "name": "license_status.json",
+      "category": "license_status",
+      "bytes": 3,
+      "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    },
+    {
+      "name": "project/summary.json",
+      "category": "project_summary",
+      "bytes": 3,
+      "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    }
+  ],
+  "excluded": [
+    {
+      "category": "source_media",
+      "files": 3,
+      "reason": "never_included"
+    },
+    {
+      "category": "client_request",
+      "files": 2,
+      "reason": "never_included"
+    },
+    {
+      "category": "transcript",
+      "files": 2,
+      "reason": "excluded_by_default"
+    },
+    {
+      "category": "identifying_paths",
+      "files": 0,
+      "reason": "redacted_by_default"
+    }
+  ]
+}
