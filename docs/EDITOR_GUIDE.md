@@ -206,7 +206,7 @@ vea report <PROJECT>
 
 - `verify`는 `10_REPORTS/validation.md`를 쓰고 `10_REPORTS/codex_handoff.md`를 갱신합니다. `codex_handoff.md`의 해시는 `manifest.json`의 자산 목록에도 반영되지만, manifest의 다른 항목은 바꾸지 않습니다.
 - `report`는 체크포인트 단계별 상태와 주요 산출물 존재 여부를 출력하고, 버전 인덱스 `project_versions.json`, `manifest.json`, `10_REPORTS/codex_handoff.md`를 갱신합니다.
-- 전달 패키지를 다시 만들려면 `vea handoff <PROJECT>`를 씁니다. 패키지 정보는 프로젝트 루트의 `manifest.json`과 `validation.md`, `10_REPORTS/validation.md`, `10_REPORTS/codex_handoff.md`에 씁니다. `--include-source`를 붙이면 원본 사본을 `01_SOURCE`에 복사합니다. 별도 전달 폴더(`06_HANDOFF`)는 쓰지 않으므로 전달할 때는 프로젝트 폴더 전체를 넘깁니다.
+- 전달 패키지를 다시 만들려면 `vea handoff <PROJECT>`를 씁니다. 패키지 정보는 프로젝트 루트의 `manifest.json`과 `validation.md`, `10_REPORTS/validation.md`, `10_REPORTS/codex_handoff.md`에 씁니다. `--include-source`를 붙이면 원본 사본을 `01_SOURCE`에 복사합니다. `handoff`는 별도 전달 폴더를 만들지 않으므로 전달할 때는 프로젝트 폴더 전체를 넘깁니다. `06_HANDOFF/premiere/`는 R5 인계 묶음(4.5) 전용입니다.
 
 ### 4.5 Premiere에서 러프컷 XML 가져오기 (사람)
 
@@ -220,6 +220,14 @@ vea project register <PROJECT> --file 08_PREMIERE/<이름>.prproj --stage ROUGHC
 ```
 
 Premiere 메뉴 이름은 버전마다 다를 수 있습니다. 실제 호스트 동작은 아직 지원 완료로 확인되지 않았습니다([FEATURE_SUPPORT_MATRIX.md](FEATURE_SUPPORT_MATRIX.md)).
+
+**승인된 계획으로 인계할 때(R5):** 자막 검수(4.7)까지 마쳤다면 `vea premiere-handoff preview` → `approve` → `build`로 XML, 컷 이후 SRT, 원본↔출력 시간 대응표, 누락 미디어 보고서를 한 승인 계획에서 함께 만들고, 가져온 뒤 `verify`로 검사점별 1프레임 이내·트랙 순서·음소거 범위를 대조합니다. 자세한 절차는 [편집 가능한 Premiere 인계](PREMIERE_HANDOFF.md)에 있습니다.
+
+```bash
+vea premiere-handoff approve <PROJECT> --checkpoint 00:00:05:12
+vea premiere-handoff build <PROJECT>
+vea premiere-handoff verify <PROJECT> --observation 10_REPORTS/premiere_handoff_observation.json
+```
 
 ### 4.6 전사 (자동)
 
@@ -374,6 +382,9 @@ vea project index <PROJECT>
 | `project register` | `.prproj`/`.xml`(해시) | 버전 인덱스, `project.json` | 프로젝트 밖 파일은 거부 |
 | `premiere-video-only-xml` | 입력 XML | `.xml` 출력 경로 | 기존 출력은 기본 거부, `--overwrite`로 교체. 입력 XML·XML의 file URL 미디어 별칭은 항상 거부 |
 | `export-timeline-ir` | `edit_map.json`, `project.json`, `media_info.json` | `04_ROUGHCUT/timeline_ir.json`(공통 `TimelineIR` v1, 로컬 절대 경로 제외) | 항상 새 파일만 만듦. 출력 경로에 무엇이든(파일·FIFO·symlink) 있으면 열거나 옮기지 않고 거부하며 `timeline_ir_v2.json`처럼 새 경로를 `--output`으로 지정하도록 안내. 같은 이름 교체(`--overwrite`)는 지원 중단되어 받으면 거부. 확인 뒤 생긴 파일도 덮지 않음. 완성·fsync한 파일을 하드 링크로만 공개하며 하드 링크 미지원 볼륨(FAT/exFAT 등)은 거부. 프로젝트 안에서는 `04_ROUGHCUT/` 바로 아래 새 JSON만 허용하고(`edit_map.json`·`cuts.csv`·`roughcut.xml` 이름 제외), 원본·CFR sidecar·`project.json`·`request.json`·`03_ANALYSIS` 재개 파일은 직접 경로·`..`·symlink·hardlink·대소문자 별칭 모두 거부. 겹치는 컷·원본/타임라인 길이 불일치·비정수 프레임은 쓰기 전 거부 |
+| `premiere-handoff approve` | `edit_map.json`, `media_info.json`, `project.json`, 자막(프로젝트 안) | `04_ROUGHCUT/premiere_handoff_plan.json`·`_approval.json`·`_ledger.json` | 새 승인마다 계획·승인 기록을 교체하고 원장에 추가(이전 승인 ID도 원장에 남음). `preview`는 쓰지 않음 |
+| `premiere-handoff build` | 위 입력과 승인 기록 | `06_HANDOFF/premiere/<승인 ID>/` 새 폴더 | 승인이 바뀌었거나 변조됐으면 쓰지 않음. 같은 승인 폴더가 있으면 원장에 고정한 생성 기록·승인 ID·계획 ID·digest·해시가 모두 같을 때만 재사용(다르면 거부)하고, 재사용 때도 현재 원본을 다시 확인해 누락·변경이면 묶음을 둔 채 코드 2. `04_ROUGHCUT/roughcut.xml`·원본은 바꾸지 않음 |
+| `premiere-handoff verify` | 관측 기록, 인계 묶음 | `10_REPORTS/premiere_handoff_verification.json`·`.md` | 확인 없이 교체 |
 | UXP 패널 | 기준 `.prproj` | `08_PREMIERE`의 새 REVIEW 사본 | 기준본은 Save As로 보존 |
 
 공통으로, 엔진이 정하는 기본 출력 경로는 프로젝트 폴더 안이며, 엔진은 원본 미디어를 지우지 않습니다. ffmpeg 출력은 프로젝트 폴더 안의 임시 파일에 쓴 뒤 교체합니다. 엔진은 `.prproj`를 해시 계산용으로 읽기만 합니다.
@@ -459,5 +470,6 @@ vea relink <PROJECT> --source <새 원본 경로>
 ## 7. 관련 문서
 
 - [PREMIERE_SUBTITLE_VERIFICATION.md](PREMIERE_SUBTITLE_VERIFICATION.md): 자막 검증 JSON 작성 절차
+- [PREMIERE_HANDOFF.md](PREMIERE_HANDOFF.md): 승인된 계획 하나로 만드는 Premiere 인계 묶음과 실기 대조(R5)
 - [UXP Silence Review 패널 README](../integrations/premiere/uxp/silence-review/README.md)
 - [PREMIERE_INTEGRATION.md](PREMIERE_INTEGRATION.md), [EXTERNAL_WORKSPACE.md](EXTERNAL_WORKSPACE.md), [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md)

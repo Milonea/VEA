@@ -42,6 +42,7 @@ from .media import (
 from .models import EditDecision, FrameRate, InstructionSet, TimelineClip
 from .package import finalize_handoff, premiere_verification_status, refresh_codex_handoff_report, write_cuts_csv, _has_verified_premiere_subtitles
 from .premiere import export_fcp7_xml, export_video_only_source_xml
+from . import premiere_handoff
 from .paths import normalize_path, same_path
 from .project import find_existing_projects, initialize_project, safe_project_name
 from .relink import relink_project
@@ -3157,6 +3158,81 @@ def _command_premiere_video_only_xml(args: argparse.Namespace) -> int:
     return 0
 
 
+def _command_premiere_handoff(args: argparse.Namespace) -> int:
+    """R5: approve one plan, build the editable Premiere bundle, verify host observations."""
+    root = Path(args.project_dir).expanduser().resolve()
+    action = args.premiere_handoff_command
+    if action in {"preview", "approve"}:
+        options = {
+            "subtitle": args.srt,
+            "subtitle_timebase": args.srt_timebase,
+            "checkpoints": args.checkpoint,
+            "source_checkpoints": args.source_checkpoint,
+            "sequence_name": args.sequence_name,
+        }
+        try:
+            if action == "preview":
+                plan, binding, notes = premiere_handoff.preview_plan(root, **options)
+            else:
+                approved = premiere_handoff.approve_plan(root, **options)
+                plan, binding, notes = approved["plan"], approved["approval"]["binding"], []
+        except premiere_handoff.HandoffError as exc:
+            print(f"인계 계획 보류: {exc}")
+            return 2
+        fps = FrameRate.parse(Fraction(plan["fps"]["numerator"], plan["fps"]["denominator"]))
+        print(f"계획 ID: {plan['plan_id']}")
+        print(f"시퀀스: {plan['sequence_name']} ({len(plan['clips'])}개 컷, FPS {fps.value})")
+        print(f"자막: {plan['subtitle']['path']} (시간 기준 {plan['subtitle']['timebase']})")
+        print(f"Premiere 출력 오디오 스트림: {plan['output_audio_global_stream_indexes']}")
+        for point in plan["checkpoints"]:
+            print(f"- 검사점 {point['id']}: 출력 {premiere_handoff.frames_to_timecode(point['output_frame'], fps)}")
+        for note in notes:
+            print(f"- 확인 필요: {note}")
+        if action == "preview":
+            print(json.dumps(binding, ensure_ascii=False, indent=2))
+            print("미리보기입니다. 확인 후 `vea premiere-handoff approve`로 승인하세요.")
+            return 2 if notes else 0
+        print(f"승인 ID: {approved['approval']['approval_id']}")
+        print(f"승인 기록: {root / premiere_handoff.APPROVAL_FILE}")
+        print("다음: `vea premiere-handoff build`로 XML·컷 이후 SRT·시간 대응표·누락 미디어 보고서를 만드세요.")
+        return 0
+    if action == "build":
+        try:
+            result = premiere_handoff.build_bundle(root)
+        except premiere_handoff.ApprovalProblem as exc:
+            print(f"인계 생성 거부 ({exc.code}): {exc}")
+            if exc.changed_fields:
+                print(f"바뀐 항목: {', '.join(exc.changed_fields)}")
+            return 2
+        except premiere_handoff.HandoffError as exc:
+            print(f"인계 생성 보류: {exc}")
+            return 2
+        manifest = result["manifest"]
+        folder = result["folder"]
+        print(("기존 인계 묶음 확인(변경 없음): " if result["reused"] else "인계 묶음 생성: ") + str(folder))
+        for name in premiere_handoff.BUNDLE_FILES.values():
+            print(f"- {name}")
+        print(f"자막 {manifest['cue_count']}개 (컷으로 제외 {manifest['dropped_cue_count']}개), 컷 {manifest['clip_count']}개")
+        if result["status"] != "ready":
+            media_check = result["media_check"]
+            print(f"누락·변경 미디어 {media_check['missing_count']}건 — 인계 보류: {root / premiere_handoff.MEDIA_CHECK_REPORT}")
+            for entry in media_check["entries"]:
+                if entry["status"] != "present":
+                    print(f"- {entry['status']}: {entry.get('name') or entry.get('path')}")
+            print("기존 묶음은 그대로 두었습니다. 원본을 되돌리거나 `vea relink` 후 새로 승인·생성하세요.")
+            return 2
+        print("Premiere에서 XML과 SRT를 가져온 뒤 observation_template.json을 채워 `vea premiere-handoff verify`로 대조하세요.")
+        return 0
+    report = premiere_handoff.verify_observation(root, args.observation)
+    print(f"Premiere 인계 대조: {report['status']}")
+    for problem in report.get("problems", []) + report.get("identity_problems", []):
+        print(f"- {problem}")
+    for failure in (report.get("comparison") or {}).get("failures", []):
+        print(f"- {failure}")
+    print(f"결과: {root / premiere_handoff.REPORT_JSON}")
+    return 0 if report["status"] == "verified" else 2
+
+
 def _saved_hash_media_policy(root: Path, request: dict[str, Any]) -> bool | None:
     value = request.get("hash_media")
     if isinstance(value, bool):
@@ -3691,6 +3767,36 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--source-file-id", default="source-1", help="원본 영상 XML 파일 ID")
     command.add_argument("--overwrite", action="store_true", help="기존 XML 교체 허용 (입력·미디어 별칭 금지)")
     command.set_defaults(handler=_command_premiere_video_only_xml)
+
+    command = sub.add_parser(
+        "premiere-handoff",
+        help="승인된 계획 하나로 Premiere XML·컷 이후 SRT·시간 대응표·누락 미디어 보고서 생성과 실기 대조 (R5)",
+    )
+    handoff_sub = command.add_subparsers(dest="premiere_handoff_command", required=True)
+    for action, help_text in (
+        ("preview", "승인 전 인계 계획과 결속 값 확인(파일을 쓰지 않음)"),
+        ("approve", "현재 러프컷·자막·검사점으로 인계 계획을 고정하고 승인 기록 발급"),
+    ):
+        child = handoff_sub.add_parser(action, help=help_text)
+        child.add_argument("project_dir")
+        child.add_argument("--srt", help="자막 원본(프로젝트 안). 기본: 07_TRANSCRIPTS/transcript_reviewed.srt, 없으면 transcript.srt")
+        child.add_argument(
+            "--srt-timebase",
+            choices=premiere_handoff.SUBTITLE_TIMEBASES,
+            default="roughcut",
+            help="자막 시간 기준: roughcut(러프컷 보이스 전사, 기본) 또는 source(원본 전체 전사)",
+        )
+        child.add_argument("--checkpoint", action="append", help="추가 검사점(출력 시간축). 예: 00:00:05:12 또는 5.4. 여러 번 지정")
+        child.add_argument("--source-checkpoint", action="append", help="추가 검사점(원본 시간축, 잘린 구간이면 거부)")
+        child.add_argument("--sequence-name", help="Premiere 시퀀스 이름(기본: 프로젝트 제목)")
+        child.set_defaults(handler=_command_premiere_handoff)
+    child = handoff_sub.add_parser("build", help="승인을 다시 대조한 뒤 06_HANDOFF/premiere/<승인 ID>/ 인계 묶음 생성")
+    child.add_argument("project_dir")
+    child.set_defaults(handler=_command_premiere_handoff)
+    child = handoff_sub.add_parser("verify", help="실제 Premiere 관측 기록을 기대값과 대조(프레임 오차·트랙 순서·음소거 범위)")
+    child.add_argument("project_dir")
+    child.add_argument("--observation", required=True, help="premiere-handoff-observation-v1 JSON")
+    child.set_defaults(handler=_command_premiere_handoff)
 
     command = sub.add_parser("resume", help="저장된 요청과 체크포인트에서 작업 재개")
     command.add_argument("project_dir")

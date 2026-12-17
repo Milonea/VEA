@@ -35,7 +35,11 @@ class SilenceInterval:
 
 def read_srt(path: str | Path) -> list[SubtitleSegment]:
     source = Path(path)
-    content = source.read_text(encoding="utf-8-sig")
+    return parse_srt(source.read_text(encoding="utf-8-sig"), source)
+
+
+def parse_srt(content: str, source: str | Path = "<srt>") -> list[SubtitleSegment]:
+    """Parse SRT text already read (and, if needed, hash-checked) by the caller."""
     cue_pattern = re.compile(
         r"(?ms)^\s*\d+\s*\r?\n"
         r"(\d{2,}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*"

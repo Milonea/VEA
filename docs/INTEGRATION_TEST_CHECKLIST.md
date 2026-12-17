@@ -99,6 +99,20 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 | 5.5 | `vfr_proj`의 `roughcut.xml`도 같은 방법으로 가져오기 | 시퀀스 30fps, proxy 파일을 참조 |
 | 5.6 | 저장 후 `vea project register <IT>\cfr_proj --file 08_PREMIERE\IT_ROUGHCUT.prproj --stage ROUGHCUT --set-current` | 코드 0 |
 
+## 5A. R5 편집 가능한 인계 실기 대조 (M)
+
+절차와 판정 기준은 [편집 가능한 Premiere 인계](PREMIERE_HANDOFF.md#3-실제-premiere-대조-절차-m)에 있습니다. 6.1의 검수본 SRT를 먼저 만들고, 같은 `cfr_proj`에서 진행합니다.
+
+| # | 명령·조작 | 기대 결과 |
+| --- | --- | --- |
+| 5A.1 (A) | `vea premiere-handoff approve <IT>\cfr_proj --checkpoint 00:00:04:00 --source-checkpoint 12` | 코드 0, 승인 ID 출력. 원본 검사점이 잘린 구간이면 코드 2(다른 시각으로 다시) |
+| 5A.2 (A) | `vea premiere-handoff build <IT>\cfr_proj` | 코드 0, `06_HANDOFF\premiere\<승인 ID>\`에 `roughcut.xml`, `roughcut_cut.srt`, `time_map.json`, `missing_media.json`, `expected_checks.json`, `observation_template.json`, `handoff_bundle.json`. `missing_media.json` 상태 `complete` |
+| 5A.3 | `cfr_src.mp4`를 잠시 다른 이름으로 바꾸고 새로 승인·생성한 뒤 이름 원복 | `build` 코드 2, `missing_media.json`에 원본 `missing` |
+| 5A.4 (M) | 새 Premiere 프로젝트 `08_PREMIERE\IT_HANDOFF.prproj`에 5A.2의 XML 가져오기 → SRT를 캡션 트랙으로 배치 → 저장 | 시퀀스 1개, 오류 대화상자 없음, 기존 `IT_ROUGHCUT.prproj`는 열지 않음 |
+| 5A.5 (M) | `observation_template.json`을 `10_REPORTS\premiere_handoff_observation.json`으로 복사해 첫·중간·마지막 컷과 지정 검사점 2개의 원본 영상·음성 프레임, 자막 시작·끝 프레임, 트랙 순서·활성 상태, 음소거 범위, 환경·재현 절차·증거 위치 기록 | 빈 값 없음 |
+| 5A.6 (A) | `vea premiere-handoff verify <IT>\cfr_proj --observation 10_REPORTS\premiere_handoff_observation.json` | 코드 0, `10_REPORTS\premiere_handoff_verification.json` 상태 `verified`. 모든 검사점 오차 1프레임 이하, 트랙 순서 A1 Mic → A2 Game, 음소거 범위 일치 |
+| 5A.7 | 5A.6 뒤 `edit_map.json`을 바꾸는 `vea roughcut` 재실행 → `vea premiere-handoff build` | 코드 2, `APPROVAL_STALE`, 새 묶음 없음 |
+
 ## 6. 자막과 Smart Silence (A + M)
 
 27.0에는 SRT로 캡션 트랙을 만드는 UXP API가 없으므로 캡션 배치는 수동입니다. 합성 음성에는 말이 없어 Whisper 전사 대신 검수본 SRT를 직접 만듭니다.
@@ -158,6 +172,7 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 | 2 합성 미디어 | 검증 대기 | | |
 | 3 CFR 러프컷 | 검증 대기 | | |
 | 4 VFR → CFR proxy | 검증 대기 | | |
+| 5A R5 인계 실기 대조 | 검증 대기 | | |
 | 5 Premiere 가져오기 | 검증 대기 | | |
 | 6 자막·Smart Silence | 검증 대기 | | |
 | 7 UXP 패널 | 검증 대기 | | |

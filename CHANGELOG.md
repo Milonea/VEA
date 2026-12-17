@@ -4,6 +4,7 @@
 
 ## Unreleased — 2026-12-18
 
+- R5 편집 가능한 Premiere 인계(AMO-15): `vea premiere-handoff preview/approve/build/verify`를 추가했습니다. `approve`는 현재 러프컷·원본 요약·출력 오디오 선택·자막 해시·검사점을 `04_ROUGHCUT/premiere_handoff_plan.json`에 고정하고 공통 계약 `ApprovalRecord`와 프로젝트 원장을 씁니다. `build`는 현재 상태로 결속을 다시 계산해 바뀌었거나 변조됐으면(`APPROVAL_STALE`/`_TAMPERED`/`_NOT_ISSUED`) 아무것도 쓰지 않고, 통과하면 `06_HANDOFF/premiere/<승인 ID>/`에 XML, 컷 이후 시간축 SRT(원본 시간축 자막은 유지 구간으로 옮기고 컷에서 나눔), 원본↔출력 시간 대응표, 누락 미디어 보고서, 기대 검사값, 관측 양식을 한 번에 만듭니다. 기존 묶음은 덮어쓰지 않습니다. `verify`는 새 계약 `premiere-handoff-observation-v1`의 실기 관측 기록을 받아 첫·중간·마지막 컷과 지정 검사점의 영상·음성·자막 오차 1프레임 이하, 원본 오디오 트랙 순서·활성 상태, 음소거 범위를 대조해 `10_REPORTS/premiere_handoff_verification.json`에 환경·입력 식별자·기대값과 관측값·재현 절차·증거 링크와 함께 남깁니다. 실제 Premiere 대조는 체크리스트 5A로 검증 대기입니다.
 - R4 클라이언트 프로필과 Recipe(AMO-14): 채널별 용어집, 오디오 트랙 선택 규칙, 무음 기준(`min_silence_gap_seconds`·`subtitle_tail_seconds`), 컷 앞뒤 기본 여백, Recipe 참조를 저장소 밖 프로필 저장소에 불변 버전(`<id>/v0001.json`, `content_hash`)으로 저장합니다. `vea client-profile create/update/clone/show/history/list/diff/status`로 저장·복제·버전·차이를 관리하고, `prepare --client-profile <id>[@버전]`은 선택한 버전을 `02_INSTRUCTIONS/client_profile.json`에 복사해 `request.json`이 해시로 가리키게 합니다. `roughcut`·`resume`·`transcribe`·`silence-split`은 이 프로젝트 스냅샷만 읽으므로 채널 A → B → A 전환 때 B 설정이 A로 새지 않고, 같은 입력·버전·설정이면 출력 구간과 순서가 같습니다. 트랙 규칙은 새 원본의 오디오 트랙 구성이 저장된 구성과 같을 때만 적용하고 다르면 다시 선택하도록 멈춥니다. 프로필 기본 여백은 명시 여백이 없는 유지 구간에만 적용하며 원본 범위·삭제 구간·컷 지점·이웃 유지 구간과 겹치지 않게 줄입니다.
 
 ## Unreleased — 2026-12-17
