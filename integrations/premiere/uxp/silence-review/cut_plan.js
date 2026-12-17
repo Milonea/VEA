@@ -8,6 +8,14 @@ function assertInteger(value, label) {
   return result;
 }
 
+// R3: a client "preserve" instruction always wins over silence removal. VEA
+// moves such candidates out of the split list; refuse them here as well.
+function isSplittable(candidate) {
+  return candidate.candidate_type === "inter_caption"
+    && candidate.protected_by_instruction !== true
+    && candidate.split_api_required !== false;
+}
+
 function buildTargetedCutPlan(candidates, trackSnapshots, selectedTargets) {
   const selected = new Set(
     selectedTargets.map((target) => `${target.media_type}:${assertInteger(target.track_index, "track index")}`),
@@ -16,7 +24,7 @@ function buildTargetedCutPlan(candidates, trackSnapshots, selectedTargets) {
   const boundaries = new Map();
 
   for (const candidate of candidates) {
-    if (candidate.candidate_type !== "inter_caption") continue;
+    if (!isSplittable(candidate)) continue;
     const start = assertInteger(candidate.start_frame, `${candidate.candidate_id} start`);
     const end = assertInteger(candidate.end_frame, `${candidate.candidate_id} end`);
     if (end <= start) throw new Error(`${candidate.candidate_id} has an invalid frame interval.`);
@@ -52,7 +60,7 @@ function buildTargetedCutPlan(candidates, trackSnapshots, selectedTargets) {
       covered_targets: [...boundary.covered_targets].sort(),
     }));
   const candidateOutcomes = candidates
-    .filter((candidate) => candidate.candidate_type === "inter_caption")
+    .filter(isSplittable)
     .map((candidate) => {
       const start = normalizedBoundaries.find((boundary) => boundary.frame === Number(candidate.start_frame));
       const end = normalizedBoundaries.find((boundary) => boundary.frame === Number(candidate.end_frame));

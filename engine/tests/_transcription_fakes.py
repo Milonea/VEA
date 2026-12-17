@@ -9,12 +9,15 @@ name so the transcript text is stable across runs and hosts.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 import wave
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+from vea.checkpoint import canonical_hash
 
 # Keys of transcript metadata that change on every run or host (wall time,
 # memory peaks, absolute paths). Golden comparisons drop them.
@@ -32,6 +35,42 @@ def write_silent_wav(path: Path, seconds: float) -> None:
         output.setsampwidth(2)
         output.setframerate(16_000)
         output.writeframes(b"\0\0" * int(16_000 * seconds))
+
+
+def register_default_roughcut(project: Path, transcribe_indexes: list[int] | None = None) -> None:
+    """Attach synthetic selection and generation records to a default roughcut WAV."""
+    audio = project / "05_AUDIO" / "roughcut_voice.wav"
+    selected = [1] if transcribe_indexes is None else list(transcribe_indexes)
+    source_fingerprint = {"size_bytes": 123, "mtime_ns": 456}
+    audio_streams = [{"audio_ordinal": 0, "global_index": 1, "title": "Synthetic"}]
+    track_signature = canonical_hash(audio_streams)
+    (project / "03_ANALYSIS").mkdir(parents=True, exist_ok=True)
+    tracks = {"audio_streams": audio_streams, "source_fingerprint": source_fingerprint}
+    selection = {
+        "schema_version": 1,
+        "transcribe_global_stream_indexes": selected,
+        "output_global_stream_indexes": selected,
+        "track_signature": track_signature,
+        "source_fingerprint": source_fingerprint,
+        "selected_by_user": True,
+        "legacy_fallback_used": False,
+    }
+    voice_tracks = {
+        "schema_version": 1,
+        "transcribe_global_stream_indexes": selected,
+        "output_global_stream_indexes": selected,
+        "selected_global_stream_indexes": selected,
+        "outputs": [audio.name],
+        "roughcut_voice_fingerprint": {
+            "size_bytes": audio.stat().st_size,
+            "mtime_ns": audio.stat().st_mtime_ns,
+        },
+        "track_signature": track_signature,
+        "source_fingerprint": source_fingerprint,
+    }
+    (project / "03_ANALYSIS" / "tracks.json").write_text(json.dumps(tracks), encoding="utf-8")
+    (project / "03_ANALYSIS" / "voice_selection.json").write_text(json.dumps(selection), encoding="utf-8")
+    (project / "05_AUDIO" / "voice_tracks.json").write_text(json.dumps(voice_tracks), encoding="utf-8")
 
 
 class FakeWhisperFactory:
@@ -54,6 +93,8 @@ class FakeWhisperFactory:
         self.fail_transcribe = fail_transcribe or []
         self.with_words = with_words
         self.calls: list[tuple[Any, ...]] = []
+        self.load_options: list[dict[str, Any]] = []
+        self.load_environment: list[dict[str, str | None]] = []
 
     @staticmethod
     def _matches(rules: list[tuple[Any, Any, Any]], key: tuple[str, str, str]) -> bool:
@@ -63,8 +104,15 @@ class FakeWhisperFactory:
         factory = self
 
         class WhisperModel:
-            def __init__(self, name: str, device: str, compute_type: str):
+            def __init__(self, name: str, device: str, compute_type: str, **options: Any):
                 factory.calls.append(("load", name, device, compute_type))
+                factory.load_options.append(dict(options))
+                factory.load_environment.append(
+                    {
+                        key: os.environ.get(key)
+                        for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY")
+                    }
+                )
                 self.key = (name, device, compute_type)
                 if factory._matches(factory.fail_load, self.key):
                     raise RuntimeError(f"synthetic load failure {name}/{device}/{compute_type}")
@@ -199,6 +247,7 @@ def run_scenario(tmp_path: Path, monkeypatch: Any, name: str, transcribe: Any, *
     scenario = SCENARIOS[name]
     project = tmp_path / "project"
     write_silent_wav(project / "05_AUDIO" / "roughcut_voice.wav", scenario["audio_seconds"])
+    register_default_roughcut(project)
     factory = FakeWhisperFactory(**scenario["factory"]).install(monkeypatch)
     kwargs = dict(scenario["kwargs"])
     kwargs.update(extra)

@@ -180,12 +180,20 @@ def _relink_project(
     selection = _read_json(selection_path) if selection_path.is_file() else None
     if selection:
         try:
-            selection["selected_global_stream_indexes"] = [
-                new_ordinal_to_global[old_global_to_ordinal[int(index)]]
-                for index in selection.get("selected_global_stream_indexes", [])
-            ]
+            def remap(values):
+                return [new_ordinal_to_global[old_global_to_ordinal[int(index)]] for index in values]
+
+            if "transcribe_global_stream_indexes" in selection or "output_global_stream_indexes" in selection:
+                selection["transcribe_global_stream_indexes"] = remap(
+                    selection.get("transcribe_global_stream_indexes", [])
+                )
+                selection["output_global_stream_indexes"] = remap(selection.get("output_global_stream_indexes", []))
+            else:
+                selection["selected_global_stream_indexes"] = remap(
+                    selection.get("selected_global_stream_indexes", [])
+                )
         except (KeyError, TypeError, ValueError) as exc:
-            raise RelinkError("선택한 보이스 스트림을 새 원본에서 대응시킬 수 없습니다.") from exc
+            raise RelinkError("선택한 전사/출력 오디오 스트림을 새 원본에서 대응시킬 수 없습니다.") from exc
         selection["track_signature"] = canonical_hash(new_audio)
         selection["source_fingerprint"] = replacement_fingerprint
 
@@ -215,6 +223,7 @@ def _relink_project(
                 notes=str(clip.get("notes", "")),
                 ordering=int(clip.get("ordering", 0)),
                 mute_audio=bool(clip.get("mute_audio", False)),
+                preserve=clip.get("preserve") is True,
             )
         )
     fps_data = edit_map.get("fps", {})
@@ -231,7 +240,28 @@ def _relink_project(
     request = _read_json(request_path)
     request["source"] = str(source)
     previous_media = new_media_dict
-    old_tracks.update({"source": str(source), "source_fingerprint": replacement_fingerprint, "audio_streams": new_audio})
+    old_tracks.update(
+        {
+            "source": str(source),
+            "source_fingerprint": replacement_fingerprint,
+            "video": replacement.video,
+            "frame_rate": replacement.video.get("frame_rate") if replacement.video else None,
+            "is_vfr_heuristic": bool(replacement.video and replacement.video.get("is_vfr_heuristic")),
+            "audio_streams": new_audio,
+        }
+    )
+    if selection:
+        metadata["audio_selection"] = selection
+        voice_tracks_path = root / "05_AUDIO" / "voice_tracks.json"
+        voice_tracks = _read_json(voice_tracks_path) if voice_tracks_path.is_file() else None
+        if voice_tracks:
+            for key in ("transcribe_global_stream_indexes", "output_global_stream_indexes"):
+                if key in voice_tracks:
+                    voice_tracks[key] = remap(voice_tracks[key])
+            if "selected_global_stream_indexes" in voice_tracks:
+                voice_tracks["selected_global_stream_indexes"] = remap(voice_tracks["selected_global_stream_indexes"])
+            voice_tracks["track_signature"] = canonical_hash(new_audio)
+            voice_tracks["source_fingerprint"] = replacement_fingerprint
     atomic_write_json(project_path, metadata)
     atomic_write_json(request_path, request)
     atomic_write_json(info_path, previous_media)
@@ -243,6 +273,8 @@ def _relink_project(
         atomic_write_json(instructions_path, instructions)
     if selection:
         atomic_write_json(selection_path, selection)
+    if selection and voice_tracks:
+        atomic_write_json(root / "05_AUDIO" / "voice_tracks.json", voice_tracks)
     _atomic_write_bytes(xml_path, xml_payload)
     write_cuts_csv(root / "04_ROUGHCUT" / "cuts.csv", clips, fps)
     return {"match": match, "source": str(source), "source_fingerprint": replacement_fingerprint}

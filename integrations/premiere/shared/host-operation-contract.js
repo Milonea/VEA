@@ -45,6 +45,7 @@ function stageResult(status, stage, extra = {}) {
     schema_version: 1,
     status,
     stage,
+    approval_request: null,
     stages: [],
     source_mutations: 0,
     external_writes: 0,
@@ -445,15 +446,13 @@ async function runInsertionFlow(input = {}) {
       operation: operationDescriptor(plan)
     });
   } catch (error) {
-    if (!dryRun) {
-      result.stage = "approval";
-      if (error.code === "APPROVAL_STALE") {
-        result.status = "awaiting_approval";
-        result.reapproval_required = true;
-        return addStage(result, "approval", false, error.code, errorMessage(error), { changed_fields: error.changed_fields });
-      }
-      return addStage(result, "approval", false, error.code || "APPROVAL_BINDING_UNAVAILABLE", errorMessage(error));
+    result.stage = "approval";
+    if (error.code === "APPROVAL_STALE") {
+      result.status = "awaiting_approval";
+      result.reapproval_required = true;
+      return addStage(result, "approval", false, error.code, errorMessage(error), { changed_fields: error.changed_fields });
     }
+    return addStage(result, "approval", false, error.code || "APPROVAL_BINDING_UNAVAILABLE", errorMessage(error));
   }
   const binding = context ? context.binding : null;
   result.approval_request = binding ? { binding: clone(binding), binding_digest: approvalBindingDigest(binding) } : null;

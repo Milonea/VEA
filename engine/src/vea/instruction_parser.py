@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import re
+from contextvars import ContextVar
 from fractions import Fraction
 from typing import Any
 
@@ -12,6 +13,7 @@ from .timecode import parse_timecode
 
 _TIME_TOKEN = re.compile(r"(?<![\d:])(?:\d{1,3}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3}|[:;]\d{1,2})?(?![\d:])")
 _RANGE_SEP = re.compile(r"(?:~|〜|～|–|—|\bto\b|\buntil\b|부터|까지)", re.IGNORECASE)
+_CLAUSE_SEP = re.compile(r"[,;/，、；]")
 _MEDIA_SUFFIX = re.compile(r"\.(?:mkv|mp4|mov|mxf|webm|avi)\b", re.IGNORECASE)
 
 _KEEP_WORDS = ("유지", "사용", "포함", "살려", "보존", "keep", "use", "include", "retain")
@@ -28,17 +30,51 @@ _AFTER_PADDING = re.compile(rf"(?:뒤|후)\s*{_PADDING_NUMBER}\s*(?:여유|패�
 _AUDIO_MUTE_WORDS = ("음소거", "소리 끄", "오디오 끄", "mute audio", "mute sound", "mute")
 
 
-def _action(text: str, has_range: bool) -> tuple[str, str]:
+# R3: an explicit "do not cut" request is a preservation instruction, not a
+# deletion. Strip these phrases before looking for delete verbs so that
+# "삭제하지 말고 유지" is not read as "삭제".
+_NEGATED_DELETE = re.compile(
+    r"(?:삭제|제거|제외|빼|자르|잘라|컷)\s*(?:하지|되지|지)?\s*(?:말|마(?:세요|십시오|라)?(?![가-힣])|않|금지|불가)"
+    r"|(?:삭제|제거|제외|컷)\s*(?:없이|금지|불가)"
+    r"|\b(?:do\s+not|don't|never|no)\s+(?:remove|delete|omit|exclude|cut|trim|split)\b",
+    re.IGNORECASE,
+)
+_PRESERVE_WORDS = ("보존", "그대로", "원본 유지", "무음 포함", "무음도 유지", "무음 유지", "preserve", "protect", "as is", "as-is")
+_CONFLICT_ISSUE = "유지(보존)와 삭제 지시가 함께 있어 의도를 확정할 수 없습니다. 검토 전까지 실행을 막습니다."
+
+
+def _intent(text: str) -> tuple[str, bool, bool]:
+    """Return the stripped lowercase text, an explicit-preserve flag, and a negation flag."""
     lower = text.casefold()
-    if any(word in lower for word in _DELETE_WORDS):
-        return "delete", "interpreted"
-    if any(word in lower for word in _CUT_WORDS):
-        return ("cut_at" if not has_range else "unknown"), ("interpreted" if not has_range else "needs_review")
+    negated = bool(_NEGATED_DELETE.search(lower))
+    stripped = _NEGATED_DELETE.sub(" ", lower)
+    preserve = negated or any(word in stripped for word in _PRESERVE_WORDS)
+    return stripped, preserve, negated
+
+
+def _action(text: str, has_range: bool) -> tuple[str, str]:
+    action, interpretation, _preserve, _conflict = _classify(text, has_range)
+    return action, interpretation
+
+
+def _classify(text: str, has_range: bool) -> tuple[str, str, bool, bool]:
+    """Classify one instruction context: (action, interpretation, preserve, conflict)."""
+    lower, preserve, _negated = _intent(text)
+    deletes = any(word in lower for word in _DELETE_WORDS)
     keep_words = tuple(word for word in _KEEP_WORDS if word != "사용")
     explicit_use = re.search(r"(?<![가-힣])사용(?:해|하세요|해주세요|하십시오)?(?![가-힣])", lower)
-    if any(word in lower for word in keep_words) or explicit_use:
-        return "keep", "interpreted"
-    return "unknown", "needs_review"
+    keeps = preserve or any(word in lower for word in keep_words) or bool(explicit_use)
+    if deletes and keeps:
+        # R3: keep/preserve and delete in the same instruction contradict each
+        # other. Never pick one silently.
+        return "unknown", "needs_review", False, True
+    if deletes:
+        return "delete", "interpreted", False, False
+    if any(word in lower for word in _CUT_WORDS) and not preserve:
+        return ("cut_at" if not has_range else "unknown"), ("interpreted" if not has_range else "needs_review"), False, False
+    if keeps:
+        return "keep", "interpreted", preserve, False
+    return "unknown", "needs_review", False, False
 
 
 def _fraction_time(value: Any, fps: FrameRate | None) -> Fraction:
@@ -70,6 +106,17 @@ def _line_padding(line: str) -> tuple[Fraction, Fraction]:
         Fraction(before.group(1).replace(",", ".")) if before else Fraction(0),
         Fraction(after.group(1).replace(",", ".")) if after else Fraction(0),
     )
+
+
+def _line_has_padding(line: str) -> bool:
+    return any(pattern.search(line) for pattern in (*_SYMMETRIC_PADDING, _BEFORE_PADDING, _AFTER_PADDING))
+
+
+_PADDING_KEYS = ("padding_before_seconds", "padding_before", "padding_after_seconds", "padding_after", "padding")
+
+# R4: default padding from the active client profile, set only for the
+# duration of one ``parse_instructions`` call.
+_DEFAULT_PADDING: ContextVar[tuple[Fraction, Fraction] | None] = ContextVar("vea_default_padding", default=None)
 
 
 def _bool_value(value: Any) -> bool:
@@ -106,10 +153,26 @@ def _from_structured(
         line = str(row.get("original_instruction") or row.get("instruction") or "")
         row_source = row.get("source_file") or source_file
         action = str(row.get("action") or "").casefold().replace(" ", "_")
-        if action in ("use", "include", "retain"):
+        preserve = False
+        if action in ("preserve", "protect", "keep_as_is"):
+            action, preserve = "keep", True
+        elif action in ("use", "include", "retain"):
             action = "keep"
         elif action in ("remove", "omit", "exclude"):
             action = "delete"
+        conflict = False
+        preserve_value = row.get("preserve", row.get("protected"))
+        if preserve_value is not None and preserve_value != "":
+            try:
+                if _bool_value(preserve_value):
+                    preserve = True
+            except ValueError:
+                result.issues.append(f"행 {order}: preserve 값을 해석하지 못했습니다: {preserve_value!r}")
+                conflict = True
+        if preserve and action in {"delete", "cut_at"}:
+            # R3: "preserve" and "delete/cut" on the same row contradict.
+            result.issues.append(f"행 {order}: {_CONFLICT_ISSUE}")
+            conflict = True
         try:
             start = _fraction_time(row.get("source_in", row.get("in")), fps)
             end_value = row.get("source_out", row.get("out"))
@@ -131,14 +194,33 @@ def _from_structured(
             else:
                 raise ValueError(f"지원하지 않는 audio_action: {audio_action}")
         except (ValueError, TypeError, ZeroDivisionError) as exc:
-            result.issues.append(f"행 {order}: 시간값을 해석하지 못했습니다: {exc}")
+            # R3: keep the unreadable row as a blocking instruction instead of
+            # dropping it, so the remaining rows cannot run on their own.
+            result.issues.append(f"행 {order}: 시간값을 해석하지 못했습니다: {exc}. 검토 전까지 실행을 막습니다.")
+            result.edits.append(
+                EditDecision(
+                    source_file=str(row_source) if row_source else None,
+                    source_in=Fraction(0),
+                    source_out=None,
+                    action=action or "unknown",
+                    ordering=order,
+                    label=str(row.get("label") or ""),
+                    notes=str(row.get("notes") or ""),
+                    original_instruction=line or json.dumps(row, ensure_ascii=False, default=str),
+                    interpretation_status="needs_review",
+                    validation_status="invalid",
+                )
+            )
             continue
         interpretation = "interpreted" if action in {"keep", "delete", "cut_at"} else "needs_review"
+        invalid = False
         if action not in {"keep", "delete", "cut_at"}:
-            result.issues.append(f"행 {order}: action이 keep/delete/cut_at 중 하나가 아닙니다.")
+            invalid = True
+            result.issues.append(f"행 {order}: action이 keep/delete/cut_at 중 하나가 아닙니다. 검토 전까지 실행을 막습니다.")
         if end is None and action != "cut_at":
             interpretation = "needs_review"
-            result.issues.append(f"행 {order}: 종료 시각이 없어 구간을 확정하지 않았습니다.")
+            invalid = True
+            result.issues.append(f"행 {order}: 종료 시각이 없어 구간을 확정하지 않았습니다. 검토 전까지 실행을 막습니다.")
         ordering_value = row.get("ordering", row.get("order", order))
         if ordering_value is None or ordering_value == "":
             ordering_value = order
@@ -159,7 +241,10 @@ def _from_structured(
             padding_before=padding_before,
             padding_after=padding_after,
             mute_audio=mute_audio,
-            interpretation_status=interpretation,
+            interpretation_status="needs_review" if conflict or invalid else interpretation,
+            validation_status="conflict" if conflict else ("invalid" if invalid else "pending"),
+            preserve=preserve and action == "keep" and not conflict,
+            padding_explicit=any(row.get(key) not in (None, "") for key in _PADDING_KEYS),
         )
         result.edits.append(edit)
     _validate(result, duration)
@@ -236,14 +321,33 @@ def _parse_text(
                 pairs = [(matches[0], matches[1])]
             for pair_index, (left, right) in enumerate(pairs):
                 start_text, end_text = left.group(), right.group()
-                context = line[max(0, left.start() - 40) : min(len(line), right.end() + 80)]
-                action, interpretation = _action(context, has_range=True)
+                # Bound each range's context by its neighbours so that
+                # "A 유지, B 삭제" does not read B's verb into A (R3).
+                # Neighbouring timecodes include lone cut points on the same line.
+                previous_tokens = [token for token in matches if token.end() <= left.start()]
+                next_tokens = [token for token in matches if token.start() >= right.end()]
+                lower_bound = pairs[pair_index - 1][1].end() if pair_index else 0
+                upper_bound = pairs[pair_index + 1][0].start() if pair_index + 1 < len(pairs) else len(line)
+                if previous_tokens:
+                    before = list(_CLAUSE_SEP.finditer(line, previous_tokens[-1].end(), left.start()))
+                    if before:
+                        lower_bound = max(lower_bound, before[-1].end())
+                if next_tokens:
+                    after = _CLAUSE_SEP.search(line, right.end(), next_tokens[0].start())
+                    if after:
+                        upper_bound = min(upper_bound, after.start())
+                context = line[max(lower_bound, left.start() - 40) : min(upper_bound, right.end() + 80)]
+                action, interpretation, preserve, conflict = _classify(context, has_range=True)
+                if len(pairs) > 1 and action == "unknown" and not conflict:
+                    # "삭제: A, B" applies the shared verb to every range,
+                    # unless the line as a whole is contradictory.
+                    action, interpretation, preserve, conflict = _classify(line, has_range=True)
                 mute_audio = _mutes_audio(context)
-                if action == "unknown" and mute_audio:
+                if action == "unknown" and mute_audio and not conflict:
                     # A clear range-scoped audio mute instruction retains the
                     # video segment and disables its audio in the timeline.
                     action, interpretation = "keep", "interpreted"
-                if action == "unknown" and global_keep:
+                if action == "unknown" and global_keep and not conflict:
                     action, interpretation = "keep", "interpreted"
                 label = line[right.end() :].strip(" \t-–—:：,，.。")
                 label = re.sub(
@@ -257,7 +361,9 @@ def _parse_text(
                 except ValueError as exc:
                     result.issues.append(f"줄 {line_number}: {exc}")
                     continue
-                if action == "unknown":
+                if conflict:
+                    result.issues.append(f"줄 {line_number}: {_CONFLICT_ISSUE}")
+                elif action == "unknown":
                     result.issues.append(f"줄 {line_number}: 구간의 유지/삭제 의도가 불명확합니다. 임의 적용하지 않았습니다.")
                 padding_before, padding_after = _line_padding(line)
                 result.edits.append(
@@ -274,6 +380,41 @@ def _parse_text(
                         padding_after=padding_after,
                         mute_audio=mute_audio,
                         interpretation_status=interpretation,
+                        validation_status="conflict" if conflict else "pending",
+                        preserve=preserve,
+                        padding_explicit=_line_has_padding(line),
+                    )
+                )
+            # R3: a single cut point written on the same line as a range
+            # ("00:10~00:20 보존, 00:15 여기서 컷") is its own instruction.
+            paired = {id(token) for pair in pairs for token in pair}
+            for token in matches:
+                if id(token) in paired:
+                    continue
+                before = list(_CLAUSE_SEP.finditer(line, 0, token.start()))
+                clause_start = before[-1].end() if before else 0
+                after = _CLAUSE_SEP.search(line, token.end())
+                clause_end = after.start() if after else len(line)
+                clause = line[clause_start:clause_end]
+                cut_action, cut_interpretation, _preserve, _conflict = _classify(clause, has_range=False)
+                if cut_action != "cut_at":
+                    continue
+                try:
+                    at = parse_timecode(token.group(), fps)
+                except ValueError as exc:
+                    result.issues.append(f"줄 {line_number}: {exc}")
+                    continue
+                result.edits.append(
+                    EditDecision(
+                        source_file=source_file,
+                        source_in=at,
+                        source_out=None,
+                        action="cut_at",
+                        ordering=len(result.edits) + 1,
+                        label="",
+                        notes=clause.strip(),
+                        original_instruction=raw_line,
+                        interpretation_status=cut_interpretation,
                     )
                 )
         else:
@@ -305,12 +446,103 @@ def _parse_text(
     return result
 
 
+BLOCKING_VALIDATION_STATUSES = frozenset({"conflict", "invalid", "invalid_order", "invalid_padding", "out_of_range", "overlap"})
+
+
+def blocking_edits(edits: list[EditDecision]) -> list[EditDecision]:
+    """Edits whose conflict or invalid time range must stop execution until reviewed (R3)."""
+    return [edit for edit in edits if edit.validation_status in BLOCKING_VALIDATION_STATUSES]
+
+
+def _apply_default_padding(
+    result: InstructionSet,
+    default: tuple[Fraction, Fraction],
+    duration: Fraction | None,
+) -> None:
+    """Give keep ranges without explicit padding the client profile default.
+
+    The default never makes a valid request invalid: it is clamped to the
+    source bounds, stops at cut points and other ranges, and shares the gap
+    between two padded keep ranges equally. Explicit instruction padding is
+    left untouched, so R3 still blocks explicit padding that leaves the source.
+    The rule depends only on the parsed edits, so it is deterministic.
+    """
+    before_default, after_default = default
+    if before_default <= 0 and after_default <= 0:
+        return
+    ranges = [
+        edit
+        for edit in result.edits
+        if edit.source_out is not None
+        and edit.source_out > edit.source_in
+        and edit.validation_status not in {"conflict", "invalid"}
+        and edit.padding_before >= 0
+        and edit.padding_after >= 0
+    ]
+    # A copy of the same range (for example "유지 앞뒤 0초" followed by
+    # "보존") takes the padding the person wrote for that range, so the
+    # default never makes R3 duplicates disagree. Copies whose explicit
+    # paddings already differ are left alone and R3 still blocks them.
+    explicit_by_key: dict[tuple[Any, ...], set[tuple[Fraction, Fraction]]] = {}
+    for edit in ranges:
+        if edit.padding_explicit:
+            key = (edit.source_in, edit.source_out, edit.action, edit.source_file)
+            explicit_by_key.setdefault(key, set()).add((edit.padding_before, edit.padding_after))
+    for edit in ranges:
+        if edit.padding_explicit:
+            continue
+        explicit = explicit_by_key.get((edit.source_in, edit.source_out, edit.action, edit.source_file))
+        if explicit is None:
+            continue
+        if len(explicit) == 1:
+            edit.padding_before, edit.padding_after = next(iter(explicit))
+        edit.padding_explicit = True
+    eligible = [edit for edit in ranges if edit.action == "keep" and not edit.padding_explicit]
+    eligible_ids = {id(edit) for edit in eligible}
+    for edit in eligible:
+        assert edit.source_out is not None
+        room_before = edit.source_in
+        room_after = (duration - edit.source_out) if duration is not None else after_default
+        for other in result.edits:
+            if other is edit or other.source_file != edit.source_file:
+                continue
+            if other.action == "cut_at" and other.source_out is None:
+                if other.source_in <= edit.source_in:
+                    room_before = min(room_before, edit.source_in - other.source_in)
+                elif other.source_in >= edit.source_out:
+                    room_after = min(room_after, other.source_in - edit.source_out)
+                continue
+            if not any(other is item for item in ranges):
+                continue
+            assert other.source_out is not None
+            shared = id(other) in eligible_ids
+            other_start = other.source_in - (0 if shared else other.padding_before)
+            other_end = other.source_out + (0 if shared else other.padding_after)
+            divisor = 2 if shared else 1
+            if other_end <= edit.source_in:
+                room_before = min(room_before, (edit.source_in - other_end) / divisor)
+            elif other_start >= edit.source_out:
+                room_after = min(room_after, (other_start - edit.source_out) / divisor)
+        edit.padding_before = max(Fraction(0), min(before_default, room_before))
+        edit.padding_after = max(Fraction(0), min(after_default, room_after))
+        edit.padding_source = "client_profile"
+
+
 def _validate(result: InstructionSet, duration: Fraction | None) -> None:
+    default_padding = _DEFAULT_PADDING.get()
+    if default_padding is not None:
+        _apply_default_padding(result, default_padding, duration)
     valid_ranges: list[EditDecision] = []
-    seen: set[tuple[Fraction, Fraction | None, str, str | None]] = set()
+    seen: dict[tuple[Fraction, Fraction | None, str, str | None], EditDecision] = {}
     seen_orderings: set[int] = set()
     needs_review = False
+    cut_points: list[EditDecision] = []
     for edit in result.edits:
+        if edit.validation_status in {"conflict", "invalid"}:
+            # Set by the parser: one instruction both keeps and deletes, or a
+            # structured row could not be read.
+            needs_review = True
+            continue
         if edit.interpretation_status == "needs_review" or edit.action == "unknown":
             needs_review = True
         if edit.ordering <= 0 or edit.ordering in seen_orderings:
@@ -326,6 +558,7 @@ def _validate(result: InstructionSet, duration: Fraction | None) -> None:
                 needs_review = True
             else:
                 edit.validation_status = "valid"
+                cut_points.append(edit)
             continue
         if edit.source_out is None:
             edit.validation_status = "needs_review"
@@ -350,21 +583,66 @@ def _validate(result: InstructionSet, duration: Fraction | None) -> None:
             continue
         key = (edit.source_in, edit.source_out, edit.action, edit.source_file)
         if key in seen:
+            first = seen[key]
+            if (first.padding_before, first.padding_after) != (edit.padding_before, edit.padding_after):
+                # Same range with different padding: the effective ranges
+                # disagree, so neither copy may silently win.
+                edit.validation_status = first.validation_status = "overlap"
+                result.issues.append(f"지시 {first.ordering}과 {edit.ordering}: 같은 구간의 앞뒤 여유가 서로 달라 겹치는 구간입니다.")
+                needs_review = True
+                continue
+            if edit.preserve:
+                # R3: the explicit preservation must survive regardless of
+                # which duplicate comes first.
+                first.preserve = True
             edit.validation_status = "duplicate"
             result.issues.append(f"지시 {edit.ordering}: 중복 구간입니다.")
             needs_review = True
             continue
-        seen.add(key)
+        seen[key] = edit
         edit.validation_status = "valid"
         valid_ranges.append(edit)
     ordered = sorted(valid_ranges, key=lambda item: (item.source_file or "", item.source_in, item.source_out or Fraction(0)))
-    for previous, current in zip(ordered, ordered[1:]):
-        previous_end = (previous.source_out or previous.source_in) + previous.padding_after
-        current_start = current.source_in - current.padding_before
-        if previous.source_file == current.source_file and previous_end and current_start < previous_end:
-            previous.validation_status = current.validation_status = "overlap"
-            result.issues.append(f"지시 {previous.ordering}과 {current.ordering}: 앞뒤 여유를 포함한 구간도 겹치는 구간입니다.")
+
+    def effective(edit: EditDecision) -> tuple[Fraction, Fraction]:
+        return edit.source_in - edit.padding_before, (edit.source_out or edit.source_in) + edit.padding_after
+
+    # Compare every pair, not only neighbours: one long range can overlap
+    # several later ranges.
+    for index, previous in enumerate(ordered):
+        for current in ordered[index + 1 :]:
+            if previous.source_file != current.source_file:
+                continue
+            previous_start, previous_end = effective(previous)
+            current_start, current_end = effective(current)
+            if not (current_start < previous_end and previous_start < current_end):
+                continue
             needs_review = True
+            if {previous.action, current.action} == {"keep", "delete"}:
+                # R3: keep/preserve versus delete on the same source time is a
+                # contradiction. Block instead of letting either side win.
+                previous.validation_status = current.validation_status = "conflict"
+                kept = previous if previous.action == "keep" else current
+                kind = "보존" if kept.preserve else "유지"
+                result.issues.append(
+                    f"지시 {previous.ordering}과 {current.ordering}: {kind} 구간과 삭제 구간이 겹쳐 서로 충돌합니다. 검토 전까지 실행을 막습니다."
+                )
+                continue
+            for edit in (previous, current):
+                if edit.validation_status != "conflict":
+                    edit.validation_status = "overlap"
+            result.issues.append(f"지시 {previous.ordering}과 {current.ordering}: 앞뒤 여유를 포함한 구간도 겹치는 구간입니다.")
+    for cut in cut_points:
+        for kept in ordered:
+            if not kept.preserve or kept.action != "keep" or kept.source_file != cut.source_file:
+                continue
+            start, end = effective(kept)
+            if start < cut.source_in < end:
+                cut.validation_status = kept.validation_status = "conflict"
+                result.issues.append(
+                    f"지시 {cut.ordering}: 컷 지점이 보존 지시 {kept.ordering}의 구간 안에 있어 충돌합니다. 검토 전까지 실행을 막습니다."
+                )
+                needs_review = True
     result.interpretation_status = "needs_review" if needs_review else "interpreted"
     result.validation_status = "needs_review" if needs_review else "valid"
 
@@ -374,8 +652,28 @@ def parse_instructions(
     source_file: str | None = None,
     fps: FrameRate | None = None,
     duration: Fraction | None = None,
+    default_padding: tuple[Fraction, Fraction] | None = None,
 ) -> InstructionSet:
-    """Parse JSON, CSV, or conservative line-oriented natural-language instructions."""
+    """Parse JSON, CSV, or conservative line-oriented natural-language instructions.
+
+    ``default_padding`` (before, after) comes from the active client profile
+    (R4) and applies only to keep ranges without explicit padding.
+    """
+    token = _DEFAULT_PADDING.set(
+        (Fraction(default_padding[0]), Fraction(default_padding[1])) if default_padding is not None else None
+    )
+    try:
+        return _parse_instructions(text, source_file, fps, duration)
+    finally:
+        _DEFAULT_PADDING.reset(token)
+
+
+def _parse_instructions(
+    text: str,
+    source_file: str | None,
+    fps: FrameRate | None,
+    duration: Fraction | None,
+) -> InstructionSet:
     stripped = text.strip()
     if not stripped:
         raise ValueError("Instruction text is empty")

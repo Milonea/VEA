@@ -43,7 +43,7 @@ _BUILTIN_DEFAULTS: dict[str, Any] = {
     "chunk_seconds": 600,
     "word_timestamps": False,
     "glossary_file": None,
-    "cpu_fallback": False,
+    "cpu_fallback": True,
 }
 
 

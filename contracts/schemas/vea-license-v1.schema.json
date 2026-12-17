@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vea.local/contracts/vea-license-v1.schema.json",
+  "title": "VEA license document v1 (R7, AMO-11)",
+  "description": "Store-issued license. payload is signed with Ed25519 over canonical JSON (sorted keys, no spaces, UTF-8). Verified offline by the engine.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "payload",
+    "signature"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vea-license-v1"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "license_id",
+        "product",
+        "edition",
+        "environment",
+        "issued_at",
+        "not_before",
+        "expires_at"
+      ],
+      "properties": {
+        "license_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$"
+        },
+        "product": {
+          "const": "vea"
+        },
+        "edition": {
+          "enum": [
+            "trial",
+            "standard"
+          ]
+        },
+        "environment": {
+          "enum": [
+            "production",
+            "sandbox"
+          ]
+        },
+        "issued_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "not_before": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "expires_at": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_version": {
+          "type": "string",
+          "pattern": "^\\d+(\\.\\d+){0,2}$"
+        },
+        "order_ref": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Opaque store reference; never personal data."
+        },
+        "machine_code": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "edition": {
+                "const": "trial"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "expires_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "key_id",
+        "value"
+      ],
+      "properties": {
+        "algorithm": {
+          "const": "Ed25519"
+        },
+        "key_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]{86}==$"
+        }
+      }
+    }
+  }
+}

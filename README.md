@@ -70,7 +70,7 @@ python -m pip install -e './engine[macos]'
 python -m pip install -e './engine[windows]'
 ```
 
-기존 CLI 명령 `vea`는 호환성 때문에 유지합니다. 설치 세부 내용은 [엔진 안내](engine/README.md)를 참고하세요.
+사용자 설치는 [설치 안내](docs/INSTALL.ko.md)([English](docs/INSTALL.en.md))를 따르고, 설치 뒤 `vea setup check`와 `vea sample create <새 폴더> --run`으로 확인합니다. 기존 CLI 명령 `vea`는 호환성 때문에 유지합니다. 설치 세부 내용은 [엔진 안내](engine/README.md)를 참고하세요.
 
 ## 운영 원칙
 
@@ -87,7 +87,8 @@ macOS는 코드 개발과 경량 전처리, Windows는 실제 제작과 Premiere
 
 ## 문서
 
-- 사용: [편집자용 E2E 가이드](docs/EDITOR_GUIDE.md), [Premiere 자막 검증 JSON 작성 절차](docs/PREMIERE_SUBTITLE_VERIFICATION.md), [복구 런북](docs/RECOVERY_RUNBOOK.md)
+- 설치·첫 실행(R7): [설치 안내(한국어)](docs/INSTALL.ko.md), [Install guide (English)](docs/INSTALL.en.md) — 환경 검사, 샘플 프로젝트, 라이선스 인증, 오류별 복구, 진단 내보내기
+- 사용: [편집자용 E2E 가이드](docs/EDITOR_GUIDE.md), [편집 가능한 Premiere 인계(R5)](docs/PREMIERE_HANDOFF.md), [Premiere 자막 검증 JSON 작성 절차](docs/PREMIERE_SUBTITLE_VERIFICATION.md), [복구 런북](docs/RECOVERY_RUNBOOK.md)
 - 설치·플랫폼: [크로스플랫폼·macOS 개발](docs/CROSS_PLATFORM_DEVELOPMENT.md), [Windows 프로덕션](docs/WINDOWS_PRODUCTION.md), [외부 Workspace](docs/EXTERNAL_WORKSPACE.md)
 - 구조·계약: [아키텍처](docs/ARCHITECTURE.md), [작업 요청·결과 계약](docs/AGENT_INTEGRATION_CONTRACT.md), [Extension 개발](docs/EXTENSION_DEVELOPMENT.md), [Recipe 개발](docs/RECIPE_DEVELOPMENT.md), [Premiere 통합](docs/PREMIERE_INTEGRATION.md)
 - 상태·검증: [기능 지원표](docs/FEATURE_SUPPORT_MATRIX.md), [기능 지원 상태판 HTML](docs/feature-support-dashboard.html), [통합 실기 테스트 체크리스트](docs/INTEGRATION_TEST_CHECKLIST.md), [Windows host 검증 체크리스트](docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md)

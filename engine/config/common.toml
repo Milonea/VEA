@@ -11,7 +11,8 @@ video_workspace_root = ""
 sequence_fps = ""
 audio_sample_rate = 48000
 audio_crossfade_ms = 5
-hash_media = false
+# false explicitly selects the stat-only fast path; SHA-256 is the safe default.
+hash_media = true
 copy_source_to_package = false
 
 [audio]
@@ -28,7 +29,8 @@ language = "ko"
 beam_size = 5
 chunk_seconds = 600
 word_timestamps = false
-cpu_fallback = false
+# Prefer a local CPU continuation when CUDA cannot load or finish a chunk.
+cpu_fallback = true
 
 [runtime]
 ffmpeg_threads = 1

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .checkpoint import atomic_write_json, atomic_write_text
+from .instruction_parser import BLOCKING_VALIDATION_STATUSES
 from .media import MediaInfo, probe_media
 from .models import FrameRate, TimelineClip
 from .timecode import frames_to_seconds
@@ -68,7 +69,10 @@ def validate_project(
         if selection_path.is_file():
             try:
                 selection = json.loads(selection_path.read_text(encoding="utf-8"))
-                selected_indexes = [int(value) for value in selection.get("selected_global_stream_indexes", [])]
+                selected = selection.get("transcribe_global_stream_indexes")
+                if selected is None:
+                    selected = selection.get("selected_global_stream_indexes", [])
+                selected_indexes = [int(value) for value in selected]
             except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError):
                 selected_indexes = []
         if selected_indexes:
@@ -88,6 +92,20 @@ def validate_project(
             data = json.loads(instructions_path.read_text(encoding="utf-8"))
             if data.get("interpretation_status") == "needs_review":
                 issues.append(ValidationIssue("needs_review", "instruction_ambiguity", "일부 지시의 해석 또는 범위를 확인해야 합니다."))
+            blocked = [
+                edit
+                for edit in data.get("edits", [])
+                if isinstance(edit, dict) and edit.get("validation_status") in BLOCKING_VALIDATION_STATUSES
+            ]
+            if blocked:
+                orderings = ", ".join(f"{edit.get('ordering')}({edit.get('validation_status')})" for edit in blocked)
+                issues.append(
+                    ValidationIssue(
+                        "needs_review",
+                        "instruction_conflict",
+                        f"의뢰서 지시가 충돌하거나 시간 범위가 잘못되었습니다: {orderings}. 검토 전까지 실행하지 않습니다.",
+                    )
+                )
         except (OSError, json.JSONDecodeError):
             issues.append(ValidationIssue("error", "invalid_instruction_json", "instructions.json을 읽을 수 없습니다."))
     project_path = root / "project.json"

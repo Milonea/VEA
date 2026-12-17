@@ -109,7 +109,13 @@ try {
     if ($Selection.selected_by_user -ne $true) {
         throw "보이스 스트림이 사용자 확인 선택으로 기록되지 않았습니다."
     }
-    $SelectedIndexes = @($Selection.selected_global_stream_indexes | ForEach-Object { [int]$_ })
+    $SavedTranscribeIndexes = $Selection.transcribe_global_stream_indexes
+    if ($null -eq $SavedTranscribeIndexes) {
+        # Projects created before AMO-12 used one stream list for both purposes.
+        $SavedTranscribeIndexes = $Selection.selected_global_stream_indexes
+    }
+    $SelectedIndexes = @($SavedTranscribeIndexes | ForEach-Object { [int]$_ })
+    $OutputIndexes = @($Selection.output_global_stream_indexes | ForEach-Object { [int]$_ })
     if ($SelectedIndexes.Count -ne 1) {
         throw "이 실행 스크립트는 컷 정렬 자막용 단일 보이스 스트림을 요구합니다. 저장된 선택: $(Get-IndexKey $SelectedIndexes)"
     }
@@ -121,6 +127,8 @@ try {
     $RunSettings = [ordered]@{
         schema_version = 1
         project_id = [string]$ProjectData.project_id
+        transcribe_global_stream_indexes = @($SelectedIndexes)
+        output_global_stream_indexes = @($OutputIndexes)
         selected_global_stream_indexes = @($SelectedIndexes)
         model = $Model
         device = $Device
@@ -144,12 +152,20 @@ try {
             throw "이 스크립트에서 저장한 실행 설정이 없습니다. 중단 당시와 같은 모델·장치·정밀도·언어·청크 옵션으로 수동 재개하세요."
         }
         $VoiceTracks = Get-Content -LiteralPath $VoiceTracksPath -Raw | ConvertFrom-Json
-        $VoiceTrackIndexes = @($VoiceTracks.selected_global_stream_indexes | ForEach-Object { [int]$_ })
+        $SavedVoiceIndexes = $VoiceTracks.transcribe_global_stream_indexes
+        if ($null -eq $SavedVoiceIndexes) {
+            $SavedVoiceIndexes = $VoiceTracks.selected_global_stream_indexes
+        }
+        $VoiceTrackIndexes = @($SavedVoiceIndexes | ForEach-Object { [int]$_ })
         if ((Get-IndexKey $VoiceTrackIndexes) -ne (Get-IndexKey $SelectedIndexes)) {
             throw "기존 roughcut_voice.wav의 스트림 선택이 현재 사용자 선택과 다릅니다. WAV를 다시 만들기 전에 프로젝트를 검토하세요."
         }
         $PreviousSettings = Get-Content -LiteralPath $RunSettingsPath -Raw | ConvertFrom-Json
-        $PreviousIndexes = @($PreviousSettings.selected_global_stream_indexes | ForEach-Object { [int]$_ })
+        $PreviousTranscribeIndexes = $PreviousSettings.transcribe_global_stream_indexes
+        if ($null -eq $PreviousTranscribeIndexes) {
+            $PreviousTranscribeIndexes = $PreviousSettings.selected_global_stream_indexes
+        }
+        $PreviousIndexes = @($PreviousTranscribeIndexes | ForEach-Object { [int]$_ })
         $SettingsMatch = (
             [int]$PreviousSettings.schema_version -eq [int]$RunSettings.schema_version -and
             [string]$PreviousSettings.project_id -eq [string]$RunSettings.project_id -and

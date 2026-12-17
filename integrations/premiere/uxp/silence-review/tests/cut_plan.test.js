@@ -85,6 +85,20 @@ test("keeps sequence-edge review candidates out of split actions", () => {
   assert.deepEqual(plan.candidate_outcomes.map((outcome) => outcome.candidate_id), ["SILENCE_001"]);
 });
 
+test("never splits candidates protected by a client preserve instruction", () => {
+  const plan = buildTargetedCutPlan(
+    [
+      { ...candidate("SILENCE_001", 20, 40), protected_by_instruction: true, split_api_required: false },
+      candidate("SILENCE_002", 50, 60),
+    ],
+    [{ media_type: "VIDEO", track_index: 0, intervals: [{ start_frame: 0, end_frame: 100 }], boundary_frames: [] }],
+    [{ media_type: "VIDEO", track_index: 0 }],
+  );
+
+  assert.deepEqual(plan.actions.map((action) => action.frame), [50, 60]);
+  assert.deepEqual(plan.candidate_outcomes.map((outcome) => outcome.candidate_id), ["SILENCE_002"]);
+});
+
 test("reports incomplete candidate boundaries after runtime verification", () => {
   const plan = buildTargetedCutPlan(
     [candidate("SILENCE_001", 20, 80), candidate("SILENCE_002", 40, 90)],

@@ -59,9 +59,17 @@ class EditDecision:
     mute_audio: bool = False
     interpretation_status: str = "interpreted"
     validation_status: str = "pending"
+    # R3: an explicit client "preserve" request. Automatic cuts such as
+    # Smart Silence candidates must never split or remove inside this range.
+    preserve: bool = False
+    # R4: "client_profile" when the padding came from the client profile's
+    # default instead of the instruction itself. ``padding_explicit`` is a
+    # parse-time flag and is not serialized.
+    padding_source: str = "instruction"
+    padding_explicit: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "source_file": self.source_file,
             "source_in": str(self.source_in),
             "source_out": str(self.source_out) if self.source_out is not None else None,
@@ -73,9 +81,13 @@ class EditDecision:
             "padding_before_seconds": str(self.padding_before),
             "padding_after_seconds": str(self.padding_after),
             "mute_audio": self.mute_audio,
+            "preserve": self.preserve,
             "interpretation_status": self.interpretation_status,
             "validation_status": self.validation_status,
         }
+        if self.padding_source != "instruction":
+            data["padding_source"] = self.padding_source
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EditDecision":
@@ -93,6 +105,8 @@ class EditDecision:
             mute_audio=bool(data.get("mute_audio", False)),
             interpretation_status=str(data.get("interpretation_status", "interpreted")),
             validation_status=str(data.get("validation_status", "pending")),
+            preserve=data.get("preserve") is True,
+            padding_source=str(data.get("padding_source", "instruction")),
         )
 
 
@@ -143,6 +157,7 @@ class TimelineClip:
     notes: str = ""
     ordering: int = 0
     mute_audio: bool = False
+    preserve: bool = False
 
     @property
     def duration_frames(self) -> int:
@@ -162,4 +177,5 @@ class TimelineClip:
             "notes": self.notes,
             "ordering": self.ordering,
             "mute_audio": self.mute_audio,
+            "preserve": self.preserve,
         }

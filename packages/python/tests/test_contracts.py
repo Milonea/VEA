@@ -56,6 +56,18 @@ class ContractFixturesTests(unittest.TestCase):
         with self.assertRaises(ContractValidationError):
             validate_contract("EditingRecipe", recipe)
 
+    def test_audio_selection_keeps_transcription_and_output_targets_separate(self) -> None:
+        selection = json.loads(json.dumps(self.fixtures["AudioSelection"]))
+        self.assertEqual(selection["transcribe_global_stream_indexes"], [1])
+        self.assertEqual(selection["output_global_stream_indexes"], [2])
+        validate_contract("AudioSelection", selection)
+
+    def test_audio_selection_rejects_duplicate_streams(self) -> None:
+        selection = json.loads(json.dumps(self.fixtures["AudioSelection"]))
+        selection["transcribe_global_stream_indexes"] = [1, 1]
+        with self.assertRaises(ContractValidationError):
+            validate_contract("AudioSelection", selection)
+
 
 if __name__ == "__main__":
     unittest.main()

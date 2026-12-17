@@ -1,0 +1,55 @@
+{
+  "schema": "vea-sample-project-v1",
+  "vea_version": "0.1.0",
+  "media_origin": "ffmpeg_lavfi_synthetic",
+  "files": [
+    {
+      "name": "sample_source.mkv",
+      "role": "source",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "instructions.txt",
+      "role": "client_request",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "name": "README.txt",
+      "role": "guide",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  ],
+  "media": {
+    "duration_seconds": 8,
+    "fps": 30,
+    "video_streams": 1,
+    "audio_streams": 2
+  },
+  "next_commands": [
+    "vea prepare --source sample_source.mkv --instructions-file instructions.txt --project-dir project --transcribe-streams 1 --output-streams 1",
+    "vea report project",
+    "vea verify project"
+  ],
+  "expected": {
+    "project_folder": "project",
+    "kept_source_frames": [
+      [
+        0,
+        60
+      ],
+      [
+        90,
+        150
+      ],
+      [
+        180,
+        240
+      ]
+    ],
+    "outputs": [
+      "04_ROUGHCUT/roughcut.xml",
+      "04_ROUGHCUT/edit_map.json",
+      "10_REPORTS/validation.md"
+    ]
+  }
+}

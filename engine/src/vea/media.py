@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -13,6 +13,7 @@ from .paths import normalize_path
 
 VOICE_HINTS = ("mic", "microphone", "voice", "discord", "chat", "보이스", "마이크", "음성")
 GAME_HINTS = ("game", "desktop", "mix", "게임", "데스크톱", "믹스")
+OFFLINE_MEDIA_PROTOCOL_WHITELIST = "file,pipe"
 
 
 class MediaToolError(RuntimeError):
@@ -54,6 +55,7 @@ class MediaInfo:
     video: dict[str, Any] | None
     audio_streams: list[AudioStream]
     all_stream_count: int
+    diagnostics: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -64,6 +66,7 @@ class MediaInfo:
             "video": self.video,
             "audio_streams": [stream.to_dict() for stream in self.audio_streams],
             "all_stream_count": self.all_stream_count,
+            "diagnostics": self.diagnostics,
         }
 
 
@@ -118,13 +121,22 @@ def audio_preview_paths(
     ]
 
 
-def probe_media(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
+def probe_media(
+    path: str | Path,
+    ffprobe: str = "ffprobe",
+    *,
+    protocol_whitelist: str | None = None,
+) -> MediaInfo:
     source = Path(normalize_path(path))
     if not source.is_file():
         raise FileNotFoundError(f"미디어 원본을 찾을 수 없습니다: {source}")
     binary = require_binary(ffprobe)
     command = [
         binary,
+    ]
+    if protocol_whitelist is not None:
+        command.extend(["-protocol_whitelist", protocol_whitelist])
+    command.extend([
         "-v",
         "error",
         "-show_format",
@@ -132,7 +144,7 @@ def probe_media(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
         "-of",
         "json",
         str(source),
-    ]
+    ])
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode:
         raise MediaToolError(f"FFprobe 분석 실패: {result.stderr.strip() or '알 수 없는 오류'}")
@@ -201,6 +213,155 @@ def probe_media(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
     )
 
 
+def preflight_media_streams(media: MediaInfo, ffmpeg: str = "ffmpeg") -> list[dict[str, Any]]:
+    """Check stream metadata and decode small samples before a project is analyzed."""
+    diagnostics: list[dict[str, Any]] = []
+    if not media.video:
+        diagnostics.append(
+            {
+                "code": "video_stream_missing",
+                "severity": "error",
+                "message": "영상 스트림을 찾지 못했습니다. OBS 녹화 설정에서 영상 인코더와 컨테이너를 확인한 뒤 다시 내보내세요.",
+            }
+        )
+    elif not media.video.get("frame_rate"):
+        diagnostics.append(
+            {
+                "code": "frame_rate_missing",
+                "severity": "error",
+                "message": "FFprobe에서 FPS를 확인하지 못했습니다. 원본을 CFR 영상으로 다시 인코딩하거나 확인된 시퀀스 FPS를 `--fps`로 지정하세요.",
+            }
+        )
+    elif media.video.get("is_vfr_heuristic"):
+        diagnostics.append(
+            {
+                "code": "possible_vfr",
+                "severity": "warning",
+                "message": "r_frame_rate와 avg_frame_rate가 달라 VFR일 가능성이 있습니다. 프레임 단위 XML을 만들기 전에 `vea cfr-proxy`로 CFR 변환본을 준비하세요.",
+            }
+        )
+    if not media.audio_streams:
+        diagnostics.append(
+            {
+                "code": "audio_tracks_missing",
+                "severity": "warning",
+                "message": "오디오 스트림이 없습니다. 오디오가 필요하면 OBS 다중 트랙 녹화를 켜거나 원본을 오디오 포함 파일로 다시 mux/내보내세요.",
+            }
+        )
+
+    try:
+        binary = require_binary(ffmpeg)
+    except MediaToolError as exc:
+        if media.video or media.audio_streams:
+            diagnostics.append(
+                {
+                    "code": "ffmpeg_missing",
+                    "severity": "error",
+                    "message": f"{exc} 미디어 샘플 디코딩을 확인할 수 없습니다.",
+                }
+            )
+        media.diagnostics = diagnostics
+        return diagnostics
+
+    if media.video:
+        video_index = int(media.video.get("global_index", 0))
+        command = [
+            binary, "-hide_banner", "-loglevel", "error", "-nostdin", "-i", media.path,
+            "-map", f"0:{video_index}", "-frames:v", "1", "-f", "null", "-",
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode:
+            detail = result.stderr.strip().splitlines()
+            reason = detail[-1] if detail else "디코더가 샘플 프레임을 반환하지 않았습니다."
+            diagnostics.append(
+                {
+                    "code": "video_decode_failed",
+                    "severity": "error",
+                    "message": (
+                        f"영상 스트림 {video_index} ({media.video.get('codec') or '코덱 미상'}) 샘플을 디코딩하지 못했습니다: {reason} "
+                        "H.264/AAC MP4 또는 ProRes MOV로 재인코딩한 사본을 준비하세요."
+                    ),
+                    "stream_index": video_index,
+                }
+            )
+
+    for stream in media.audio_streams:
+        prefix = f"오디오 스트림 {stream.global_index}"
+        if not stream.channels or not stream.sample_rate:
+            diagnostics.append(
+                {
+                    "code": "audio_metadata_incomplete",
+                    "severity": "error",
+                    "message": (
+                        f"{prefix} ({stream.title or '이름 없음'})의 채널 수 또는 샘플레이트가 비어 있습니다. "
+                        "OBS 오디오 트랙 설정을 확인하고 WAV 또는 AAC로 다시 내보낸 뒤 트랙을 다시 선택하세요."
+                    ),
+                    "stream_index": stream.global_index,
+                }
+            )
+            continue
+        if stream.duration is not None and stream.duration <= 0:
+            diagnostics.append(
+                {
+                    "code": "audio_track_empty",
+                    "severity": "error",
+                    "message": (
+                        f"{prefix} ({stream.title or '이름 없음'}) 길이가 0초입니다. OBS에서 해당 트랙 녹음이 켜져 있는지 확인하고 "
+                        "정상 오디오가 포함된 사본으로 교체하세요."
+                    ),
+                    "stream_index": stream.global_index,
+                }
+            )
+            continue
+        start = max(0.0, stream.start_time)
+        command = [
+            binary, "-hide_banner", "-loglevel", "error", "-nostdin", "-i", media.path,
+            "-map", f"0:{stream.global_index}", "-ss", f"{start:.6f}", "-t", "0.25", "-vn", "-sn", "-dn",
+            "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1",
+        ]
+        result = subprocess.run(command, capture_output=True, text=False)
+        if result.returncode:
+            error_text = result.stderr.decode("utf-8", errors="replace").strip()
+            detail = error_text.splitlines()
+            reason = detail[-1] if detail else "FFmpeg가 샘플을 디코딩하지 못했습니다."
+            unsupported = any(
+                marker in error_text.casefold()
+                for marker in ("decoder not found", "unknown decoder", "unsupported codec", "not currently supported")
+            )
+            code = "audio_codec_unsupported" if unsupported else "audio_decode_failed"
+            recovery = (
+                "지원되는 AAC 또는 PCM WAV로 재인코딩하세요."
+                if unsupported
+                else "원본 트랙이 손상되지 않았는지 확인하고, 재생 가능한 오디오를 WAV/ AAC로 다시 내보내세요."
+            )
+            diagnostics.append(
+                {
+                    "code": code,
+                    "severity": "error",
+                    "message": (
+                        f"{prefix} ({stream.title or '이름 없음'}, {stream.codec}) 샘플 디코딩 실패: {reason} {recovery} "
+                        "복구 후 `vea tracks`에서 미리 듣고 사용할 트랙을 다시 선택하세요."
+                    ),
+                    "stream_index": stream.global_index,
+                }
+            )
+        elif not result.stdout:
+            diagnostics.append(
+                {
+                    "code": "audio_track_empty",
+                    "severity": "error",
+                    "message": (
+                        f"{prefix} ({stream.title or '이름 없음'})에서 디코딩된 샘플이 없습니다. OBS 트랙 녹음 여부를 확인하고 "
+                        "정상 오디오가 포함된 사본으로 교체하세요."
+                    ),
+                    "stream_index": stream.global_index,
+                }
+            )
+
+    media.diagnostics = diagnostics
+    return diagnostics
+
+
 def make_audio_previews(
     media: MediaInfo,
     output_dir: str | Path,
@@ -214,7 +375,14 @@ def make_audio_previews(
     generated: list[Path] = []
     if sample_positions is None:
         sample_positions = preview_sample_positions(media.duration, preview_seconds)
+    failed_indexes = {
+        int(item["stream_index"])
+        for item in media.diagnostics
+        if item.get("severity") == "error" and isinstance(item.get("stream_index"), int)
+    }
     for stream in media.audio_streams:
+        if stream.global_index in failed_indexes:
+            continue
         for position in sample_positions:
             if position >= media.duration:
                 continue
@@ -249,7 +417,19 @@ def make_audio_previews(
             result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if result.returncode:
                 temporary.unlink(missing_ok=True)
-                raise MediaToolError(f"오디오 미리듣기 생성 실패(전체 스트림 {stream.global_index}): {result.stderr.strip()}")
+                media.diagnostics.append(
+                    {
+                        "code": "audio_preview_failed",
+                        "severity": "error",
+                        "message": (
+                            f"오디오 스트림 {stream.global_index} ({stream.title or '이름 없음'}) 미리듣기 생성 실패: "
+                            f"{result.stderr.strip()} 지원되는 AAC 또는 PCM WAV로 다시 내보낸 뒤 트랙을 다시 선택하세요."
+                        ),
+                        "stream_index": stream.global_index,
+                    }
+                )
+                failed_indexes.add(stream.global_index)
+                continue
             temporary.replace(target)
             generated.append(target)
     return generated

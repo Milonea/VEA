@@ -15,7 +15,7 @@
 | 0 | 환경·Workspace 확인 | `vea doctor`, `vea workspace resolve` | 자동 | 화면 출력 |
 | 1 | 원본·의뢰문 접수, 러프컷 준비 | `vea prepare` (또는 같은 handler인 `vea receive`) | 자동 | `project.json`, `02_INSTRUCTIONS/`, `03_ANALYSIS/`, `04_ROUGHCUT/`, `manifest.json` |
 | 2 | (VFR일 때) CFR proxy 만들기 | `vea cfr-proxy` → `vea resume` | 사람이 실행 | `cfr-proxy`: `01_SOURCE/*_cfr_*.mp4`와 sidecar `*.mp4.vea-cfr-map.json` / 이어지는 `resume`(또는 `prepare`): `03_ANALYSIS/cfr_time_map.json` |
-| 3 | 보이스 트랙 청취·선택 | `vea select-audio` → `vea resume` | **사람** | `03_ANALYSIS/voice_selection.json`, `05_AUDIO/roughcut_voice.wav` |
+| 3 | 전사·Premiere 출력 오디오 선택 | `vea select-audio` → `vea resume` | **사람** | `03_ANALYSIS/voice_selection.json`, `05_AUDIO/roughcut_voice.wav` |
 | 4 | 자동 검증·보고 | `vea verify`, `vea report` | 자동 | `verify`: `10_REPORTS/validation.md`, `10_REPORTS/codex_handoff.md` / `report`: `project_versions.json`, `manifest.json`, `10_REPORTS/codex_handoff.md` |
 | 5 | Premiere에서 러프컷 XML 가져오기 | Premiere 수동 | **사람** | `08_PREMIERE/*.prproj` |
 | 6 | 전사 | `vea transcribe` (재개: `vea resume --transcribe`) | 자동 | `07_TRANSCRIPTS/transcript.{srt,json,txt}`, `transcript_review.md` |
@@ -37,7 +37,7 @@
 | --- | --- | --- |
 | `01_SOURCE` | `--include-source`로 복사한 원본 사본, `cfr-proxy`가 만든 CFR proxy와 sidecar `.vea-cfr-map.json` | `prepare`, `handoff`, `cfr-proxy` |
 | `02_INSTRUCTIONS` | `client_request.txt`(의뢰문 원문), `request.json`(재개용 요청 기록) | `prepare` |
-| `03_ANALYSIS` | `media_info.json`, `tracks.json`, `instructions.json`, `voice_selection.json`, `cfr_time_map.json`(CFR proxy를 쓸 때 `prepare`/`resume`이 생성), `pending_voice_selection.json`(VFR 원본에 `--audio-streams`를 줬을 때 `prepare`가 생성) | `prepare`, `select-audio` |
+| `03_ANALYSIS` | `media_info.json`, `tracks.json`, `media_preflight.json`, `instructions.json`, `voice_selection.json`, `cfr_time_map.json`(CFR proxy를 쓸 때 `prepare`/`resume`이 생성), `pending_voice_selection.json`(VFR 원본에서 오디오를 선택했을 때 `prepare`가 생성) | `prepare`, `select-audio` |
 | `04_ROUGHCUT` | `edit_map.json`, `cuts.csv`, `roughcut.xml`, 타임스탬프가 붙은 XML 버전 사본 | `prepare`, `roughcut`, `relink` |
 | `05_AUDIO` | `previews/*.wav`(트랙 미리듣기), `voice_stream_*.wav`, `roughcut_voice.wav`, `voice_tracks.json` | `prepare`, `audio` |
 | `06_HANDOFF` | 폴더만 만들어지며 현재 엔진은 여기에 쓰지 않습니다. 전달 정보 위치는 [4.4](#44-자동-검증과-보고-자동)를 봅니다 | 없음 |
@@ -79,6 +79,7 @@
 | `prepare`, `receive`, `resume`, `roughcut` | 원본이 VFR로 의심됨 | [4.2 VFR 원본](#42-vfr-원본일-때)을 따릅니다. |
 | 같은 명령 | 의뢰문에서 확정된 시작·종료 구간을 찾지 못함 | `03_ANALYSIS/instructions.json`을 확인하고 의뢰문을 고친 뒤 `vea prepare`를 다시 실행합니다. |
 | 같은 명령 | 타임라인 생성 보류(구간 오류) | 출력된 `타임라인 생성 보류:` 메시지를 보고 의뢰문의 시간 범위를 고칩니다. |
+| 같은 명령 | 의뢰서 지시 충돌 또는 잘못된 시간 범위(R3) | `러프컷 생성을 막았습니다` 메시지와 `10_REPORTS/validation.md`의 `instruction_conflict`를 확인합니다. `03_ANALYSIS/instructions.json`에서 `validation_status`가 `conflict`·`overlap`·`invalid`·`out_of_range`·`invalid_padding`·`invalid_order`인 지시를 고친 뒤 `vea roughcut <PROJECT>`로 다시 실행합니다. 나머지 정상 구간만으로 러프컷을 만들지 않습니다. |
 | 같은 명령 | 검증 항목 중 `error`·`warning`·`needs_review`가 있음(보이스 미선택 포함) | `10_REPORTS/validation.md`를 읽고 항목을 처리합니다. 보이스 미선택이면 [4.3](#43-보이스-트랙-선택-사람)으로 갑니다. |
 | `verify`, `relink` | 검증 항목 중 `error`·`warning`·`needs_review`가 있음 | `10_REPORTS/validation.md`의 항목을 처리합니다. |
 | `handoff` | 검증 항목 중 `error`가 있음 | 같은 방법으로 처리합니다. |
@@ -93,9 +94,12 @@
 ### 4.0 환경과 Workspace 확인 (자동)
 
 ```bash
+vea setup check
 vea doctor
 vea workspace resolve
 ```
+
+`vea setup check`가 실패나 경고를 보이면 함께 나온 오류 코드로 `vea recover <코드>`를 실행합니다. 처음 설치했다면 `vea sample create <새 폴더> --run`으로 합성 샘플을 끝까지 돌려 봅니다. 설치·라이선스·진단 내보내기 절차는 [설치 안내](INSTALL.ko.md)에 있습니다.
 
 Workspace manifest(`.vea-workspace.json`)가 없는 저장장치라면 먼저 미리보기로 확인하고, 내용이 맞을 때만 `--apply`로 씁니다.
 
@@ -113,13 +117,34 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 ```
 
 - 의뢰문은 `--instructions "00:00:00~00:00:03 유지"`처럼 직접 넣거나 `--instructions-file`로 줍니다. 의뢰문 문법 문서는 아직 없습니다. 해석 결과는 `03_ANALYSIS/instructions.json`에서 확인합니다.
+- **의뢰서와 자동 컷의 충돌 처리(R3):**
+  - `보존`, `그대로`, `무음 포함`, `삭제하지 말고`, `자르지 마세요`, `컷 금지`, `do not cut`, `preserve`처럼 명시적으로 보존을 요청한 구간은 `preserve=true`로 기록됩니다. 구조화 의뢰문(JSON/CSV)은 `"action": "preserve"` 또는 `"preserve": true`를 씁니다. 단순 `유지`는 보존 요청이 아닙니다.
+  - 보존 구간은 `edit_map.json` 클립에도 `preserve=true`로 남고, `silence-split`은 이 클립과 겹치는 무음 후보를 분할 목록에서 빼서 `protected_candidates`에 검토 기록으로만 남깁니다. 명시적 보존이 무음 제거보다 우선합니다.
+  - 한 지시에 유지(보존)와 삭제가 함께 있거나, 유지·보존 구간과 삭제 구간이 겹치거나, 보존 구간 안에 컷 지점이 있으면 `conflict`로 기록합니다. 시작·종료가 뒤바뀐 구간, 원본 길이를 벗어난 구간, 겹치는 구간, 시간값을 읽을 수 없거나 종료 시각·action이 빠진 구조화 행도 함께 실행을 막습니다(코드 2). 같은 구간을 `유지`와 `보존`으로 두 번 쓰면 순서와 관계없이 보존으로 기록합니다. `00:10~00:20 보존, 00:15 여기서 컷`처럼 같은 줄의 컷 지점도 별도 지시로 읽습니다.
+  - 한 줄에 여러 구간을 쓸 때는 `00:10~00:20 유지, 00:30~00:40 삭제`처럼 쉼표로 지시를 나누면 구간마다 따로 해석합니다.
+- **채널별 클라이언트 프로필(R4):** 채널마다 다른 용어집, 오디오 트랙 선택 규칙, 무음 기준, 컷 앞뒤 기본 여백을 프로필로 저장해 두고 `--client-profile`로 고릅니다.
+
+  ```bash
+  vea client-profile create channel-a --glossary glossary.txt --min-gap 1.2 --padding-before 0.2 --padding-after 0.2
+  vea client-profile update channel-a --track-rule-from <트랙을_선택한_PROJECT>   # 새 버전 v2
+  vea client-profile clone channel-a channel-b                                     # B는 A의 복제본 v1
+  vea client-profile diff channel-a channel-b
+  vea prepare --source <SOURCE> --instructions-file request.txt --client-profile channel-a   # 최신 버전, 특정 버전은 channel-a@1
+  vea client-profile status <PROJECT>
+  ```
+
+  - 프로필은 저장소 밖(`[client_profiles].store_dir`, `VEA_CLIENT_PROFILE_DIR`, 기본은 사용자 설정 폴더의 `client_profiles`)에 저장되고, 바꿀 때마다 새 버전 파일이 생깁니다. 기존 버전은 덮어쓰지 않으며 내용이 수정된 버전 파일은 해시 검사에서 거부됩니다.
+  - `prepare`는 고른 버전을 `02_INSTRUCTIONS/client_profile.json`에 복사합니다. 이후 `roughcut`, `resume`, `transcribe`, `silence-split`은 이 스냅샷만 읽습니다. 저장소의 프로필을 고쳐도 기존 프로젝트는 바뀌지 않고, 새 버전을 쓰려면 `--client-profile`로 `prepare`를 다시 실행합니다. `--client-profile` 없이 `prepare`하면 프로필을 적용하지 않습니다.
+  - 트랙 선택 규칙은 새 원본의 오디오 트랙 구성(트랙 서명)이 프로필에 저장된 구성과 같을 때만 적용합니다. 다르면 `트랙을 다시 선택하세요`를 출력하고 자동 선택하지 않으므로, 미리듣기 후 `vea select-audio`로 고릅니다(`project.json`의 `client_profile.track_rule`이 `track_layout_mismatch`).
+  - 기본 여백은 앞뒤 여유를 직접 쓰지 않은 **유지** 구간에만 붙습니다. 원본 시작·끝, 삭제 구간, 컷 지점을 넘지 않고, 이웃한 유지 구간과는 사이 공백을 반씩 나눠 겹치지 않게 줄입니다. 적용된 구간은 `instructions.json`에 `padding_source: client_profile`로 표시됩니다.
+  - 명령 옵션(`--glossary`, `--min-gap`, `--subtitle-tail`, `--transcribe-streams` 등)은 프로필보다 우선합니다. Recipe는 ID와 버전만 기록하며 이 명령이 Recipe를 실행하지는 않습니다.
 - `vea receive`는 `prepare`와 같은 옵션과 handler를 씁니다.
 - `--project-dir`을 주지 않으면 Workspace의 프로젝트 루트에 `<원본 이름>_VEA` 폴더를 만듭니다. 같은 원본을 쓰는 기존 프로젝트가 하나 있으면 그 폴더를 재사용하고, 여러 개면 멈춥니다.
 - 이 명령은 probe → VFR 판정 → 의뢰문 파싱 → 타임라인 → (보이스가 선택되어 있으면) 보이스 오디오 → `roughcut.xml` → 전달 패키지와 검증까지 진행합니다.
-- `hash_media` 기본값은 `false`입니다. 경로·크기·수정시각 지문은 바이트 동일성 증명이 아닙니다. 바이트 동일성 증명이 필요한 인계에서는 최초 접수 때 아래처럼 전체 해시를 기록합니다.
+- `hash_media` 기본값은 `true`이며, 입력 지문과 인계 검증은 원본 전체의 SHA-256을 사용합니다. 대용량 원본에서 처리 속도를 우선해야 할 때만 프로젝트 설정에 `hash_media = false`를 지정할 수 있습니다. 이 빠른 모드는 경로·크기·수정시각을 확인하므로 내용 동일성을 증명하지 않습니다. 기존 승인은 입력 지문이 달라지면 다시 받아야 합니다.
 
   ```bash
-  vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-root <WORKSPACE> --hash-media
+  vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-root <WORKSPACE>
   ```
 
 - 원본 FPS와 시퀀스 FPS(`--fps`)가 다르면 실패합니다.
@@ -152,24 +177,26 @@ vea prepare --source <SOURCE> --instructions-file request.txt --video-workspace-
 - `03_ANALYSIS/cfr_time_map.json`은 `cfr-proxy`가 아니라 그다음 `resume`(또는 `prepare`)이 sidecar를 읽어 만듭니다.
 - 프로젝트가 이미 있으면 `cfr-proxy`가 `project.json`과 `02_INSTRUCTIONS/request.json`의 원본을 proxy로 바꿉니다.
 - `resume`은 `02_INSTRUCTIONS/request.json`에 저장된 요청(원본 경로, 의뢰문 파일, 제목, `fps`, `include_source`, `hash_media`, 설정 파일)으로 `prepare`를 다시 실행합니다. 명령줄에서 의뢰문이나 FPS를 새로 받지 않습니다.
-- 단, `resume --config`는 저장된 설정 파일보다 우선하고, `--hash-media`는 저장된 값과 OR로 적용됩니다. `--sample-rate`, `--crossfade-ms`, `--profile`도 재개 명령에서 지정할 수 있습니다.
+- `resume`과 `roughcut`은 요청에 저장된 `hash_media` 정책을 유지합니다. 구형 요청에 이 값이 없으면 `project.json`의 저장된 입력 지문 모드(`stat` 또는 `sha256`)를 따르므로, 기본값 변경만으로 기존 오디오 선택이 무효화되지 않습니다. `--hash-media`로 재개 중 저장 정책을 바꾸지는 않습니다. `resume --config`는 저장된 설정 파일보다 우선하고, `--sample-rate`, `--crossfade-ms`, `--profile`도 재개 명령에서 지정할 수 있습니다.
 - 그래서 처음 `prepare`에 `--fps`를 줬다면(또는 설정의 `project.sequence_fps`) `request.json`에 그 값이 남아 있습니다. `cfr-proxy`를 `--fps` 없이 실행하면 그 값을 그대로 쓰고 “프로젝트 요청의 시퀀스 FPS …로 CFR proxy를 만듭니다”를 출력합니다. `--fps`를 직접 줄 때는 같은 값을 고르세요. proxy FPS와 시퀀스 FPS가 다르면 `resume`이 실패합니다.
 - **기본 FPS 선택 규칙**(`--fps`도 `request.json`의 FPS도 없을 때): VFR 원본의 FFprobe 평균 FPS는 1590/89(약 17.87)처럼 시퀀스에 쓸 수 없는 값이 나올 수 있어 그대로 쓰지 않습니다. 표준값(23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60) 중 ① 평균과 1% 이내인 값, ② 없으면 컨테이너 기준 `r_frame_rate`가 표준값일 때 그 값, ③ 둘 다 아니면 평균 이상인 가장 작은 표준값(최대 60)을 고릅니다. 고른 값과 규칙은 출력과 sidecar의 `fps_selection`에 남습니다. 원하는 값이 다르면 `--fps`로 지정합니다.
-- **보이스 선택 이어받기:** VFR 원본에 `prepare --audio-streams`를 줬다면 코드 2로 멈출 때 그 선택을 `03_ANALYSIS/pending_voice_selection.json`에 오디오 순번으로 기록합니다. proxy로 다시 `prepare`하거나 `resume`하면 같은 오디오 순번의 proxy 스트림으로 바꿔 자동 적용하고 “VFR 원본에서 고른 보이스(…)를 CFR proxy 전체 스트림 […]로 이어서 사용합니다”를 출력합니다. 이어받기 전에 proxy의 원본이 보이스를 고른 바로 그 파일인지 확인합니다. `cfr-proxy`는 변환 직전과 직후에 원본 전체 SHA-256을 계산해 둘이 다르면 proxy를 남기지 않고 실패하며, 변환에 쓴 해시를 sidecar의 `source_fingerprint.sha256`에 기록합니다. 이어받을 때는 이 변환 해시가 보이스를 고른 원본의 해시와 같아야 합니다. 변환 후 원본을 되돌려 놓아 현재 파일만 일치하는 경우도 이 대조로 거부합니다. 원본 경로, 크기·수정 시각, 전체 SHA-256 중 하나라도 다르거나, sidecar에 변환 해시가 없거나(이전 버전 기록), 원본을 찾을 수 없거나, 오디오 스트림 수가 다르면 적용하지 않고 다시 선택하라고 안내합니다. 이 확인 때문에 VFR 원본 전체를 보이스 기록 때 한 번, 변환 전후 두 번, 이어받을 때 한 번 읽습니다(큰 파일은 그만큼 시간이 걸립니다). `select-audio`로 만든 `voice_selection.json`이 있으면 그 선택이 우선합니다.
+- **미디어 사전 진단:** `inspect`와 `prepare`는 FPS·VFR 의심 여부, 각 오디오 스트림 이름·채널 수·샘플레이트를 표시하고 FFmpeg로 영상 프레임과 오디오 샘플을 디코딩해 확인합니다. 미지원 코덱, 디코딩 실패, 비어 있는 트랙은 `media_preflight.json`과 검증 보고서에 원인과 재인코딩/트랙 재선택 방법을 기록합니다. 선택한 스트림에 문제가 있으면 의뢰문 분석 전에 준비를 보류합니다. OBS 게임음 트랙은 후보 정보만 제공하며 자동으로 전사하지 않으므로 미리 듣고 전사 대상을 골라야 합니다.
+- **VFR 오디오 선택 이어받기:** VFR 원본에서 `--transcribe-streams`와 `--output-streams`(또는 이전 `--audio-streams`)를 지정하면 코드 2로 멈출 때 두 선택을 각각 오디오 순번으로 기록합니다. CFR proxy로 다시 `prepare`하거나 `resume`하면 같은 순번을 각 대상에 이어 적용합니다. 이어받기 전에 proxy가 선택 당시 원본에서 만들어졌는지 경로·크기·수정 시각·전체 SHA-256으로 확인합니다. 원본이 바뀌었거나, sidecar에 변환 해시가 없거나, 스트림 수가 달라지면 이전 선택은 적용하지 않고 다시 고르도록 안내합니다. `select-audio`에서 저장한 현재 선택이 있으면 pending 선택보다 우선합니다.
 - `04_ROUGHCUT/roughcut.xml` 또는 `edit_map.json`이 이미 있으면 proxy로 바꾸지 않고 실패합니다.
 - 같은 이름의 proxy가 이미 있으면 덮어쓰지 않고 실패합니다.
 
-### 4.3 보이스 트랙 선택 (사람)
+### 4.3 전사·Premiere 출력 오디오 선택 (사람)
 
-`prepare`는 보이스가 선택되지 않았으면 `05_AUDIO/previews/`에 트랙별 미리듣기를 만들고 코드 2로 끝납니다. 트랙 이름은 후보 정보일 뿐이므로 반드시 들어 보고 고릅니다.
+`prepare`는 전사 대상이 선택되지 않았으면 `05_AUDIO/previews/`에 트랙별 미리듣기를 만들고 확인을 요청합니다. `voice_selection.json`과 `project.json`에는 두 목록을 별도 기록합니다. 전사 목록은 `roughcut_voice.wav`와 전사 입력을 정하고, 출력 목록은 FCP7 XML에서 Premiere에 활성 상태로 가져올 오디오 트랙을 정합니다. 트랙 이름·후보 분류는 참고 정보일 뿐 자동 전사 판정이 아니므로 반드시 들어 보고 고릅니다.
 
 ```bash
-vea select-audio <PROJECT> --streams 1,2
+vea select-audio <PROJECT> --transcribe-streams 1 --output-streams 2
 vea resume <PROJECT>
 ```
 
-- `--streams`에는 FFprobe **전체 스트림 인덱스**를 씁니다. `prepare` 출력과 `03_ANALYSIS/tracks.json`의 `global_index`를 확인하세요.
-- 처음부터 알고 있다면 `vea prepare ... --audio-streams 1,2`로 한 번에 지정할 수도 있습니다.
+- 새 옵션에는 FFprobe **전체 스트림 인덱스**를 씁니다. `prepare` 출력과 `03_ANALYSIS/tracks.json`의 `global_index`를 확인하세요. 두 옵션은 각각 여러 인덱스를 받을 수 있습니다.
+- `vea select-audio PROJECT --streams 1,2`와 `vea prepare ... --audio-streams 1,2`는 하위 호환 입력입니다. 예전처럼 두 용도에 같은 목록을 적용하고, 메타데이터에 `legacy_fallback_used: true`를 남깁니다.
+- 처음부터 분리해 알고 있다면 `vea prepare ... --transcribe-streams 1 --output-streams 2`로 지정할 수 있습니다. `vea audio PROJECT --transcribe-streams 1`은 컷 정렬 전사 WAV만 다시 만듭니다.
 - 원본이나 트랙 구성이 바뀌면 이전 선택은 재사용되지 않고 다시 선택하라는 오류가 납니다.
 - 보이스 오디오만 다시 만들려면 `vea audio <PROJECT>`를 씁니다.
 
@@ -182,7 +209,7 @@ vea report <PROJECT>
 
 - `verify`는 `10_REPORTS/validation.md`를 쓰고 `10_REPORTS/codex_handoff.md`를 갱신합니다. `codex_handoff.md`의 해시는 `manifest.json`의 자산 목록에도 반영되지만, manifest의 다른 항목은 바꾸지 않습니다.
 - `report`는 체크포인트 단계별 상태와 주요 산출물 존재 여부를 출력하고, 버전 인덱스 `project_versions.json`, `manifest.json`, `10_REPORTS/codex_handoff.md`를 갱신합니다.
-- 전달 패키지를 다시 만들려면 `vea handoff <PROJECT>`를 씁니다. 패키지 정보는 프로젝트 루트의 `manifest.json`과 `validation.md`, `10_REPORTS/validation.md`, `10_REPORTS/codex_handoff.md`에 씁니다. `--include-source`를 붙이면 원본 사본을 `01_SOURCE`에 복사합니다. 별도 전달 폴더(`06_HANDOFF`)는 쓰지 않으므로 전달할 때는 프로젝트 폴더 전체를 넘깁니다.
+- 전달 패키지를 다시 만들려면 `vea handoff <PROJECT>`를 씁니다. 패키지 정보는 프로젝트 루트의 `manifest.json`과 `validation.md`, `10_REPORTS/validation.md`, `10_REPORTS/codex_handoff.md`에 씁니다. `--include-source`를 붙이면 원본 사본을 `01_SOURCE`에 복사합니다. `handoff`는 별도 전달 폴더를 만들지 않으므로 전달할 때는 프로젝트 폴더 전체를 넘깁니다. `06_HANDOFF/premiere/`는 R5 인계 묶음(4.5) 전용입니다.
 
 ### 4.5 Premiere에서 러프컷 XML 가져오기 (사람)
 
@@ -197,6 +224,14 @@ vea project register <PROJECT> --file 08_PREMIERE/<이름>.prproj --stage ROUGHC
 
 Premiere 메뉴 이름은 버전마다 다를 수 있습니다. 실제 호스트 동작은 아직 지원 완료로 확인되지 않았습니다([FEATURE_SUPPORT_MATRIX.md](FEATURE_SUPPORT_MATRIX.md)).
 
+**승인된 계획으로 인계할 때(R5):** 자막 검수(4.7)까지 마쳤다면 `vea premiere-handoff preview` → `approve` → `build`로 XML, 컷 이후 SRT, 원본↔출력 시간 대응표, 누락 미디어 보고서를 한 승인 계획에서 함께 만들고, 가져온 뒤 `verify`로 검사점별 1프레임 이내·트랙 순서·음소거 범위를 대조합니다. 자세한 절차는 [편집 가능한 Premiere 인계](PREMIERE_HANDOFF.md)에 있습니다.
+
+```bash
+vea premiere-handoff approve <PROJECT> --checkpoint 00:00:05:12
+vea premiere-handoff build <PROJECT>
+vea premiere-handoff verify <PROJECT> --observation 10_REPORTS/premiere_handoff_observation.json
+```
+
 ### 4.6 전사 (자동)
 
 ```bash
@@ -207,7 +242,24 @@ vea resume <PROJECT> --transcribe
 
 - Whisper(faster-whisper)는 선택 설치입니다. Windows 또는 macOS에서만 실행됩니다.
 - 기본 입력은 `05_AUDIO/roughcut_voice.wav`입니다. 원본 전체를 전사하려면 `--full-source`(필요하면 `--audio-stream-index`)를, 다른 오디오는 `--audio`를 씁니다. 용어집은 `--glossary`로 줍니다.
+- 전사 모델 로딩은 Hugging Face `local_files_only`와 오프라인 환경 변수로 제한합니다. 전사 중 모델 다운로드·외부 업로드는 하지 않습니다. 사용할 모델은 네트워크 연결 중 미리 설치해 캐시에 두세요. CUDA 실행이 실패하면 기본 설정에서 CPU로 이어서 시도하고 전환 사실을 표시합니다.
+- 기존 줄 단위 용어집은 전사 프롬프트로 유지됩니다. `before`/`after` 교정을 적용하려면 JSON을 사용합니다.
+
+```json
+{
+  "terms": ["서리한검"],
+  "corrections": [
+    {"before": "서리한", "after": "서리한검", "term": "아이템 이름", "rule": "게임 아이템 공식 표기"}
+  ]
+}
+```
+
 - 600초 단위 청크로 처리하고 청크마다 체크포인트를 남깁니다. 결과는 `07_TRANSCRIPTS/transcript.srt`, `transcript.json`, `transcript.txt`, `transcript_review.md`입니다. `--transcript-name`을 주면 그 이름으로 저장합니다.
+- 실제 교정이 적용되면 `10_REPORTS/<전사명>_glossary_review.json`과 `.md`에 ID, 문장 타임코드, 원문, 교정문, 용어와 규칙이 기록됩니다. ID를 지정하면 원본 산출물을 보존하면서 개별 교정을 취소한 새 SRT/JSON/TXT를 만듭니다.
+
+```bash
+vea glossary-revert 07_TRANSCRIPTS/transcript.json --id gls-교정ID
+```
 
 ### 4.7 자막 검수 (사람)
 
@@ -259,6 +311,7 @@ vea silence-split <PROJECT> --premiere-project 08_PREMIERE/<기준본>.prproj --
 - 결과: `10_REPORTS/silence_candidates.json`, `silence_candidates.csv`, `silence_split_plan.json`, `silence_split_validation.md`. 클립을 실제로 자르거나 지우지 않습니다.
 - 결과가 이미 있고 입력이나 설정이 바뀌었으면 실패합니다. 갱신할 때만 `--overwrite`를 붙입니다.
 - `auto_delete=true`나 보존 설정을 끄는 설정은 항상 거부됩니다.
+- 의뢰서 보존 구간(`edit_map.json` 클립의 `preserve=true`)과 겹치는 후보는 분할하지 않고 `protected_candidates`와 검증 보고서의 "의뢰서 보존 구간으로 제외한 후보"에 남깁니다. `instructions.json`에 해결되지 않은 충돌이 있거나, 보존 지시마다 같은 원본·구간의 보존 클립이 `edit_map.json`에 없거나 대응 지시가 없는 보존 클립이 있으면(R3 이전 러프컷 포함) 계획을 `blocked`로 보류합니다. 의뢰문이나 러프컷이 바뀌면 캐시가 무효화되므로 `--overwrite`로 다시 만듭니다.
 
 기본 입력은 `07_TRANSCRIPTS/transcript_reviewed.srt`입니다. 없으면 다른 자막으로 대체하지 않고 코드 2(needs_review)로 멈춥니다. 기존 계획도 `analysis.blocked=true`, `reviewed_input=false`, `validation_status=needs_review`로 바꾸고 manifest와 checkpoint에 보류 상태를 기록합니다.
 
@@ -321,7 +374,7 @@ vea project index <PROJECT>
 | --- | --- | --- | --- |
 | `prepare`/`receive`/`resume`/`roughcut` | 원본(읽기 전용), 의뢰문 | 프로젝트 폴더 안 `02_`~`05_`, `10_REPORTS`, 루트 JSON | 기존 프로젝트가 다른 원본에 연결되어 있으면 거부. `--include-source`는 복사만 하며, 다른 내용의 같은 이름 파일이 있으면 덮어쓰지 않음. edit_map·cuts는 기존 파일을 한 스냅샷 폴더에 보존한 뒤 교체(5.2) |
 | `cfr-proxy` | 원본 | `01_SOURCE/*_cfr_*.mp4`, 매핑 JSON, `project.json`, `request.json` | 출력이 이미 있거나 원본과 같은 경로면 거부. 러프컷이 있으면 거부. `.part` 임시 파일 뒤 교체 |
-| `select-audio` | `tracks.json` | `03_ANALYSIS/voice_selection.json` | 확인 없이 교체 |
+| `select-audio` | `tracks.json` | `03_ANALYSIS/voice_selection.json`, `project.json` | 확인 없이 교체 |
 | `audio` | 원본, `edit_map.json` | `05_AUDIO/*.wav`, `voice_tracks.json` | 확인 없이 교체 |
 | `transcribe` | 보이스 WAV 또는 원본 오디오 | `07_TRANSCRIPTS/*`, `project.json` | 입력 지문이 같으면 청크 재사용 |
 | `subtitles` | 전사 JSON | `.srt`, 자동 생성 `.validation.json` | SRT·검증 JSON 중 하나라도 있으면 기본 거부, `--overwrite`로 교체. 입력 JSON·전사 메타데이터의 원본 별칭은 항상 거부. 확장자·쓰기 가능 여부·길이 변환·자막 검증 계산을 첫 쓰기 전에 완료. 잘못된 길이로 코드 1이면 기존 SRT·검증 JSON 보존 |
@@ -332,6 +385,12 @@ vea project index <PROJECT>
 | `project register` | `.prproj`/`.xml`(해시) | 버전 인덱스, `project.json` | 프로젝트 밖 파일은 거부 |
 | `premiere-video-only-xml` | 입력 XML | `.xml` 출력 경로 | 기존 출력은 기본 거부, `--overwrite`로 교체. 입력 XML·XML의 file URL 미디어 별칭은 항상 거부 |
 | `export-timeline-ir` | `edit_map.json`, `project.json`, `media_info.json` | `04_ROUGHCUT/timeline_ir.json`(공통 `TimelineIR` v1, 로컬 절대 경로 제외) | 항상 새 파일만 만듦. 출력 경로에 무엇이든(파일·FIFO·symlink) 있으면 열거나 옮기지 않고 거부하며 `timeline_ir_v2.json`처럼 새 경로를 `--output`으로 지정하도록 안내. 같은 이름 교체(`--overwrite`)는 지원 중단되어 받으면 거부. 확인 뒤 생긴 파일도 덮지 않음. 완성·fsync한 파일을 하드 링크로만 공개하며 하드 링크 미지원 볼륨(FAT/exFAT 등)은 거부. 프로젝트 안에서는 `04_ROUGHCUT/` 바로 아래 새 JSON만 허용하고(`edit_map.json`·`cuts.csv`·`roughcut.xml` 이름 제외), 원본·CFR sidecar·`project.json`·`request.json`·`03_ANALYSIS` 재개 파일은 직접 경로·`..`·symlink·hardlink·대소문자 별칭 모두 거부. 겹치는 컷·원본/타임라인 길이 불일치·비정수 프레임은 쓰기 전 거부 |
+| `premiere-handoff approve` | `edit_map.json`, `media_info.json`, `project.json`, 자막(프로젝트 안) | `04_ROUGHCUT/premiere_handoff_plan.json`·`_approval.json`·`_ledger.json` | 새 승인마다 계획·승인 기록을 교체하고 원장에 추가(이전 승인 ID도 원장에 남음). `preview`는 쓰지 않음 |
+| `premiere-handoff build` | 위 입력과 승인 기록 | `06_HANDOFF/premiere/<승인 ID>/` 새 폴더 | 승인이 바뀌었거나 변조됐으면 쓰지 않음. 같은 승인 폴더가 있으면 원장에 고정한 생성 기록·승인 ID·계획 ID·digest·해시가 모두 같을 때만 재사용(다르면 거부)하고, 재사용 때도 현재 원본을 다시 확인해 누락·변경이면 묶음을 둔 채 코드 2. `04_ROUGHCUT/roughcut.xml`·원본은 바꾸지 않음 |
+| `premiere-handoff verify` | 관측 기록, 인계 묶음 | `10_REPORTS/premiere_handoff_verification.json`·`.md` | 확인 없이 교체 |
+| `sample create` | 없음(FFmpeg 시험 신호) | 지정한 새 폴더의 합성 원본·의뢰문·`sample.json`·`README.txt` | 폴더가 비어 있지 않으면 거부 |
+| `diagnostics export` | 환경, 라이선스 상태, 프로젝트의 `checkpoint.json`·`project.json`·`10_REPORTS/validation.json`(전사문은 옵션) | `--output` ZIP 하나 | 동의 없으면 쓰지 않음, 기존 파일 거부. 원본 미디어·의뢰문은 읽지 않음 |
+| `license activate` | 라이선스 파일 | 사용자 라이선스 폴더의 `installation.json`(서명 문서와 인증 기록 한 파일) | 검증을 통과한 경우에만 한 번의 원자적 교체로 바꿈. 쓰기 실패 시 기존 설치 유지. 유효한 구매 라이선스를 시험판으로 바꾸지 않음 |
 | UXP 패널 | 기준 `.prproj` | `08_PREMIERE`의 새 REVIEW 사본 | 기준본은 Save As로 보존 |
 
 공통으로, 엔진이 정하는 기본 출력 경로는 프로젝트 폴더 안이며, 엔진은 원본 미디어를 지우지 않습니다. ffmpeg 출력은 프로젝트 폴더 안의 임시 파일에 쓴 뒤 교체합니다. 엔진은 `.prproj`를 해시 계산용으로 읽기만 합니다.
@@ -409,7 +468,7 @@ vea report <PROJECT>
 vea relink <PROJECT> --source <새 원본 경로>
 ```
 
-- 저장된 SHA-256이 있으면 새 파일과 비교하고, 다르면 거부합니다. `prepare --hash-media`로 만든 프로젝트가 여기에 해당합니다.
+- 저장된 SHA-256이 있으면 새 파일과 비교하고, 다르면 거부합니다. 기본 설정으로 만든 프로젝트는 SHA-256을 저장합니다.
 - 저장된 SHA-256이 없어도 manifest가 가리키는 프로젝트 내부 패키지 원본 사본의 SHA가 새 원본과 같으면 플래그 없이 성공하며 `sha256_verified_against_package_copy`로 기록합니다. 기술 구성 검사도 통과해야 합니다.
 - 저장된 SHA와 패키지 사본 어느 쪽으로도 바이트 동일성을 증명할 수 없을 때에만, 기술 구성이 일치하고 사람이 같은 원본임을 확인한 뒤 `--confirm-structural-match`를 붙입니다.
 - 스트림 구성이 다르면 거부합니다. PR #7 백업·복구 경계와 5.2의 3번 진단 절차를 확인합니다.
@@ -417,5 +476,7 @@ vea relink <PROJECT> --source <새 원본 경로>
 ## 7. 관련 문서
 
 - [PREMIERE_SUBTITLE_VERIFICATION.md](PREMIERE_SUBTITLE_VERIFICATION.md): 자막 검증 JSON 작성 절차
+- [PREMIERE_HANDOFF.md](PREMIERE_HANDOFF.md): 승인된 계획 하나로 만드는 Premiere 인계 묶음과 실기 대조(R5)
+- [INSTALL.ko.md](INSTALL.ko.md) / [INSTALL.en.md](INSTALL.en.md): 설치, 환경 검사, 샘플 프로젝트, 라이선스 인증, 오류별 복구, 진단 내보내기(R7)
 - [UXP Silence Review 패널 README](../integrations/premiere/uxp/silence-review/README.md)
 - [PREMIERE_INTEGRATION.md](PREMIERE_INTEGRATION.md), [EXTERNAL_WORKSPACE.md](EXTERNAL_WORKSPACE.md), [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md)

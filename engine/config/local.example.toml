@@ -9,3 +9,8 @@ projects_relative_path = "VideoProjects"
 
 [environment]
 transcription_preference = "auto"
+
+[client_profiles]
+# Folder for per-channel client profiles (R4). Leave empty to use the
+# client_profiles folder next to this config file.
+store_dir = ""

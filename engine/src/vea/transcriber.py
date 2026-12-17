@@ -16,7 +16,8 @@ from typing import Any
 from .checkpoint import Checkpoint, atomic_write_json, canonical_hash, file_fingerprint
 from .config import check_transcription_value
 from .disk_space import disk_space_message, disk_space_report, estimate_transcription_scratch
-from .media import MediaToolError, probe_media, require_binary
+from .glossary import apply_glossary_corrections, load_glossary
+from .media import OFFLINE_MEDIA_PROTOCOL_WHITELIST, MediaToolError, probe_media, require_binary
 from .subtitles import SubtitleSegment, safe_transcript_name, write_transcript_artifacts
 from .transcription_backends import (
     DEFAULT_TRANSCRIPTION_BACKEND,
@@ -43,6 +44,94 @@ _CHUNK_TIMESTAMP_TOLERANCE_SECONDS = 0.05
 def _looks_like_oom(error: BaseException) -> bool:
     message = str(error).casefold()
     return any(marker in message for marker in OOM_MARKERS)
+
+
+def _transcribe_indexes(record: dict[str, Any]) -> list[int] | None:
+    indexes = record.get("transcribe_global_stream_indexes")
+    if indexes is None:
+        indexes = record.get("selected_global_stream_indexes")
+    if not isinstance(indexes, list):
+        return None
+    try:
+        return [int(value) for value in indexes]
+    except (TypeError, ValueError):
+        return None
+
+
+def _default_roughcut_selection_error(detail: str) -> ValueError:
+    return ValueError(
+        f"기본 전사 입력의 현재 전사 선택과 러프컷 WAV 생성 기록이 일치하지 않습니다 ({detail}). "
+        "`vea select-audio PROJECT --transcribe-streams INDEX --output-streams INDEX`로 전사 대상을 다시 고르고, "
+        "`vea audio PROJECT` 또는 `vea resume PROJECT`로 러프컷 WAV를 다시 생성한 뒤 전사하세요."
+    )
+
+
+def validate_default_roughcut_selection(project_dir: str | Path, audio_file: str | Path | None = None) -> None:
+    """Fail closed when the default roughcut WAV does not match current selection metadata."""
+    root = Path(project_dir).expanduser().resolve()
+    audio = Path(audio_file).expanduser().resolve() if audio_file else root / "05_AUDIO" / "roughcut_voice.wav"
+    selection_path = root / "03_ANALYSIS" / "voice_selection.json"
+    tracks_path = root / "03_ANALYSIS" / "tracks.json"
+    voice_tracks_path = root / "05_AUDIO" / "voice_tracks.json"
+    project_metadata_path = root / "project.json"
+    try:
+        selection_record_present = False
+        if selection_path.is_file():
+            selection = json.loads(selection_path.read_text(encoding="utf-8"))
+            selection_record_present = True
+        elif project_metadata_path.is_file():
+            project_metadata = json.loads(project_metadata_path.read_text(encoding="utf-8"))
+            if not isinstance(project_metadata, dict):
+                raise TypeError("project.json is not an object")
+            selection_record_present = "audio_selection" in project_metadata
+            selection = project_metadata.get("audio_selection")
+        else:
+            selection = None
+        tracks = json.loads(tracks_path.read_text(encoding="utf-8"))
+        voice_tracks = json.loads(voice_tracks_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, AttributeError, TypeError) as exc:
+        raise _default_roughcut_selection_error("선택·트랙·WAV 생성 기록을 읽을 수 없음") from exc
+    if not selection_record_present:
+        # Older prepare --audio-streams projects saved the selected voice only
+        # in voice_tracks.json; use it as current selection if no newer record exists.
+        selection = voice_tracks
+    if not isinstance(selection, dict) or not isinstance(tracks, dict) or not isinstance(voice_tracks, dict):
+        raise _default_roughcut_selection_error("필수 선택 또는 WAV 생성 기록이 없음")
+
+    selected_indexes = _transcribe_indexes(selection)
+    generated_indexes = _transcribe_indexes(voice_tracks)
+    if not selected_indexes:
+        raise ValueError(
+            "전사 대상 오디오 스트림이 비어 있습니다. `vea select-audio PROJECT --transcribe-streams INDEX --output-streams INDEX`로 "
+            "전사 대상을 다시 고른 뒤 `vea audio PROJECT` 또는 `vea resume PROJECT`로 러프컷 WAV를 생성하세요."
+        )
+    if not generated_indexes:
+        raise _default_roughcut_selection_error("WAV 생성 기록에 전사 스트림이 없음")
+
+    audio_streams = tracks.get("audio_streams")
+    source_fingerprint = tracks.get("source_fingerprint")
+    if not isinstance(audio_streams, list) or not isinstance(source_fingerprint, dict):
+        raise _default_roughcut_selection_error("현재 트랙 인벤토리가 불완전함")
+    current_track_signature = canonical_hash(audio_streams)
+    for name, record in (("선택", selection), ("WAV 생성 기록", voice_tracks)):
+        if record.get("track_signature") != current_track_signature:
+            raise _default_roughcut_selection_error(f"{name}의 트랙 구성이 현재 원본과 다름")
+        if record.get("source_fingerprint") != source_fingerprint:
+            raise _default_roughcut_selection_error(f"{name}의 원본 지문이 현재 원본과 다름")
+    if selected_indexes != generated_indexes:
+        raise _default_roughcut_selection_error(
+            f"현재 전사 스트림 {selected_indexes}와 WAV 생성 스트림 {generated_indexes}가 다름"
+        )
+
+    outputs = voice_tracks.get("outputs")
+    if not isinstance(outputs, list) or audio.name not in {Path(str(value)).name for value in outputs}:
+        raise _default_roughcut_selection_error("WAV 생성 기록에 roughcut_voice.wav 출력이 없음")
+    recorded_fingerprint = voice_tracks.get("roughcut_voice_fingerprint")
+    if isinstance(recorded_fingerprint, dict):
+        actual_fingerprint = file_fingerprint(audio, full_hash="sha256" in recorded_fingerprint)
+        for key in ("size_bytes", "mtime_ns", "sha256"):
+            if key in recorded_fingerprint and recorded_fingerprint.get(key) != actual_fingerprint.get(key):
+                raise _default_roughcut_selection_error("roughcut_voice.wav가 생성 후 변경됨")
 
 
 def _gpu_memory_used_mb() -> float | None:
@@ -363,6 +452,8 @@ def _split_chunk(
         f"{start:.6f}",
         "-threads",
         "1",
+        "-protocol_whitelist",
+        OFFLINE_MEDIA_PROTOCOL_WHITELIST,
         "-i",
         str(audio),
         "-t",
@@ -663,6 +754,32 @@ def decide_chunk_reuse(
         return ChunkReuse(False, "not_completed")
     if not chunk_json.is_file():
         return ChunkReuse(False, "outputs_missing")
+    expected_output = str(chunk_json.expanduser().resolve())
+    stage_outputs = stage.get("outputs")
+    if stage_outputs is not None and (not isinstance(stage_outputs, list) or expected_output not in stage_outputs):
+        return ChunkReuse(False, "output_target_mismatch")
+    target = stage.get("target")
+    if isinstance(target, dict) and target.get("project_dir") != str(chunk_json.parents[2].resolve()):
+        return ChunkReuse(False, "project_target_mismatch")
+    # New checkpoints bind chunk reuse to the exact bytes written. Old PCC-02
+    # records predate this field and still receive the structural validation
+    # below, preserving their compatibility path.
+    if "output_fingerprints" in stage:
+        output_fingerprints = stage.get("output_fingerprints")
+        if not isinstance(output_fingerprints, list) or len(output_fingerprints) != 1:
+            return ChunkReuse(False, "output_integrity_record_invalid")
+        recorded_output = output_fingerprints[0]
+        if not isinstance(recorded_output, dict) or recorded_output.get("path") != expected_output:
+            return ChunkReuse(False, "output_integrity_target_mismatch")
+        try:
+            actual_output = file_fingerprint(chunk_json, full_hash=True)
+        except OSError:
+            return ChunkReuse(False, "outputs_missing")
+        if (
+            recorded_output.get("size_bytes") != actual_output.get("size_bytes")
+            or recorded_output.get("sha256") != actual_output.get("sha256")
+        ):
+            return ChunkReuse(False, "output_integrity_mismatch")
     chunk_index = _checked_integer(payload.get("chunk_index"), minimum=0)
     chunk_start = _checked_float(payload.get("start"), minimum=0)
     chunk_duration = _checked_float(payload.get("duration"), minimum=0)
@@ -745,16 +862,23 @@ def transcribe_project(
             "VEA 전사는 Windows 또는 macOS에서 실행하도록 설정되어 있습니다. "
             "다른 OS는 --allow-non-windows로 테스트/수동 진단할 때만 허용합니다."
         )
-    # Raises for an unknown name or a backend that is not installed; another
-    # backend is never substituted.
-    engine: TranscriptionBackend = open_backend(backend)
+    # Keep invalid backend errors ahead of project-file checks, but validate
+    # default project selection before importing an optional backend package.
+    if check_backend_name(backend) is not None:
+        open_backend(backend)
     root = Path(project_dir).expanduser().resolve()
-    audio = Path(audio_file).expanduser().resolve() if audio_file else root / "05_AUDIO" / "roughcut_voice.wav"
+    default_audio = root / "05_AUDIO" / "roughcut_voice.wav"
+    audio = Path(audio_file).expanduser().resolve() if audio_file else default_audio
     if not audio.is_file():
         raise FileNotFoundError(f"전사할 오디오가 없습니다: {audio}")
+    if audio == default_audio:
+        validate_default_roughcut_selection(root, audio)
+    # Raises if the selected backend is supported but not installed; never
+    # substitute another backend.
+    engine: TranscriptionBackend = open_backend(backend)
     transcript_name = safe_transcript_name(output_stem or (Path(audio_file).stem if audio_file else "transcript"))
     ffmpeg = require_binary("ffmpeg")
-    info = probe_media(audio)
+    info = probe_media(audio, protocol_whitelist=OFFLINE_MEDIA_PROTOCOL_WHITELIST)
     if info.duration <= 0:
         raise ValueError("오디오 길이가 0초입니다.")
     available_stream_indexes = {stream.global_index for stream in info.audio_streams}
@@ -779,13 +903,8 @@ def transcribe_project(
     progress_path = output_dir / "transcription_progress.jsonl"
     checkpoint = Checkpoint(root)
     source_fp = file_fingerprint(audio, full_hash=True)
-    glossary = ""
-    if glossary_file:
-        glossary_path = Path(glossary_file)
-        if glossary_path.is_file():
-            glossary = ", ".join(
-                line.strip() for line in glossary_path.read_text(encoding="utf-8").splitlines() if line.strip()
-            )
+    glossary_data = load_glossary(glossary_file)
+    glossary = str(glossary_data["prompt"])
     requested = {
         "source": source_fp,
         "audio_stream_index": audio_stream_index,
@@ -817,6 +936,13 @@ def transcribe_project(
     attempts: list[dict[str, str]] = []
     chunk_backends: list[dict[str, Any]] = []
     cpu_compute = engine.cpu_fallback_compute_type()
+    cpu_fallback_notified = False
+
+    def notify_cpu_fallback() -> None:
+        nonlocal cpu_fallback_notified
+        if not cpu_fallback_notified:
+            print("CUDA 전사를 완료할 수 없어 로컬 CPU 전사로 전환합니다. 외부 모델 다운로드와 업로드는 차단되어 있습니다.")
+            cpu_fallback_notified = True
 
     def model_plan(selected_device: str) -> list[tuple[str, str]]:
         primary = primary_compute if selected_device == device else cpu_compute
@@ -880,6 +1006,7 @@ def transcribe_project(
                 if model_instance is None:
                     if not model_names:
                         if device == "cuda" and cpu_fallback and actual_device != "cpu":
+                            notify_cpu_fallback()
                             actual_device = "cpu"
                             actual_compute = cpu_compute
                             model_names = model_plan(actual_device)
@@ -924,6 +1051,7 @@ def transcribe_project(
                             gc.collect()
                             continue
                         if device == "cuda" and cpu_fallback and actual_device != "cpu":
+                            notify_cpu_fallback()
                             actual_device = "cpu"
                             actual_compute = cpu_compute
                             model_names = model_plan(actual_device)
@@ -1006,6 +1134,7 @@ def transcribe_project(
                         gc.collect()
                         continue
                     if device == "cuda" and cpu_fallback and actual_device != "cpu":
+                        notify_cpu_fallback()
                         attempts.append(
                             {
                                 "model": actual_model or "unknown",
@@ -1052,6 +1181,12 @@ def transcribe_project(
         )
         for item in sorted(segments_all, key=lambda item: (item["start"], item["end"]))
     ]
+    source_identity = str(source_fp.get("sha256") or canonical_hash(source_fp))
+    glossary_corrections = apply_glossary_corrections(
+        final_segments,
+        glossary_data["corrections"],
+        source_identity=source_identity,
+    )
     edit_map_path = root / "04_ROUGHCUT" / "edit_map.json"
     boundaries: list[float] = []
     if edit_map_path.is_file():
@@ -1091,6 +1226,9 @@ def transcribe_project(
             else "non-production runtime; manual validation required"
         ),
     }
+    if glossary_corrections:
+        metadata["glossary_correction_count"] = len(glossary_corrections)
+        metadata["glossary_correction_rule_count"] = len(glossary_data["corrections"])
     artifacts = write_transcript_artifacts(
         output_dir,
         final_segments,
@@ -1098,6 +1236,7 @@ def transcribe_project(
         metadata,
         boundaries,
         transcript_name=transcript_name,
+        glossary_corrections=glossary_corrections if glossary_corrections else None,
     )
     checkpoint.data["transcription"] = {
         "status": "completed",

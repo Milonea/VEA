@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:video-editing-automation:premiere-handoff-observation:v1",
+  "title": "Premiere handoff observation (R5)",
+  "description": "What a person observed after importing an R5 handoff bundle (06_HANDOFF/premiere/<approval_id>/roughcut.xml and roughcut_cut.srt) into a real Premiere Pro project. `vea premiere-handoff verify` compares it with the bundle's expected_checks.json: every checkpoint's video, audio and subtitle error must be at most one frame, the track order must match the source order and the mute ranges must match. Frames are integers on the sequence timebase. The engine additionally checks that approval_id names an intact bundle and that plan_id, binding_digest, source_identifier and the XML/SRT sha256 match it.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "approval_id",
+    "plan_id",
+    "binding_digest",
+    "environment",
+    "input",
+    "checkpoints",
+    "track_order",
+    "mute_ranges",
+    "reproduction",
+    "evidence"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "approval_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
+    "plan_id": { "type": "string", "minLength": 1 },
+    "binding_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "environment": {
+      "description": "Build and environment of the host check.",
+      "type": "object",
+      "required": ["premiere_version", "os", "vea_version"],
+      "properties": {
+        "premiere_version": { "type": "string", "pattern": "\\S" },
+        "os": { "type": "string", "pattern": "\\S" },
+        "machine": { "type": "string" },
+        "vea_version": { "type": "string", "pattern": "\\S" }
+      }
+    },
+    "input": {
+      "description": "Identifiers of the inputs actually imported.",
+      "type": "object",
+      "required": ["source_identifier", "xml_sha256", "srt_sha256"],
+      "properties": {
+        "source_identifier": { "type": "string", "pattern": "\\S" },
+        "xml_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "srt_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "checkpoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "video_source_frame", "audio_source_frame", "subtitle_start_frame", "subtitle_end_frame"],
+        "properties": {
+          "id": { "type": "string", "pattern": "\\S" },
+          "video_source_frame": { "type": "integer", "minimum": 0 },
+          "audio_source_frame": { "type": "integer", "minimum": 0 },
+          "subtitle_start_frame": { "type": ["integer", "null"], "minimum": 0 },
+          "subtitle_end_frame": { "type": ["integer", "null"], "minimum": 0 }
+        }
+      }
+    },
+    "track_order": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["track", "source"],
+        "properties": {
+          "track": { "type": "string", "pattern": "\\S" },
+          "source": { "enum": ["video", "audio"] },
+          "source_audio_ordinal": { "type": "integer", "minimum": 0 },
+          "enabled": { "type": "boolean" }
+        },
+        "if": { "properties": { "source": { "const": "audio" } } },
+        "then": { "required": ["source_audio_ordinal", "enabled"] }
+      }
+    },
+    "mute_ranges": {
+      "description": "Observed muted ranges per audio track, end exclusive. Engine also requires start_frame < end_frame.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["track", "start_frame", "end_frame"],
+        "properties": {
+          "track": { "type": "string", "pattern": "\\S" },
+          "start_frame": { "type": "integer", "minimum": 0 },
+          "end_frame": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "reproduction": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "\\S" }
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["label", "link"],
+        "properties": {
+          "label": { "type": "string", "pattern": "\\S" },
+          "link": { "type": "string", "pattern": "\\S" }
+        }
+      }
+    }
+  }
+}

@@ -42,9 +42,21 @@ test("insertion flow never mutates Premiere when preflight blocks", async () => 
 test("insertion flow dry-run resolves and preflights but does not call the host mutation", async () => {
   let insertions = 0;
   const value = adapters({ insertMedia: async () => { insertions += 1; } });
-  const result = await runInsertionFlow({ ...value, assetPath: "media/title.png", assetKind: "media", durationSeconds: 2, dryRun: true });
+  const result = await runInsertionFlow({ ...value, planId: "plan-fixture", assetPath: "media/title.png", assetKind: "media", durationSeconds: 2, dryRun: true });
   assert.equal(result.status, "dry_run");
   assert.equal(result.external_writes, 0);
+  assert.match(result.approval_request.binding_digest, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(insertions, 0);
+});
+
+test("insertion dry-run fails closed when it cannot build the approval binding", async () => {
+  let insertions = 0;
+  const value = adapters({ insertMedia: async () => { insertions += 1; } });
+  value.paths.fingerprintInput = async () => { throw new Error("input fingerprint unavailable"); };
+  const result = await runInsertionFlow({ ...value, planId: "plan-fixture", assetPath: "media/title.png", assetKind: "media", dryRun: true });
+  assert.equal(result.status, "failed");
+  assert.equal(result.stage, "approval");
+  assert.equal(result.approval_request, null);
   assert.equal(insertions, 0);
 });
 

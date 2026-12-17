@@ -1,0 +1,71 @@
+{
+  "schema": "vea-setup-check-v1",
+  "vea_version": "0.1.0",
+  "build_channel": "release",
+  "license_required": true,
+  "platform": {
+    "system": "darwin",
+    "python": "3.12"
+  },
+  "status": "fail",
+  "checks": [
+    {
+      "id": "python_version",
+      "status": "pass",
+      "code": null,
+      "detail": "Python 3.12"
+    },
+    {
+      "id": "ffmpeg",
+      "status": "pass",
+      "code": null,
+      "detail": "PATH에서 찾음"
+    },
+    {
+      "id": "ffprobe",
+      "status": "pass",
+      "code": null,
+      "detail": "PATH에서 찾음"
+    },
+    {
+      "id": "ffmpeg_runs",
+      "status": "pass",
+      "code": null,
+      "detail": "ffmpeg version 7.1"
+    },
+    {
+      "id": "transcriber",
+      "status": "warn",
+      "code": "TRANSCRIBER_NOT_INSTALLED",
+      "detail": "faster-whisper 미설치(전사 제외 기능은 사용 가능)"
+    },
+    {
+      "id": "workspace",
+      "status": "pass",
+      "code": null,
+      "detail": "작업 폴더 연결됨"
+    },
+    {
+      "id": "disk_space",
+      "status": "pass",
+      "code": null,
+      "detail": "여유 120.0 GiB"
+    },
+    {
+      "id": "license_folder_writable",
+      "status": "pass",
+      "code": null,
+      "detail": "라이선스 폴더에 쓸 수 있음"
+    },
+    {
+      "id": "license",
+      "status": "fail",
+      "code": "LICENSE_EXPIRED",
+      "detail": "2026-12-15T00:00:00Z에 만료되었습니다."
+    }
+  ],
+  "recovery_codes": [
+    "TRANSCRIBER_NOT_INSTALLED",
+    "LICENSE_EXPIRED"
+  ]
+}

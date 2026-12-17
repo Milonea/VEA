@@ -117,6 +117,22 @@ test("unchanged plan, target, inputs and operation pass and mutate once", async 
   assert.deepEqual(host.state.writes.map((write) => write.path), ["/plugin/media/title.png", "/fixture/audio/sting.wav"]);
 });
 
+test("dry-run, approval request and apply share the same bound plan", async () => {
+  const host = syntheticHost();
+  const request = baseRequest(host);
+  const dryRun = await runInsertionFlow({ ...request, dryRun: true });
+  const pending = await runInsertionFlow(request);
+  assert.equal(dryRun.status, "dry_run");
+  assert.equal(host.state.insertions, 0);
+  assert.deepEqual(dryRun.approval_request, pending.approval_request);
+
+  const approvalRecord = host.ledger.issue(dryRun.approval_request.binding);
+  const applied = await runInsertionFlow({ ...request, approvalRecord });
+  assert.equal(applied.status, "success");
+  assert.equal(host.state.insertions, 2);
+  assert.equal(applied.stages.find((item) => item.name === "approval").binding_digest, dryRun.approval_request.binding_digest);
+});
+
 const CHANGES = [
   ["plan_id", "plan_id", (host, request) => ({ ...request, planId: "plan-fixture-revised" })],
   ["project", "target", (host, request) => { host.state.target.project_id = "project-other"; return request; }],

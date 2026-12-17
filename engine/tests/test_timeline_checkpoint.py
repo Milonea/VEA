@@ -1,4 +1,5 @@
 import json
+import os
 from fractions import Fraction
 
 import pytest
@@ -91,13 +92,75 @@ def test_checkpoint_cache_checks_signature_and_output(tmp_path):
     assert not checkpoint.cached("parse", signature, [output])
 
 
+def test_checkpoint_cache_rejects_modified_output_bytes_even_when_file_exists(tmp_path):
+    checkpoint = Checkpoint(tmp_path, "p1")
+    output = tmp_path / "result.json"
+    output.write_text('{"value":1}', encoding="utf-8")
+    signature = canonical_hash({"plan": 1})
+    checkpoint.start("parse", signature, [output])
+    checkpoint.complete("parse")
+    assert checkpoint.cached("parse", signature, [output])
+
+    output.write_text('{"value":2}', encoding="utf-8")
+    assert not checkpoint.cached("parse", signature, [output])
+
+
+def test_checkpoint_cache_rejects_legacy_or_other_target_completion(tmp_path):
+    checkpoint = Checkpoint(tmp_path, "p1")
+    output = tmp_path / "result.json"
+    output.write_text("result", encoding="utf-8")
+    signature = canonical_hash({"plan": 1})
+    checkpoint.start("parse", signature, [output])
+    checkpoint.complete("parse")
+
+    stage = checkpoint.data["stages"]["parse"]
+    stage.pop("output_fingerprints")
+    assert not checkpoint.cached("parse", signature, [output])
+    checkpoint.complete("parse")
+    stage["target"]["project_dir"] = str(tmp_path / "other")
+    assert not checkpoint.cached("parse", signature, [output])
+
+
 def test_file_fingerprint_stat_and_hash(tmp_path):
     source = tmp_path / "source.bin"
     source.write_bytes(b"source")
-    stat = file_fingerprint(source)
+    stat = file_fingerprint(source, full_hash=False)
     full = file_fingerprint(source, full_hash=True)
+    default = file_fingerprint(source)
     assert stat["hash_mode"] == "stat"
     assert full["sha256"] and full["size_bytes"] == 6
+    assert default["hash_mode"] == "sha256" and default["sha256"] == full["sha256"]
+
+
+def test_full_fingerprint_detects_content_change_with_same_size_and_mtime(tmp_path):
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"before")
+    before_stat = source.stat()
+    before = file_fingerprint(source, full_hash=True)
+    source.write_bytes(b"after!")
+    os.utime(source, ns=(before_stat.st_atime_ns, before_stat.st_mtime_ns))
+    after = file_fingerprint(source, full_hash=True)
+    assert before["size_bytes"] == after["size_bytes"]
+    assert before["mtime_ns"] == after["mtime_ns"]
+    assert before["sha256"] != after["sha256"]
+
+
+def test_changed_input_content_invalidates_a_checkpoint_signature(tmp_path):
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"before")
+    source_stat = source.stat()
+    output = tmp_path / "result.json"
+    output.write_text("complete", encoding="utf-8")
+    checkpoint = Checkpoint(tmp_path, "p1")
+    signature = canonical_hash({"source": file_fingerprint(source)})
+    checkpoint.start("analysis", signature, [output])
+    checkpoint.complete("analysis")
+
+    source.write_bytes(b"after!")
+    os.utime(source, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
+    changed_signature = canonical_hash({"source": file_fingerprint(source)})
+    assert changed_signature != signature
+    assert not checkpoint.cached("analysis", changed_signature, [output])
 
 
 def test_atomic_text_write_keeps_previous_file_when_replace_fails(tmp_path, monkeypatch):

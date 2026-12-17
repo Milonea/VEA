@@ -48,8 +48,8 @@ CFR 생성 명령은 리뷰에서 실행해 지정 구간(3~5초·11~13초)에 M
 
 | # | 확인 | 기대 결과 |
 | --- | --- | --- |
-| 2.1 | `vea inspect cfr_src.mp4` | 영상 FPS `30000/1001`, VFR 의심 `False`, 오디오 스트림 전체 인덱스 1·2 |
-| 2.2 | `vea inspect vfr_src.mp4` | VFR 의심 `True`, `r_frame_rate` 30, 평균 FPS는 30이 아닌 분수 |
+| 2.1 | `vea inspect cfr_src.mp4 --output cfr_inspect.json` | 영상 FPS `30000/1001`, VFR 의심 `False`, 오디오 스트림 전체 인덱스 1·2와 각 이름/채널 표시, `cfr_inspect.json`의 `diagnostics`에 디코딩 오류 없음 |
+| 2.2 | `vea inspect vfr_src.mp4` | VFR 의심 `True`, `r_frame_rate` 30, 평균 FPS는 30이 아닌 분수, CFR proxy 복구 안내 |
 
 ## 3. CFR 러프컷 흐름 (A, 3.3만 M)
 
@@ -59,10 +59,11 @@ vea prepare --source <IT>\cfr_src.mp4 --instructions "00:00:01~00:00:05 유지`n
 
 | # | 명령·조작 | 기대 결과 |
 | --- | --- | --- |
-| 3.1 | 위 `prepare` | 코드 2(보이스 미선택). “미리듣기 6개 생성” 출력. `05_AUDIO\previews\`에 오디오 스트림 2개 × 시작 지점 3곳(0·4·7초, 각 12초)으로 `audio_00_global_1_at_00000.wav`·`_at_00004`·`_at_00007`, `audio_01_global_2_at_00000.wav`·`_at_00004`·`_at_00007` 6개. `04_ROUGHCUT\roughcut.xml`·`edit_map.json` 생성 |
+| 3.1 | 위 `prepare` | 코드 2(전사 대상 미선택). “미리듣기 6개 생성” 출력. `05_AUDIO\previews\`에 오디오 스트림 2개 × 시작 지점 3곳(0·4·7초, 각 12초)으로 미리듣기 6개, `03_ANALYSIS\media_preflight.json`, `04_ROUGHCUT\roughcut.xml`·`edit_map.json` 생성 |
 | 3.2 | `edit_map.json` 확인 | `fps`가 `30000/1001`, `duration_frames` 240(4초 컷 2개) |
 | 3.3 (M) | 미리듣기 6개를 들어 보고 Mic(440Hz, 중간 무음) 스트림 확인 | `audio_00_global_1_*` 3개는 440Hz에 무음 구간이 있고(0초 시작본은 3~5초·11초 이후, 4초 시작본은 처음 1초와 7~9초, 7초 시작본은 4~6초), `audio_01_global_2_*` 3개는 880Hz가 끊김 없이 이어짐. 전체 스트림 인덱스 1이 Mic |
-| 3.4 | `vea select-audio <IT>\cfr_proj --streams 1` → `vea resume <IT>\cfr_proj` | 둘 다 코드 0, `05_AUDIO\roughcut_voice.wav` 생성 |
+| 3.4 (하위 호환) | `vea select-audio <IT>\cfr_proj --streams 1` → `vea resume <IT>\cfr_proj` | 둘 다 코드 0, `voice_selection.json`에서 전사/출력 모두 `[1]`, `legacy_fallback_used`가 true, `roughcut_voice.wav` 생성, XML에서 Mic 활성 |
+| 3.4a (분리 선택) | 복사한 프로젝트에서 `vea select-audio <IT>\cfr_proj_split --transcribe-streams 1 --output-streams 2` → `vea resume <IT>\cfr_proj_split` | 전사 `[1]`, 출력 `[2]`; `roughcut_voice.wav`에는 Mic만 포함, XML에서는 Game만 활성 |
 | 3.5 | `vea verify <IT>\cfr_proj` → `vea report <IT>\cfr_proj` | 둘 다 코드 0, `10_REPORTS\validation.md`·`codex_handoff.md` 갱신 |
 | 3.6 | `vea export-timeline-ir <IT>\cfr_proj` | 코드 0, `04_ROUGHCUT\timeline_ir.json`. 트랙 `video-1`·`audio-1`·`audio-2`, 영상 클립 `(0,120)`·`(120,240)` 근처 정수 프레임, 파일 안에 로컬 절대 경로 없음 |
 | 3.7 | 같은 명령을 한 번 더 | 코드 1, “이미 무언가가 있어 쓰지 않았습니다 … 새 경로를 --output으로 지정” 안내. `timeline_ir.json` 바이트·수정 시각 그대로 |
@@ -78,9 +79,9 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 
 | # | 명령 | 기대 결과 |
 | --- | --- | --- |
-| 4.1 | 위 `prepare` | 코드 2, `possible_vfr` 안내. 안내 끝에 “지정한 보이스 스트림 [1]은 03_ANALYSIS/pending_voice_selection.json에 기록” 문구, 파일 생성 |
+| 4.1 | 위 `prepare` | 코드 2, `possible_vfr` 안내. 전사 `[1]`과 출력 `[1]`을 `03_ANALYSIS/pending_voice_selection.json`에 각각 기록, 파일 생성 |
 | 4.2 | `vea cfr-proxy <IT>\vfr_src.mp4 --project-dir <IT>\vfr_proj` | 코드 0. “출력 FPS 30/1을 자동 선택했습니다(규칙 standard_r_frame_rate …)” 출력. `01_SOURCE\vfr_src_cfr_source-fps.mp4`와 `.vea-cfr-map.json` 생성, sidecar `fps_selection.mode`가 `auto` |
-| 4.3 | `vea resume <IT>\vfr_proj` | 코드 0. “VFR 원본에서 고른 보이스(… 오디오 순번 [0])를 CFR proxy 전체 스트림 [1]로 이어서 사용합니다” 출력. 보이스를 다시 고를 필요 없음 |
+| 4.3 | `vea resume <IT>\vfr_proj` | 코드 0. VFR 원본에서 각각 고른 전사/출력 오디오 순번을 CFR proxy 글로벌 인덱스로 이어 적용. 다시 고를 필요 없음 |
 | 4.4 | `04_ROUGHCUT\edit_map.json` | `fps`가 `30/1`(이전 1~3차의 1590/89 같은 값이 아님), `03_ANALYSIS\cfr_time_map.json` 존재 |
 | 4.5 | 새 폴더로 `prepare ... --fps 25 --audio-streams 1` → `cfr-proxy`(`--fps` 없이) → `resume` | `cfr-proxy`가 “프로젝트 요청의 시퀀스 FPS 25로 CFR proxy를 만듭니다” 출력, 파일명 `_cfr_25-1.mp4`, `resume` 코드 0 |
 | 4.6 | `vfr_src.mp4` SHA-256 재확인 | 2단계 값과 같음 |
@@ -97,6 +98,20 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 | 5.4 | 오디오 트랙 확인 | 원본 스트림 2개가 별도 트랙으로 들어옴. Mic 트랙에서 원본 3~5초 구간이 무음 |
 | 5.5 | `vfr_proj`의 `roughcut.xml`도 같은 방법으로 가져오기 | 시퀀스 30fps, proxy 파일을 참조 |
 | 5.6 | 저장 후 `vea project register <IT>\cfr_proj --file 08_PREMIERE\IT_ROUGHCUT.prproj --stage ROUGHCUT --set-current` | 코드 0 |
+
+## 5A. R5 편집 가능한 인계 실기 대조 (M)
+
+절차와 판정 기준은 [편집 가능한 Premiere 인계](PREMIERE_HANDOFF.md#3-실제-premiere-대조-절차-m)에 있습니다. 6.1의 검수본 SRT를 먼저 만들고, 같은 `cfr_proj`에서 진행합니다.
+
+| # | 명령·조작 | 기대 결과 |
+| --- | --- | --- |
+| 5A.1 (A) | `vea premiere-handoff approve <IT>\cfr_proj --checkpoint 00:00:04:00 --source-checkpoint 12` | 코드 0, 승인 ID 출력. 원본 검사점이 잘린 구간이면 코드 2(다른 시각으로 다시) |
+| 5A.2 (A) | `vea premiere-handoff build <IT>\cfr_proj` | 코드 0, `06_HANDOFF\premiere\<승인 ID>\`에 `roughcut.xml`, `roughcut_cut.srt`, `time_map.json`, `missing_media.json`, `expected_checks.json`, `observation_template.json`, `handoff_bundle.json`. `missing_media.json` 상태 `complete` |
+| 5A.3 | `cfr_src.mp4`를 잠시 다른 이름으로 바꾸고 새로 승인·생성한 뒤 이름 원복 | `build` 코드 2, `missing_media.json`에 원본 `missing` |
+| 5A.4 (M) | 새 Premiere 프로젝트 `08_PREMIERE\IT_HANDOFF.prproj`에 5A.2의 XML 가져오기 → SRT를 캡션 트랙으로 배치 → 저장 | 시퀀스 1개, 오류 대화상자 없음, 기존 `IT_ROUGHCUT.prproj`는 열지 않음 |
+| 5A.5 (M) | `observation_template.json`을 `10_REPORTS\premiere_handoff_observation.json`으로 복사해 첫·중간·마지막 컷과 지정 검사점 2개의 원본 영상·음성 프레임, 자막 시작·끝 프레임, 트랙 순서·활성 상태, 음소거 범위, 환경·재현 절차·증거 위치 기록 | 빈 값 없음 |
+| 5A.6 (A) | `vea premiere-handoff verify <IT>\cfr_proj --observation 10_REPORTS\premiere_handoff_observation.json` | 코드 0, `10_REPORTS\premiere_handoff_verification.json` 상태 `verified`. 모든 검사점 오차 1프레임 이하, 트랙 순서 A1 Mic → A2 Game, 음소거 범위 일치 |
+| 5A.7 | 5A.6 뒤 `edit_map.json`을 바꾸는 `vea roughcut` 재실행 → `vea premiere-handoff build` | 코드 2, `APPROVAL_STALE`, 새 묶음 없음 |
 
 ## 6. 자막과 Smart Silence (A + M)
 
@@ -140,6 +155,22 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 ]
 ```
 
+## 8A. R7 자가 설치·구매 시뮬레이션 (A + M)
+
+[설치 안내(한국어)](INSTALL.ko.md)·[영어](INSTALL.en.md)만 보고 진행하며, 안내에 없는 조치를 했다면 그 내용을 기록합니다(안내 누락으로 FAIL). 결제는 저장소의 시뮬레이터로 대신하고, 실제 판매처 결제·메일 발송은 판매처 연동 후 같은 단계로 다시 확인합니다. 시험용 키·라이선스 파일은 `<IT>\store\` 같은 저장소 밖 폴더에만 둡니다.
+
+| # | 명령·조작 | 기대 결과 |
+| --- | --- | --- |
+| 8A.1 (M) | VEA를 설치한 적 없는 사용자 계정에서 안내 2단계 설치 스크립트 실행 | 설치 끝에 `vea setup check` 결과 출력. 실패 항목이 있으면 화면의 해결 방법만으로 해결 |
+| 8A.2 | `vea setup check` → `vea setup check --lang en` → FFmpeg를 PATH에서 잠시 빼고 다시 실행 | 처음 둘은 코드 0(경고 허용). PATH에서 뺀 경우 코드 2, `FFMPEG_MISSING`·`FFPROBE_MISSING`과 설치 방법 표시. 원복 후 코드 0 |
+| 8A.3 | `vea sample create <IT>\sample --run` | 코드 0, `project\04_ROUGHCUT\roughcut.xml`, 마지막 줄 `검증 상태: 자동 검사 통과`. 같은 명령 재실행은 코드 2 `SAMPLE_TARGET_NOT_EMPTY`, 기존 파일 그대로 |
+| 8A.4 (M) | 8A.3의 XML을 Premiere에서 가져오기 | 컷 3개(원본 0–2초, 3–5초, 6–8초), 오디오 트랙 2개 |
+| 8A.5 | `vea diagnostics export --output <IT>\diag.zip --project-dir <IT>\sample\project` → `--yes`를 붙여 다시 | 첫째 코드 2, 파일 없음. 둘째 코드 0. ZIP 안에 `.mkv`·`.wav`·`instructions`·사용자 이름·`<IT>` 경로 문자열이 없음(압축을 풀어 검색) |
+| 8A.6 | `python tools\license_store_simulator.py init --dir <IT>\store` → `issue --edition trial --output <IT>\trial.json` → `VEA_LICENSE_SANDBOX_KEYRING`를 `<IT>\store\keyring.json`으로 설정 → `vea license activate <IT>\trial.json` → `vea license status` | 코드 0, `trial [sandbox] 인증됨`, 남은 일수 14 |
+| 8A.7 (M) | 네트워크(Wi-Fi·LAN)를 끄고 `vea license status` → `vea roughcut <IT>\sample\project` | 둘 다 코드 0 |
+| 8A.8 | `vea license machine-code` 값으로 `issue --edition standard --machine-code <값> --output <IT>\purchased.json` → `vea license activate <IT>\purchased.json` → 다른 컴퓨터에서 같은 파일 인증 | 이 컴퓨터는 코드 0 `standard`. 다른 컴퓨터는 코드 3 `LICENSE_MACHINE_MISMATCH`와 기기 변경 안내 |
+| 8A.9 | 판매처 연동 후: 실제 시험판 신청·구매 → 메일의 라이선스 파일로 8A.6–8A.8 반복 | 판매자에게 연락하지 않고 완료. **판매처 연동 전까지 검증 대기** |
+
 ## 9. 실행 기록표
 
 | 항목 | 기록 |
@@ -157,9 +188,11 @@ vea prepare --source <IT>\vfr_src.mp4 --instructions "00:00:00~00:00:04 유지" 
 | 2 합성 미디어 | 검증 대기 | | |
 | 3 CFR 러프컷 | 검증 대기 | | |
 | 4 VFR → CFR proxy | 검증 대기 | | |
+| 5A R5 인계 실기 대조 | 검증 대기 | | |
 | 5 Premiere 가져오기 | 검증 대기 | | |
 | 6 자막·Smart Silence | 검증 대기 | | |
 | 7 UXP 패널 | 검증 대기 | | |
 | 8 복구·Workspace·Extension | 검증 대기 | | |
+| 8A R7 자가 설치·구매 시뮬레이션 | 검증 대기 | | |
 
 기대와 다른 결과는 FAIL로 적고 재현 단계·화면 문구·반환 코드를 함께 남깁니다. 미실행 항목을 PASS로 적지 않습니다. 세부 relink·출력 보호 시나리오는 [Windows 호스트 검증표](WINDOWS_HOST_VALIDATION_CHECKLIST.md)의 P2 리허설 순서를 추가로 따릅니다.

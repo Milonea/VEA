@@ -18,6 +18,7 @@ from .audio import build_voice_roughcut
 from .benchmark import benchmark_media, write_benchmark_report
 from .cfr import cfr_sidecar_path, create_cfr_proxy
 from .timeline_ir import TimelineExportError, export_timeline_ir
+from . import client_profile as client_profiles
 from .checkpoint import Checkpoint, atomic_write_json, atomic_write_text, canonical_hash, file_fingerprint
 from .disk_space import (
     disk_space_message,
@@ -26,11 +27,28 @@ from .disk_space import (
     estimate_transcription_scratch,
 )
 from .environment import collect_environment, select_transcription_device
-from .instruction_parser import parse_instructions
-from .media import AudioStream, MediaInfo, audio_preview_paths, make_audio_previews, probe_media, require_binary
+from .glossary import revert_glossary_corrections
+from .instruction_parser import blocking_edits, parse_instructions
+from .media import (
+    AudioStream,
+    MediaInfo,
+    OFFLINE_MEDIA_PROTOCOL_WHITELIST,
+    audio_preview_paths,
+    make_audio_previews,
+    preflight_media_streams,
+    probe_media,
+    require_binary,
+)
 from .models import EditDecision, FrameRate, InstructionSet, TimelineClip
 from .package import finalize_handoff, premiere_verification_status, refresh_codex_handoff_report, write_cuts_csv, _has_verified_premiere_subtitles
 from .premiere import export_fcp7_xml, export_video_only_source_xml
+from . import premiere_handoff
+from . import diagnostics as diagnostics_export
+from . import distribution_build
+from . import licensing
+from . import recovery
+from . import sample_project
+from . import setup_check
 from .paths import normalize_path, same_path
 from .project import find_existing_projects, initialize_project, safe_project_name
 from .relink import relink_project
@@ -40,8 +58,10 @@ from .subtitles import (
     detect_silence_intervals,
     make_silence_tail_preview,
     read_srt,
+    safe_transcript_name,
     validate_subtitles,
     write_srt,
+    write_transcript_artifacts,
 )
 from .timecode import format_srt_timestamp, frames_to_seconds
 from .timeline import TimelineError, build_timeline, make_edit_map
@@ -60,7 +80,7 @@ from .workspace import (
     create_workspace_manifest,
     resolve_workspace,
 )
-from .silence_split import analyze_caption_gaps, read_whisper_json, write_candidate_artifacts
+from .silence_split import analyze_caption_gaps, apply_instruction_guards, read_whisper_json, write_candidate_artifacts
 from .versioning import (
     PROJECT_STAGES,
     create_version_snapshot,
@@ -253,6 +273,7 @@ def _media_from_dict(data: dict[str, Any]) -> MediaInfo:
         video=data.get("video"),
         audio_streams=[AudioStream(**item) for item in data.get("audio_streams", [])],
         all_stream_count=int(data.get("all_stream_count", 0)),
+        diagnostics=list(data.get("diagnostics", [])),
     )
 
 
@@ -272,6 +293,7 @@ def _clips_from_map(data: dict[str, Any]) -> list[TimelineClip]:
                 notes=item.get("notes", ""),
                 ordering=int(item.get("ordering", 0)),
                 mute_audio=bool(item.get("mute_audio", False)),
+                preserve=item.get("preserve") is True,
             )
         )
     return clips
@@ -326,35 +348,72 @@ def _run_disk_preflight(
     return report
 
 
+def _run_media_preflight(
+    project_dir: Path,
+    media: MediaInfo,
+    source_fingerprint: dict[str, Any],
+    checkpoint: Checkpoint,
+) -> list[dict[str, Any]]:
+    report_path = project_dir / "03_ANALYSIS" / "media_preflight.json"
+    signature = canonical_hash({"source": source_fingerprint, "preflight": "ffmpeg-sample-v1"})
+    if checkpoint.cached("media_preflight", signature, [report_path]):
+        try:
+            report = _json_read(report_path)
+            diagnostics = report.get("diagnostics")
+            if report.get("source_fingerprint") == source_fingerprint and isinstance(diagnostics, list):
+                if not any(item.get("severity") == "error" for item in diagnostics if isinstance(item, dict)):
+                    media.diagnostics = diagnostics
+                    return diagnostics
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError):
+            pass
+    checkpoint.start("media_preflight", signature, [report_path])
+    diagnostics = preflight_media_streams(media)
+    atomic_write_json(
+        report_path,
+        {"schema_version": 1, "source_fingerprint": source_fingerprint, "diagnostics": diagnostics},
+    )
+    checkpoint.complete("media_preflight", {"diagnostic_count": len(diagnostics)})
+    return diagnostics
+
+
 def _write_text(path: Path, value: str) -> None:
     atomic_write_text(path, value)
 
 
 def _command_inspect(args: argparse.Namespace) -> int:
     media = probe_media(args.source)
-    if args.output:
-        atomic_write_json(args.output, media.to_dict())
+    preflight_media_streams(media)
+    _print_media_summary(media)
+    if args.previews:
+        paths = make_audio_previews(media, args.previews)
+        print(f"미리듣기 파일 {len(paths)}개 생성: {Path(args.previews).resolve()}")
     print(f"원본: {media.path}")
     print(f"길이: {media.duration:.3f}초 | 용량: {media.size_bytes:,}바이트 | 포맷: {media.format_name}")
+    if args.output:
+        atomic_write_json(args.output, media.to_dict())
+    return 0
+
+
+def _print_media_summary(media: MediaInfo) -> None:
     if media.video:
+        video = media.video
         print(
-            "영상: 전체 스트림 {global_index} | {codec} | {width}x{height} | FPS {frame_rate} | VFR 의심 {is_vfr_heuristic}".format(
-                **media.video
-            )
+            f"영상 스트림 {video.get('global_index')} | {video.get('codec') or '코덱 미상'} | "
+            f"{video.get('width') or '?'}x{video.get('height') or '?'} | "
+            f"FPS {video.get('frame_rate') or '확인 불가'} | VFR 의심 {bool(video.get('is_vfr_heuristic'))}"
         )
     else:
         print("영상 스트림이 없습니다.")
-    print("오디오 스트림:")
+    print(f"오디오 스트림 {len(media.audio_streams)}개:")
     for stream in media.audio_streams:
         print(
             f"  오디오 순번 {stream.audio_ordinal} | 전체 스트림 인덱스 {stream.global_index} | "
             f"{stream.codec} | {stream.channels or '?'}ch | {stream.sample_rate or '?'}Hz | "
             f"이름={stream.title or '(없음)'} | 후보={stream.candidate} | 시작={stream.start_time:.3f}s"
         )
-    if args.previews:
-        paths = make_audio_previews(media, args.previews)
-        print(f"미리듣기 파일 {len(paths)}개 생성: {Path(args.previews).resolve()}")
-    return 0
+    for diagnostic in media.diagnostics:
+        label = "오류" if diagnostic.get("severity") == "error" else "안내"
+        print(f"{label} [{diagnostic.get('code')}]: {diagnostic.get('message')}")
 
 
 def _cfr_proxy_file_name(source: Path, rate: FrameRate | None = None) -> str:
@@ -460,13 +519,8 @@ def _command_parse(args: argparse.Namespace) -> int:
 
 def _command_tracks(args: argparse.Namespace) -> int:
     media = probe_media(args.source)
-    print(f"오디오 스트림 {len(media.audio_streams)}개")
-    for stream in media.audio_streams:
-        print(
-            f"  전체 스트림 인덱스 {stream.global_index} (오디오 순번 {stream.audio_ordinal}) | "
-            f"{stream.title or '(이름 없음)'} | {stream.channels or '?'}ch | "
-            f"{stream.sample_rate or '?'}Hz | 후보 {stream.candidate}"
-        )
+    preflight_media_streams(media)
+    _print_media_summary(media)
     print(f"track_signature: {canonical_hash([stream.to_dict() for stream in media.audio_streams])}")
     if args.preview_dir:
         paths = make_audio_previews(
@@ -486,22 +540,36 @@ def _command_select_audio(args: argparse.Namespace) -> int:
         raise FileNotFoundError("프로젝트 트랙 정보가 없습니다. 먼저 vea prepare 또는 vea inspect를 실행하세요.")
     data = _json_read(tracks_path)
     allowed = {int(item["global_index"]) for item in data["audio_streams"]}
-    selected = [int(value.strip()) for value in args.streams.split(",") if value.strip()]
-    if not selected:
-        raise ValueError("--streams에 전체 스트림 인덱스를 하나 이상 입력하세요.")
-    missing = sorted(set(selected) - allowed)
-    if missing:
-        raise ValueError(f"선택한 인덱스가 오디오 스트림에 없습니다: {missing}. 전체 오디오 인덱스: {sorted(allowed)}")
-    value = {
-        "selected_global_stream_indexes": selected,
+    has_legacy = getattr(args, "streams", None) is not None
+    transcribe_value = getattr(args, "transcribe_streams", None)
+    output_value = getattr(args, "output_streams", None)
+    if has_legacy and (transcribe_value is not None or output_value is not None):
+        raise ValueError("기존 --streams와 --transcribe-streams/--output-streams를 함께 쓸 수 없습니다.")
+    if not has_legacy and transcribe_value is None and output_value is None:
+        raise ValueError("--streams 또는 --transcribe-streams/--output-streams 중 하나를 지정하세요.")
+    if has_legacy:
+        transcribe = _parse_stream_list(args.streams)
+        output = list(transcribe)
+        fallback_used = True
+    else:
+        transcribe = _parse_stream_list(transcribe_value) if transcribe_value is not None else []
+        output = _parse_stream_list(output_value) if output_value is not None else []
+        fallback_used = False
+    _validate_stream_indexes(transcribe, allowed, "전사")
+    _validate_stream_indexes(output, allowed, "출력")
+    selection = {
+        "schema_version": 1,
+        "transcribe_global_stream_indexes": transcribe,
+        "output_global_stream_indexes": output,
         "track_signature": canonical_hash(data["audio_streams"]),
-        "source_fingerprint": data.get("source_fingerprint"),
+        "source_fingerprint": data.get("source_fingerprint") or {},
         "selected_by_user": True,
+        "legacy_fallback_used": fallback_used,
     }
-    target = root / "03_ANALYSIS" / "voice_selection.json"
-    atomic_write_json(target, value)
-    print(f"선택한 보이스 스트림: {selected}")
-    print(f"기록 위치: {target}")
+    _persist_audio_selection(root, selection)
+    print(f"전사 대상 스트림: {transcribe}")
+    print(f"Premiere 출력 스트림: {output}")
+    print(f"기록 위치: {root / '03_ANALYSIS' / 'voice_selection.json'}")
     return 0
 
 
@@ -509,21 +577,42 @@ PENDING_VOICE_SELECTION = Path("03_ANALYSIS") / "pending_voice_selection.json"
 
 
 def _parse_stream_list(value: str) -> list[int]:
+    if value is None:
+        return []
     return [int(item.strip()) for item in value.split(",") if item.strip()]
 
 
-def _record_pending_voice_selection(root: Path, source: Path, media: MediaInfo, value: str) -> list[int]:
-    """Keep a `prepare --audio-streams` choice made on a VFR original.
+def _validate_stream_indexes(selected: list[int], allowed: set[int], purpose: str) -> None:
+    if len(selected) != len(set(selected)):
+        raise ValueError(f"{purpose} 대상 오디오 스트림 인덱스가 중복되었습니다: {selected}")
+    missing = sorted(set(selected) - allowed)
+    if missing:
+        raise ValueError(
+            f"{purpose} 대상으로 선택한 오디오 인덱스가 원본에 없습니다: {missing}. "
+            f"사용 가능한 전체 오디오 인덱스: {sorted(allowed)}. `vea tracks SOURCE --preview-dir DIR`로 미리 듣고 다시 선택하세요."
+        )
+
+
+def _record_pending_voice_selection(
+    root: Path,
+    source: Path,
+    media: MediaInfo,
+    transcribe_value: str,
+    output_value: str | None = None,
+) -> dict[str, list[int]]:
+    """Keep audio choices made on a VFR original until its CFR proxy exists.
 
     The VFR original is blocked before any stem is written, and the CFR proxy
-    has different stream fingerprints, so the choice is recorded by audio
+    has different stream fingerprints, so both choices are recorded by audio
     ordinal and re-mapped onto the proxy's streams by the next prepare.
     """
-    selected = _parse_stream_list(value)
+    transcribe = _parse_stream_list(transcribe_value)
+    output = _parse_stream_list(output_value) if output_value is not None else list(transcribe)
     by_index = {stream.global_index: stream for stream in media.audio_streams}
-    missing = sorted(set(selected) - set(by_index))
-    if not selected or missing:
-        raise ValueError(f"선택한 인덱스가 오디오 스트림에 없습니다: {missing or selected}. 전체 오디오 인덱스: {sorted(by_index)}")
+    _validate_stream_indexes(transcribe, set(by_index), "전사")
+    _validate_stream_indexes(output, set(by_index), "출력")
+    if not transcribe and not output:
+        return {"transcribe_global_stream_indexes": [], "output_global_stream_indexes": []}
     atomic_write_json(
         root / PENDING_VOICE_SELECTION,
         {
@@ -533,12 +622,19 @@ def _record_pending_voice_selection(root: Path, source: Path, media: MediaInfo, 
             # Full content hash: size and mtime alone can match a different file.
             "source_fingerprint": file_fingerprint(source, full_hash=True),
             "audio_stream_count": len(media.audio_streams),
-            "selected_global_stream_indexes": selected,
-            "selected_audio_ordinals": [by_index[index].audio_ordinal for index in selected],
+            "selected_global_stream_indexes": transcribe,
+            "selected_audio_ordinals": [by_index[index].audio_ordinal for index in transcribe],
+            "transcribe_global_stream_indexes": transcribe,
+            "transcribe_audio_ordinals": [by_index[index].audio_ordinal for index in transcribe],
+            "output_global_stream_indexes": output,
+            "output_audio_ordinals": [by_index[index].audio_ordinal for index in output],
             "selected_by_user": True,
         },
     )
-    return selected
+    return {
+        "transcribe_global_stream_indexes": transcribe,
+        "output_global_stream_indexes": output,
+    }
 
 
 def _same_stat_fingerprint(left: Any, right: Any) -> bool:
@@ -583,8 +679,12 @@ def _pending_selection_mismatch(pending: dict[str, Any], cfr_conversion: dict[st
     return None
 
 
-def _carry_pending_voice_selection(root: Path, media: MediaInfo, cfr_conversion: dict[str, Any]) -> str | None:
-    """Map a voice choice recorded on the VFR original onto the CFR proxy."""
+def _carry_pending_audio_selection(
+    root: Path,
+    media: MediaInfo,
+    cfr_conversion: dict[str, Any],
+) -> dict[str, list[int]] | None:
+    """Map independent VFR audio choices onto the matching CFR proxy streams."""
     path = root / PENDING_VOICE_SELECTION
     if not path.is_file():
         return None
@@ -600,48 +700,293 @@ def _carry_pending_voice_selection(root: Path, media: MediaInfo, cfr_conversion:
         print("CFR proxy의 오디오 스트림 수가 원본과 달라 이전 보이스 선택을 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
         return None
     by_ordinal = {stream.audio_ordinal: stream.global_index for stream in media.audio_streams}
-    ordinals = [int(value) for value in pending.get("selected_audio_ordinals", [])]
-    if not ordinals or any(ordinal not in by_ordinal for ordinal in ordinals):
-        print("보류된 보이스 선택의 오디오 순번이 proxy에 없어 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
+    transcribe_ordinals = [
+        int(value)
+        for value in pending.get("transcribe_audio_ordinals", pending.get("selected_audio_ordinals", []))
+    ]
+    output_ordinals = [int(value) for value in pending.get("output_audio_ordinals", transcribe_ordinals)]
+    if any(ordinal not in by_ordinal for ordinal in transcribe_ordinals + output_ordinals):
+        print("보류된 오디오 선택의 순번이 proxy에 없어 이어서 쓰지 않았습니다. 트랙을 다시 선택하세요.")
         return None
-    mapped = [by_ordinal[ordinal] for ordinal in ordinals]
+    transcribe = [by_ordinal[ordinal] for ordinal in transcribe_ordinals]
+    output = [by_ordinal[ordinal] for ordinal in output_ordinals]
     print(
-        f"VFR 원본에서 고른 보이스(원본 전체 스트림 {pending.get('selected_global_stream_indexes')}, "
-        f"오디오 순번 {ordinals})를 CFR proxy 전체 스트림 {mapped}로 이어서 사용합니다."
+        f"VFR 원본 선택(전사 오디오 순번 {transcribe_ordinals}, 출력 오디오 순번 {output_ordinals})을 "
+        f"CFR proxy 전체 스트림(전사 {transcribe}, 출력 {output})로 이어서 사용합니다."
     )
-    return ",".join(str(value) for value in mapped)
+    return {
+        "transcribe_global_stream_indexes": transcribe,
+        "output_global_stream_indexes": output,
+    }
+
+
+def _carry_pending_voice_selection(root: Path, media: MediaInfo, cfr_conversion: dict[str, Any]) -> str | None:
+    """Compatibility wrapper for callers expecting the legacy single voice list."""
+    selection = _carry_pending_audio_selection(root, media, cfr_conversion)
+    if selection is None:
+        return None
+    return ",".join(str(value) for value in selection["transcribe_global_stream_indexes"])
+
+
+def _persist_audio_selection(root: Path, selection: dict[str, Any]) -> None:
+    """Write the current split choice to project metadata and its legacy path."""
+    target = root / "03_ANALYSIS" / "voice_selection.json"
+    atomic_write_json(target, selection)
+    project_path = root / "project.json"
+    if project_path.is_file():
+        metadata = _json_read(project_path)
+        metadata["audio_selection"] = selection
+        atomic_write_json(project_path, metadata)
+
+
+def _audio_output_fingerprint(path: str | Path) -> dict[str, int]:
+    stat = Path(path).stat()
+    return {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+_SELECTION_SIDES = ("transcribe", "output")
+
+
+def _selection_sources(record: dict[str, Any]) -> dict[str, Any]:
+    """Per-side origin of a saved selection: a client profile identity or ``None`` (person/config)."""
+    by_side = record.get("selected_from_by_side")
+    if isinstance(by_side, dict):
+        return {side: by_side.get(side) if isinstance(by_side.get(side), dict) else None for side in _SELECTION_SIDES}
+    # Earlier R4 records kept one origin for both sides.
+    legacy = record.get("selected_from")
+    return {side: legacy if isinstance(legacy, dict) else None for side in _SELECTION_SIDES}
+
+
+def _read_saved_audio_selection(
+    root: Path,
+    media: MediaInfo,
+    tracks: dict[str, Any],
+    profile_identity: dict[str, Any] | None = None,
+    *,
+    check_profile: bool = False,
+) -> dict[str, Any] | None:
+    selection_path = root / "03_ANALYSIS" / "voice_selection.json"
+    voice_tracks_path = root / "05_AUDIO" / "voice_tracks.json"
+    record_path = selection_path if selection_path.is_file() else voice_tracks_path
+    if not record_path.is_file():
+        return None
+    record = _json_read(record_path)
+    sources = _selection_sources(record)
+    # Sides that were left undecided (for example cleared by a profile change
+    # with no rule to replace them). They differ from a side a person emptied
+    # on purpose: a later client profile may still fill them.
+    raw_unresolved = record.get("unresolved_sides")
+    unresolved_sides = [
+        side for side in _SELECTION_SIDES if isinstance(raw_unresolved, list) and side in raw_unresolved
+    ]
+    dropped_sides: list[str] = []
+    open_sides: list[str] = []
+    if check_profile:
+        # R4: a side (transcribe or output) that came from a client profile's
+        # track rule belongs to that profile version. Another (or no) profile
+        # re-derives it, so a channel's track choice never leaks into the next
+        # channel. Sides a person chose explicitly are kept.
+        current = {"kind": "client_profile", **profile_identity} if profile_identity else None
+        dropped_sides = [
+            side
+            for side, source in sources.items()
+            if isinstance(source, dict) and source.get("kind") == "client_profile" and source != current
+        ]
+        open_sides = [side for side in _SELECTION_SIDES if side in dropped_sides or side in unresolved_sides]
+        if len(open_sides) == len(_SELECTION_SIDES):
+            return None
+    if record.get("track_signature") != canonical_hash(tracks["audio_streams"]):
+        raise ValueError("오디오 구성이 바뀌어 이전 오디오 선택을 재사용할 수 없습니다. 트랙을 다시 듣고 선택하세요.")
+    if record.get("source_fingerprint") != tracks.get("source_fingerprint"):
+        raise ValueError("원본 파일이 바뀌어 이전 오디오 선택을 재사용할 수 없습니다. 트랙을 다시 듣고 선택하세요.")
+    transcribe_values = record.get("transcribe_global_stream_indexes")
+    output_values = record.get("output_global_stream_indexes")
+    legacy = transcribe_values is None and output_values is None
+    if legacy:
+        # Older projects used one list for both the voice roughcut and XML enablement.
+        selected = [int(value) for value in record.get("selected_global_stream_indexes", [])]
+        transcribe = list(selected)
+        output = list(selected)
+    else:
+        transcribe = [int(value) for value in transcribe_values or []]
+        output = [int(value) for value in output_values or []]
+    if "transcribe" in open_sides:
+        transcribe = []
+    if "output" in open_sides:
+        output = []
+    allowed = {item.global_index for item in media.audio_streams}
+    _validate_stream_indexes(transcribe, allowed, "전사")
+    _validate_stream_indexes(output, allowed, "출력")
+    return {
+        "transcribe_global_stream_indexes": transcribe,
+        "output_global_stream_indexes": output,
+        "track_signature": record["track_signature"],
+        "source_fingerprint": record["source_fingerprint"],
+        "selected_by_user": bool(record.get("selected_by_user", True)),
+        "legacy_fallback_used": bool(record.get("legacy_fallback_used", False) or legacy),
+        "sources": {side: (None if side in dropped_sides else sources[side]) for side in _SELECTION_SIDES},
+        "dropped_sides": dropped_sides,
+        "open_sides": open_sides,
+        "unresolved_sides": unresolved_sides,
+    }
+
+
+def _resolve_audio_selection(
+    root: Path,
+    media: MediaInfo,
+    *,
+    legacy_override: str | None = None,
+    transcribe_override: str | None = None,
+    output_override: str | None = None,
+    configured_streams: list[int] | None = None,
+    configured_signature: str | None = None,
+    profile_record: dict[str, Any] | None = None,
+    apply_client_profile: bool = False,
+) -> dict[str, Any]:
+    """Resolve the transcribe/output audio choice.
+
+    ``apply_client_profile`` is set by ``prepare`` only: it applies the
+    profile track rule (R4) and drops a saved selection that came from a
+    different client profile version.
+    """
+    tracks = _json_read(root / "03_ANALYSIS" / "tracks.json")
+    replace_both = legacy_override is not None or (
+        transcribe_override is not None and output_override is not None
+    )
+    profile_identity = client_profiles.identity(profile_record) if profile_record else None
+    saved = (
+        None
+        if replace_both
+        else _read_saved_audio_selection(root, media, tracks, profile_identity, check_profile=apply_client_profile)
+    )
+    selection_path = root / "03_ANALYSIS" / "voice_selection.json"
+    stale_profile_selection = bool(
+        apply_client_profile
+        and not replace_both
+        and (
+            (saved is not None and saved["dropped_sides"])
+            or (
+                saved is None
+                and selection_path.is_file()
+                and any(_selection_sources(_json_read(selection_path)).values())
+            )
+        )
+    )
+    sources: dict[str, Any] = dict(saved["sources"]) if saved else {side: None for side in _SELECTION_SIDES}
+    # Sides with no usable saved value: a client profile may fill them.
+    open_sides = set(saved["open_sides"]) if saved else set(_SELECTION_SIDES)
+    # Outside prepare the undecided marker is carried forward unchanged.
+    carried_unresolved = set(saved["unresolved_sides"]) if saved and not apply_client_profile else set()
+    track_rule_status = "saved_selection" if saved else "not_applied"
+    transcribe = list(saved["transcribe_global_stream_indexes"]) if saved else []
+    output = list(saved["output_global_stream_indexes"]) if saved else []
+    fallback_used = bool(saved and saved["legacy_fallback_used"])
+    selected_by_user = bool(saved and saved["selected_by_user"])
+
+    if legacy_override is not None and (transcribe_override is not None or output_override is not None):
+        raise ValueError("기존 --audio-streams와 --transcribe-streams/--output-streams를 함께 쓸 수 없습니다.")
+    if legacy_override is not None:
+        transcribe = _parse_stream_list(legacy_override)
+        output = list(transcribe)
+        fallback_used = True
+        selected_by_user = True
+        sources = {side: None for side in _SELECTION_SIDES}
+        open_sides = set()
+        carried_unresolved = set()
+        track_rule_status = "explicit_selection"
+    else:
+        # Overriding one side leaves the other side's origin untouched.
+        if transcribe_override is not None:
+            transcribe = _parse_stream_list(transcribe_override)
+            selected_by_user = True
+            sources["transcribe"] = None
+            open_sides.discard("transcribe")
+            carried_unresolved.discard("transcribe")
+            track_rule_status = "explicit_selection"
+        if output_override is not None:
+            output = _parse_stream_list(output_override)
+            selected_by_user = True
+            sources["output"] = None
+            open_sides.discard("output")
+            carried_unresolved.discard("output")
+            track_rule_status = "explicit_selection"
+
+    current_signature = canonical_hash(tracks["audio_streams"])
+    no_override = legacy_override is None and transcribe_override is None and output_override is None
+    filled_sides: set[str] = set()
+    if open_sides and apply_client_profile and profile_record is not None:
+        # R4: a client profile fills every side without a saved or explicit
+        # choice, and replaces the configured default selection.
+        rule = profile_record["settings"]["audio_track_rule"]
+        label = f"{profile_record['profile_id']}@{profile_record['version']}"
+        if rule is None:
+            if track_rule_status != "explicit_selection":
+                track_rule_status = "not_set"
+        elif rule["track_signature"] == current_signature:
+            profile_source = {"kind": "client_profile", **(profile_identity or {})}
+            filled_sides = set(open_sides)
+            if "transcribe" in open_sides:
+                transcribe = list(rule["transcribe_stream_indexes"])
+                sources["transcribe"] = profile_source
+            if "output" in open_sides:
+                output = list(rule["output_stream_indexes"])
+                sources["output"] = profile_source
+            selected_by_user = True
+            track_rule_status = "applied"
+            print(
+                f"클라이언트 프로필 {label}의 트랙 선택 규칙을 적용했습니다"
+                f"({', '.join('전사' if side == 'transcribe' else '출력' for side in _SELECTION_SIDES if side in open_sides)}): "
+                f"전사 {transcribe}, 출력 {output}"
+            )
+        else:
+            track_rule_status = "track_layout_mismatch"
+            print(
+                f"새 원본의 오디오 트랙 구성이 클라이언트 프로필 {label}에 저장된 구성과 달라 트랙 선택 규칙을 적용하지 않았습니다. "
+                "미리듣기 후 vea select-audio로 트랙을 다시 선택하세요."
+            )
+    elif not saved and no_override:
+        if configured_streams and configured_signature == current_signature:
+            transcribe = [int(value) for value in configured_streams]
+            output = list(transcribe)
+            selected_by_user = True
+            fallback_used = True
+            open_sides = set()
+        elif configured_streams:
+            print("저장된 녹화 환경의 오디오 구성이 달라 기본 보이스 선택을 적용하지 않았습니다. 트랙을 다시 선택하세요.")
+
+    allowed = {item.global_index for item in media.audio_streams}
+    _validate_stream_indexes(transcribe, allowed, "전사")
+    _validate_stream_indexes(output, allowed, "출력")
+    result: dict[str, Any] = {
+        "schema_version": 1,
+        "transcribe_global_stream_indexes": transcribe,
+        "output_global_stream_indexes": output,
+        "track_signature": current_signature,
+        "source_fingerprint": tracks.get("source_fingerprint") or {},
+        "selected_by_user": selected_by_user,
+        "legacy_fallback_used": fallback_used,
+    }
+    if apply_client_profile:
+        unresolved = open_sides - filled_sides
+    else:
+        unresolved = carried_unresolved
+    if unresolved:
+        result["unresolved_sides"] = [side for side in _SELECTION_SIDES if side in unresolved]
+    if any(sources.values()):
+        result["selected_from_by_side"] = sources
+        if sources["transcribe"] == sources["output"]:
+            result["selected_from"] = sources["transcribe"]
+    if apply_client_profile and profile_record is not None:
+        result["client_profile_track_rule"] = track_rule_status
+    if stale_profile_selection:
+        result["replaced_client_profile_selection"] = True
+    return result
 
 
 def _selected_streams(root: Path, media: MediaInfo, override: str | None) -> list[int]:
-    if override:
-        selected = [int(value.strip()) for value in override.split(",") if value.strip()]
-    else:
-        selection_path = root / "03_ANALYSIS" / "voice_selection.json"
-        tracks = _json_read(root / "03_ANALYSIS" / "tracks.json")
-        if selection_path.is_file():
-            selection = _json_read(selection_path)
-            if selection.get("track_signature") != canonical_hash(tracks["audio_streams"]):
-                raise ValueError("오디오 구성이 바뀌어 이전 보이스 선택을 재사용할 수 없습니다. 트랙을 다시 듣고 선택하세요.")
-            if selection.get("source_fingerprint") != tracks.get("source_fingerprint"):
-                raise ValueError("원본 파일이 바뀌어 이전 보이스 선택을 재사용할 수 없습니다. 트랙을 다시 듣고 선택하세요.")
-            selected = [int(value) for value in selection.get("selected_global_stream_indexes", [])]
-        else:
-            # `prepare --audio-streams` records the explicit selection alongside
-            # its generated stems, even when the user did not run select-audio.
-            voice_tracks_path = root / "05_AUDIO" / "voice_tracks.json"
-            if not voice_tracks_path.is_file():
-                return []
-            voice_tracks = _json_read(voice_tracks_path)
-            expected_signature = canonical_hash(tracks["audio_streams"])
-            if voice_tracks.get("track_signature") != expected_signature:
-                raise ValueError("보이스 스템이 현재 오디오 구성과 일치하지 않습니다. 트랙을 다시 선택하세요.")
-            if voice_tracks.get("source_fingerprint") != tracks.get("source_fingerprint"):
-                raise ValueError("보이스 스템이 현재 원본과 일치하지 않습니다. 트랙을 다시 선택하세요.")
-            selected = [int(value) for value in voice_tracks.get("selected_global_stream_indexes", [])]
-    available = {item.global_index for item in media.audio_streams}
-    if set(selected) - available:
-        raise ValueError("저장된 보이스 스트림 인덱스가 현재 미디어에 없습니다. 트랙을 다시 선택하세요.")
-    return selected
+    """Compatibility helper returning the transcribe stream list."""
+    selection = _resolve_audio_selection(root, media, legacy_override=override)
+    return list(selection["transcribe_global_stream_indexes"])
 
 
 def _full_source_audio(root: Path, requested_stream_index: int | None) -> tuple[Path, int]:
@@ -658,7 +1003,7 @@ def _full_source_audio(root: Path, requested_stream_index: int | None) -> tuple[
         raise FileNotFoundError(
             f"전체 원본을 찾지 못했습니다: {source}. 원본 저장 장치를 연결하거나 --audio로 파일을 지정하세요."
         )
-    media = probe_media(source)
+    media = probe_media(source, protocol_whitelist=OFFLINE_MEDIA_PROTOCOL_WHITELIST)
     available = {stream.global_index for stream in media.audio_streams}
     if requested_stream_index is None:
         selected = _selected_streams(root, media, None)
@@ -674,6 +1019,193 @@ def _full_source_audio(root: Path, requested_stream_index: int | None) -> tuple[
             f"원본에 전체 오디오 스트림 인덱스 {requested_stream_index}가 없습니다. 사용 가능: {sorted(available)}"
         )
     return source, requested_stream_index
+
+
+def _client_profile_changes(args: argparse.Namespace) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    if getattr(args, "settings_json", None):
+        loaded = _json_read(args.settings_json)
+        if not isinstance(loaded, dict):
+            raise client_profiles.ClientProfileError("--settings-json은 설정 섹션 객체여야 합니다.")
+        changes.update(loaded)
+    if getattr(args, "clear_glossary", False):
+        changes["glossary"] = {"terms": [], "corrections": []}
+    if getattr(args, "glossary", None):
+        changes["glossary"] = client_profiles.glossary_from_file(args.glossary)
+    if getattr(args, "clear_track_rule", False):
+        changes["audio_track_rule"] = None
+    if getattr(args, "track_rule_from", None):
+        changes["audio_track_rule"] = client_profiles.track_rule_from_project(args.track_rule_from)
+    silence = dict(changes.get("silence") or {})
+    if getattr(args, "min_gap", None) is not None:
+        silence["min_silence_gap_seconds"] = args.min_gap
+    if getattr(args, "subtitle_tail", None) is not None:
+        silence["subtitle_tail_seconds"] = args.subtitle_tail
+    if silence:
+        changes["silence"] = silence
+    padding = dict(changes.get("cut_padding") or {})
+    if getattr(args, "padding_before", None) is not None:
+        padding["before_seconds"] = args.padding_before
+    if getattr(args, "padding_after", None) is not None:
+        padding["after_seconds"] = args.padding_after
+    if padding:
+        changes["cut_padding"] = padding
+    if getattr(args, "clear_recipe", False):
+        changes["recipe"] = None
+    if getattr(args, "recipe_id", None) or getattr(args, "recipe_version", None):
+        if not (args.recipe_id and args.recipe_version):
+            raise client_profiles.ClientProfileError("--recipe-id와 --recipe-version을 함께 지정하세요.")
+        changes["recipe"] = {"recipe_id": args.recipe_id, "recipe_version": args.recipe_version}
+    return changes
+
+
+def _print_client_profile(record: dict[str, Any]) -> None:
+    settings = record["settings"]
+    print(f"프로필: {record['profile_id']}@{record['version']} ({record.get('display_name') or record['profile_id']})")
+    print(f"content_hash: {record['content_hash']}")
+    if record.get("parent"):
+        print(f"이전 버전: {record['parent']['profile_id']}@{record['parent']['version']}")
+    if record.get("cloned_from"):
+        print(f"복제 원본: {record['cloned_from']['profile_id']}@{record['cloned_from']['version']}")
+    glossary = settings["glossary"]
+    print(f"용어집: 용어 {len(glossary['terms'])}개, 교정 규칙 {len(glossary['corrections'])}개")
+    rule = settings["audio_track_rule"]
+    if rule:
+        print(
+            f"트랙 선택 규칙: 전사 {rule['transcribe_stream_indexes']}, 출력 {rule['output_stream_indexes']} "
+            f"(트랙 구성 {rule['track_signature'][:12]})"
+        )
+    else:
+        print("트랙 선택 규칙: 없음(원본마다 선택)")
+    silence = settings["silence"]
+    print(f"무음 기준: 최소 간격 {silence['min_silence_gap_seconds']}초, 자막 꼬리 {silence['subtitle_tail_seconds']}초")
+    padding = settings["cut_padding"]
+    print(f"컷 앞뒤 여백: 앞 {padding['before_seconds']}초, 뒤 {padding['after_seconds']}초")
+    recipe = settings["recipe"]
+    print(f"Recipe: {recipe['recipe_id']}@{recipe['recipe_version']}" if recipe else "Recipe: 없음")
+    if record.get("note"):
+        print(f"메모: {record['note']}")
+
+
+def _command_client_profile(args: argparse.Namespace) -> int:
+    action = args.client_profile_command
+    if action == "status":
+        root = Path(args.project_dir).expanduser().resolve()
+        record = client_profiles.active_project_profile(root)
+        if args.json:
+            print(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True))
+        elif record is None:
+            print("이 프로젝트에는 적용된 클라이언트 프로필이 없습니다.")
+        else:
+            _print_client_profile(record)
+            track_rule = (_json_read(root / "project.json").get("client_profile") or {}).get("track_rule")
+            if track_rule:
+                print(f"트랙 규칙 적용 결과: {track_rule}")
+        return 0
+    config = _load_config(getattr(args, "config", None))
+    store = Path(args.store).expanduser() if args.store else client_profiles.default_store_dir(config)
+    if action == "create":
+        record = client_profiles.create_profile(
+            store, args.profile_id, _client_profile_changes(args), display_name=args.display_name, note=args.note
+        )
+    elif action == "update":
+        changes = _client_profile_changes(args)
+        if not changes:
+            raise client_profiles.ClientProfileError("바꿀 설정을 하나 이상 지정하세요.")
+        record = client_profiles.update_profile(store, args.profile_id, changes, note=args.note)
+    elif action == "clone":
+        record = client_profiles.clone_profile(
+            store, args.source_ref, args.profile_id, display_name=args.display_name, note=args.note
+        )
+    elif action == "show":
+        record = client_profiles.load_profile(store, args.profile_ref)
+    elif action == "history":
+        profile_id, _version = client_profiles.parse_ref(args.profile_ref)
+        records = client_profiles.history(store, profile_id)
+        if args.json:
+            print(json.dumps(records, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            for item in records:
+                print(f"{item['profile_id']}@{item['version']}  {item['created_at']}  {item['content_hash'][:12]}  {item.get('note') or ''}")
+        return 0
+    elif action == "list":
+        rows = client_profiles.list_profiles(store)
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            if not rows:
+                print(f"저장된 클라이언트 프로필이 없습니다: {store}")
+            for row in rows:
+                print(f"{row['profile_id']}  최신 v{row['latest_version']}  (버전 {len(row['versions'])}개)")
+        return 0
+    elif action == "diff":
+        left = client_profiles.load_profile(store, args.left_ref)
+        right = client_profiles.load_profile(store, args.right_ref)
+        differences = client_profiles.diff_settings(left["settings"], right["settings"])
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "left": client_profiles.identity(left),
+                        "right": client_profiles.identity(right),
+                        "differences": differences,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        elif not differences:
+            print("설정 차이가 없습니다.")
+        else:
+            for item in differences:
+                print(f"{item['key']}: {item['left']!r} → {item['right']!r}")
+        return 0
+    else:  # pragma: no cover - argparse restricts the choices
+        raise ValueError(f"지원하지 않는 client-profile 명령입니다: {action}")
+    if args.json:
+        print(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        if action in {"create", "update", "clone"}:
+            print(f"저장했습니다: {store / record['profile_id'] / ('v%04d.json' % record['version'])}")
+        _print_client_profile(record)
+    return 0
+
+
+def _resolve_prepare_client_profile(
+    args: argparse.Namespace,
+    project_dir: Path,
+    config: dict[str, Any],
+    preserve_client_request: bool,
+) -> dict[str, Any] | None:
+    """Pick the client profile for this run (R4).
+
+    ``--client-profile`` reads the profile store. ``roughcut``/``resume`` reuse
+    the project's own snapshot so a later store change cannot alter them. A
+    plain ``prepare`` without the option runs without any profile.
+    """
+    reference = getattr(args, "client_profile", None)
+    request_path = project_dir / "02_INSTRUCTIONS" / "request.json"
+    previous = _json_read(request_path) if request_path.is_file() else {}
+    previous_pointer = previous.get("client_profile") if isinstance(previous, dict) else None
+    if reference:
+        store = getattr(args, "client_profile_store", None) or client_profiles.default_store_dir(config)
+        record = client_profiles.load_profile(store, reference)
+    elif preserve_client_request and previous_pointer:
+        record = client_profiles.active_project_profile(project_dir)
+    else:
+        if previous_pointer:
+            print(
+                f"이전 실행의 클라이언트 프로필 {previous_pointer.get('profile_id')}@{previous_pointer.get('version')}은 "
+                "이번 실행에 적용하지 않았습니다. 같은 프로필을 쓰려면 --client-profile을 지정하세요."
+            )
+        return None
+    if record is not None:
+        print(
+            f"클라이언트 프로필: {record['profile_id']}@{record['version']} "
+            f"(content_hash {record['content_hash'][:12]})"
+        )
+    return record
 
 
 def _command_prepare(args: argparse.Namespace) -> int:
@@ -747,11 +1279,21 @@ def _command_prepare(args: argparse.Namespace) -> int:
     audio_settings = config.get("audio", {})
     configured_streams = audio_settings.get("selected_voice_stream_indexes", [])
     configured_signature = audio_settings.get("track_signature")
+    profile_record = _resolve_prepare_client_profile(args, project_dir, config, preserve_client_request)
     if args.sample_rate is None:
         args.sample_rate = int(project_settings.get("audio_sample_rate", 48000))
     if args.crossfade_ms is None:
         args.crossfade_ms = int(project_settings.get("audio_crossfade_ms", 5))
-    args.hash_media = bool(args.hash_media or project_settings.get("hash_media", False))
+    resume_hash_media_policy = getattr(args, "resume_hash_media_policy", None)
+    if isinstance(resume_hash_media_policy, bool):
+        # Resume the fingerprint policy recorded with the original request. A
+        # newer default must not turn a legacy stat fingerprint into a new
+        # SHA-256 fingerprint before its saved audio selection is validated.
+        if bool(args.hash_media) and not resume_hash_media_policy:
+            print("재개는 저장된 입력 지문 정책을 유지합니다. hash_media 전환은 적용하지 않았습니다.")
+        args.hash_media = resume_hash_media_policy
+    else:
+        args.hash_media = bool(args.hash_media or project_settings.get("hash_media", True))
     args.include_source = bool(args.include_source or project_settings.get("copy_source_to_package", False))
     if args.fps is None:
         args.fps = project_settings.get("sequence_fps")
@@ -787,6 +1329,14 @@ def _command_prepare(args: argparse.Namespace) -> int:
         "config_file": "config.toml" if project_config.is_file() else None,
         "hash_media": args.hash_media,
     }
+    if profile_record is not None:
+        # Snapshot first, then the pointer: request.json never names a
+        # profile version the project does not hold.
+        request_record["client_profile"] = client_profiles.write_project_snapshot(project_dir, profile_record)
+        metadata["client_profile"] = dict(request_record["client_profile"])
+    else:
+        metadata.pop("client_profile", None)
+    atomic_write_json(project_dir / "project.json", metadata)
     atomic_write_json(project_dir / "02_INSTRUCTIONS" / "request.json", request_record)
     if not preserve_client_request:
         _write_text(project_dir / "02_INSTRUCTIONS" / "client_request.txt", instruction_text)
@@ -834,7 +1384,102 @@ def _command_prepare(args: argparse.Namespace) -> int:
             raise
     assert media is not None
 
+    _run_media_preflight(project_dir, media, source_fp, checkpoint)
+    manual_fps = FrameRate.parse(args.fps) if args.fps else None
+    tracks_data = {
+        "source": media.path,
+        "source_fingerprint": source_fp,
+        "video": media.video,
+        "frame_rate": media.video.get("frame_rate") if media.video else None,
+        "is_vfr_heuristic": bool(media.video and media.video.get("is_vfr_heuristic")),
+        "audio_streams": [stream.to_dict() for stream in media.audio_streams],
+        "selection_required": bool(media.audio_streams),
+        "diagnostics": media.diagnostics,
+        "note": "트랙명과 후보 분류는 참고 정보이며 전사 대상을 자동 판정하지 않습니다. 미리 듣고 전사/출력 대상을 각각 선택하세요.",
+    }
+    atomic_write_json(info_path, media.to_dict())
+    atomic_write_json(tracks_path, tracks_data)
+    checkpoint.complete("media_probe", {"audio_stream_count": len(media.audio_streams), "duration": media.duration})
+    _print_media_summary(media)
+
     cfr_conversion = _load_cfr_conversion_map(source, project_dir)
+    legacy_override = getattr(args, "audio_streams", None)
+    transcribe_override = getattr(args, "transcribe_streams", None)
+    output_override = getattr(args, "output_streams", None)
+    pending_selection = None
+    if (
+        cfr_conversion
+        and legacy_override is None
+        and transcribe_override is None
+        and output_override is None
+        and not (project_dir / "03_ANALYSIS" / "voice_selection.json").is_file()
+    ):
+        pending_selection = _carry_pending_audio_selection(project_dir, media, cfr_conversion)
+        if pending_selection is not None:
+            transcribe_override = ",".join(str(value) for value in pending_selection["transcribe_global_stream_indexes"])
+            output_override = ",".join(str(value) for value in pending_selection["output_global_stream_indexes"])
+
+    selection = _resolve_audio_selection(
+        project_dir,
+        media,
+        legacy_override=legacy_override,
+        transcribe_override=transcribe_override,
+        output_override=output_override,
+        configured_streams=configured_streams,
+        configured_signature=configured_signature,
+        profile_record=profile_record,
+        apply_client_profile=True,
+    )
+    if selection.pop("replaced_client_profile_selection", False):
+        # The earlier selection came from another client profile. Record the
+        # current (possibly empty) choice so later commands cannot reuse it.
+        print("이전 클라이언트 프로필의 트랙 선택 규칙으로 저장된 오디오 선택을 이번 실행에 쓰지 않았습니다.")
+        _persist_audio_selection(project_dir, selection)
+    if profile_record is not None:
+        metadata["client_profile"] = {
+            **client_profiles.identity(profile_record),
+            "track_rule": selection.get("client_profile_track_rule"),
+        }
+        atomic_write_json(project_dir / "project.json", metadata)
+    transcribe_selected = list(selection["transcribe_global_stream_indexes"])
+    output_selected = list(selection["output_global_stream_indexes"])
+
+    failed_audio_indexes = {
+        int(item["stream_index"])
+        for item in media.diagnostics
+        if item.get("severity") == "error" and isinstance(item.get("stream_index"), int)
+    }
+    selected_bad_audio = sorted(set(transcribe_selected + output_selected) & failed_audio_indexes)
+    video_errors = [
+        item
+        for item in media.diagnostics
+        if item.get("severity") == "error"
+        and (
+            str(item.get("code", "")).startswith("video_")
+            or item.get("code") == "ffmpeg_missing"
+            or (item.get("code") == "frame_rate_missing" and manual_fps is None)
+        )
+    ]
+    no_usable_audio = bool(
+        media.audio_streams
+        and len(failed_audio_indexes & {stream.global_index for stream in media.audio_streams}) == len(media.audio_streams)
+        and not (transcribe_selected or output_selected)
+    )
+    if video_errors or selected_bad_audio or no_usable_audio:
+        relevant = video_errors + [item for item in media.diagnostics if item.get("stream_index") in selected_bad_audio]
+        if no_usable_audio and not relevant:
+            relevant = [item for item in media.diagnostics if item.get("stream_index") in failed_audio_indexes]
+        issues = [ValidationIssue("error", str(item["code"]), str(item["message"])) for item in relevant]
+        write_validation_report(
+            project_dir / "10_REPORTS" / "validation.md",
+            issues,
+            {"원본": str(source), "미디어 입고 사전 검사": "실패", "Premiere 앱 검증": "미수행"},
+        )
+        message = "선택한 미디어 스트림을 분석할 수 없습니다. `10_REPORTS/validation.md`의 원인과 복구 방법을 확인하세요."
+        checkpoint.fail("media_preflight", ValueError(message), status="needs_review")
+        print(message)
+        return 2
+
     fps = _parse_fps(args.fps, media)
     if cfr_conversion:
         map_rate = cfr_conversion.get("fps") or {}
@@ -856,20 +1501,19 @@ def _command_prepare(args: argparse.Namespace) -> int:
         atomic_write_json(project_dir / "project.json", metadata)
         atomic_write_json(project_dir / "02_INSTRUCTIONS" / "request.json", request_record)
 
-    if (
-        cfr_conversion
-        and args.audio_streams is None
-        and not (project_dir / "03_ANALYSIS" / "voice_selection.json").is_file()
-    ):
-        args.audio_streams = _carry_pending_voice_selection(project_dir, media, cfr_conversion)
-
     if media.video and media.video.get("is_vfr_heuristic") and cfr_conversion is None:
         message = _vfr_guidance_message(source, FrameRate.parse(args.fps) if args.fps else None)
-        if args.audio_streams:
-            kept = _record_pending_voice_selection(project_dir, source, media, args.audio_streams)
+        if transcribe_selected or output_selected:
+            _record_pending_voice_selection(
+                project_dir,
+                source,
+                media,
+                ",".join(str(value) for value in transcribe_selected),
+                ",".join(str(value) for value in output_selected),
+            )
             message += (
-                f" 지정한 보이스 스트림 {kept}은 {PENDING_VOICE_SELECTION.as_posix()}에 기록했으며, "
-                "CFR proxy로 다시 prepare할 때 --audio-streams 없이도 같은 오디오 순번으로 이어서 사용합니다."
+                f" 전사 대상 {transcribe_selected}, 출력 대상 {output_selected}은 {PENDING_VOICE_SELECTION.as_posix()}에 기록했으며, "
+                "CFR proxy로 다시 prepare할 때 해당 오디오 순번을 각각 이어서 사용합니다."
             )
         checkpoint.fail("vfr_conversion", ValueError(message), status="needs_review")
         write_validation_report(
@@ -880,30 +1524,30 @@ def _command_prepare(args: argparse.Namespace) -> int:
         print(message)
         return 2
 
-    if args.audio_streams is None and not (project_dir / "03_ANALYSIS" / "voice_selection.json").is_file():
-        current_track_signature = canonical_hash([stream.to_dict() for stream in media.audio_streams])
-        if configured_streams and configured_signature == current_track_signature:
-            args.audio_streams = ",".join(str(value) for value in configured_streams)
-        elif configured_streams:
-            print("저장된 녹화 환경의 오디오 구성이 달라 보이스 자동 선택을 적용하지 않았습니다.")
-
-    fps = _parse_fps(args.fps, media)
     source_rate = FrameRate.parse(media.video["frame_rate"]) if media.video and media.video.get("frame_rate") else None
     if source_rate and source_rate.value != fps.value:
         raise ValueError(
             f"원본 FPS({source_rate.value})와 시퀀스 FPS({fps.value})가 다릅니다. "
             "VEA 0.1은 두 프레임레이트가 같은 소스만 지원합니다. 소스와 같은 FPS를 사용하거나 먼저 CFR 변환본을 준비하세요."
         )
+    if selection["selected_by_user"] or transcribe_selected or output_selected:
+        # Persist the split R1 choice before parser/timeline work can be
+        # interrupted, so resume does not silently lose a reviewed selection.
+        _persist_audio_selection(project_dir, selection)
     instructions_path = project_dir / "03_ANALYSIS" / "instructions.json"
-    parse_signature = canonical_hash(
-        {
-            "instruction_text": instruction_text,
-            "source_file": str(source),
-            "fps": fps.to_json(),
-            "duration_seconds": str(Fraction(str(media.duration))),
-            "parser_version": 5,
-        }
-    )
+    default_padding = client_profiles.padding_seconds(profile_record)
+    parse_inputs: dict[str, Any] = {
+        "instruction_text": instruction_text,
+        "source_file": str(source),
+        "source_fingerprint": source_fp,
+        "fps": fps.to_json(),
+        "duration_seconds": str(Fraction(str(media.duration))),
+        "parser_version": 6,
+    }
+    if default_padding is not None:
+        # R4: the profile's default padding changes the parsed ranges.
+        parse_inputs["client_profile_padding"] = [str(value) for value in default_padding]
+    parse_signature = canonical_hash(parse_inputs)
     parsed: InstructionSet | None = None
     if checkpoint.cached("instruction_parse", parse_signature, [instructions_path]):
         try:
@@ -920,6 +1564,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
                 source_file=str(source),
                 fps=fps,
                 duration=Fraction(str(media.duration)),
+                default_padding=default_padding,
             )
             atomic_write_json(instructions_path, parsed.to_dict())
         except Exception as exc:
@@ -927,6 +1572,31 @@ def _command_prepare(args: argparse.Namespace) -> int:
             raise
     if parsed is not None and checkpoint.data.get("stages", {}).get("instruction_parse", {}).get("status") != "completed":
         checkpoint.complete("instruction_parse", {"edit_count": len(parsed.edits), "status": parsed.interpretation_status})
+    blocked_edits = blocking_edits(parsed.edits)
+    if blocked_edits:
+        # R3: contradictory instructions and invalid time ranges stop the run
+        # instead of being dropped silently from the rough cut.
+        write_validation_report(
+            project_dir / "10_REPORTS" / "validation.md",
+            [
+                ValidationIssue("needs_review", "instruction_conflict", issue)
+                for issue in (parsed.issues or ["충돌하거나 잘못된 편집 지시가 있습니다."])
+            ],
+        )
+        orderings = ", ".join(f"{edit.ordering}({edit.validation_status})" for edit in blocked_edits)
+        checkpoint.fail(
+            "timeline",
+            TimelineError(f"의뢰서 지시 충돌 또는 잘못된 시간 범위: {orderings}"),
+            status="needs_review",
+        )
+        print(
+            "의뢰서 지시가 서로 충돌하거나 시간 범위가 잘못되어 러프컷 생성을 막았습니다. "
+            f"지시 {orderings}을(를) 검토해 의뢰문을 고친 뒤 `vea roughcut`으로 다시 실행하세요. "
+            f"확인 결과: {project_dir / '03_ANALYSIS/instructions.json'}"
+        )
+        for issue in parsed.issues:
+            print(f"- 확인 필요: {issue}")
+        return 2
     if not any(edit.action in {"keep", "delete"} and edit.source_out is not None for edit in parsed.edits):
         write_validation_report(
             project_dir / "10_REPORTS" / "validation.md",
@@ -941,18 +1611,18 @@ def _command_prepare(args: argparse.Namespace) -> int:
         print(f"타임라인 생성 보류: {exc}")
         return 2
 
-    selected = _selected_streams(project_dir, media, args.audio_streams)
+    if selection["selected_by_user"] or transcribe_selected or output_selected:
+        _persist_audio_selection(project_dir, selection)
     needs_previews = bool(
         media.audio_streams
-        and not selected
-        and not (project_dir / "03_ANALYSIS" / "voice_selection.json").is_file()
+        and not transcribe_selected
     )
     timeline_seconds = sum(float(clip.source_out_seconds - clip.source_in_seconds) for clip in clips)
     components = estimate_prepare_space(
         duration_seconds=media.duration,
         timeline_seconds=timeline_seconds,
         audio_stream_count=len(media.audio_streams) if needs_previews else 0,
-        selected_audio_stream_count=len(selected),
+        selected_audio_stream_count=len(transcribe_selected),
         sample_rate=args.sample_rate,
         source_path=source,
         project_dir=project_dir,
@@ -987,6 +1657,8 @@ def _command_prepare(args: argparse.Namespace) -> int:
     edit_map["instruction_fingerprint"] = canonical_hash(instruction_text)
     edit_map["source_duration_seconds"] = media.duration
     edit_map["source_is_vfr_heuristic"] = bool(media.video and media.video.get("is_vfr_heuristic"))
+    if profile_record is not None:
+        edit_map["client_profile"] = client_profiles.identity(profile_record)
     if cfr_conversion:
         edit_map["cfr_conversion"] = {
             "map_file": "03_ANALYSIS/cfr_time_map.json",
@@ -1005,7 +1677,9 @@ def _command_prepare(args: argparse.Namespace) -> int:
             "source": source_fp,
             "edits": [edit.to_dict() for edit in parsed.edits],
             "fps": fps.to_json(),
-            "format": "xmeml-v5-sequence-format-audio-links-v3",
+            "output_audio_global_stream_indexes": output_selected,
+            "sequence_name": title,
+            "format": "xmeml-v5-sequence-format-audio-links-v4",
         }
     )
     if not checkpoint.cached("xml_export", xml_signature, [xml_path]):
@@ -1017,7 +1691,7 @@ def _command_prepare(args: argparse.Namespace) -> int:
                 clips,
                 fps,
                 sequence_name=title,
-                enabled_audio_global_indexes=set(selected),
+                enabled_audio_global_indexes=set(output_selected),
             )
             checkpoint.complete("xml_export", {"clip_count": len(clips), "file": str(xml_path)})
         except Exception as exc:
@@ -1029,17 +1703,18 @@ def _command_prepare(args: argparse.Namespace) -> int:
         stage="ROUGHCUT",
     )
 
-    if selected:
+    if transcribe_selected:
+        voice_tracks_path = project_dir / "05_AUDIO" / "voice_tracks.json"
         audio_outputs = [
             project_dir / "05_AUDIO" / f"voice_stream_{audio.audio_ordinal:02d}_global_{audio.global_index}.wav"
             for audio in media.audio_streams
-            if audio.global_index in selected
-        ] + [project_dir / "05_AUDIO" / "roughcut_voice.wav"]
+            if audio.global_index in transcribe_selected
+        ] + [project_dir / "05_AUDIO" / "roughcut_voice.wav", voice_tracks_path]
         audio_signature = canonical_hash(
             {
                 "source": source_fp,
                 "cuts": edit_map["clips"],
-                "selected_global_indexes": selected,
+                "transcribe_global_stream_indexes": transcribe_selected,
                 "sample_rate": args.sample_rate,
                 "crossfade_ms": args.crossfade_ms,
                 "ffmpeg": "pcm-s16le-v1",
@@ -1051,25 +1726,46 @@ def _command_prepare(args: argparse.Namespace) -> int:
                 paths = build_voice_roughcut(
                     media,
                     clips,
-                    selected,
+                    transcribe_selected,
                     project_dir / "05_AUDIO",
                     sample_rate=args.sample_rate,
                     crossfade_ms=args.crossfade_ms,
                 )
                 track_data = _json_read(project_dir / "03_ANALYSIS" / "tracks.json")
                 atomic_write_json(
-                    project_dir / "05_AUDIO" / "voice_tracks.json",
+                    voice_tracks_path,
                     {
-                        "selected_global_stream_indexes": selected,
+                        "schema_version": 1,
+                        "transcribe_global_stream_indexes": transcribe_selected,
+                        "output_global_stream_indexes": output_selected,
+                        "selected_global_stream_indexes": transcribe_selected,
                         "outputs": [str(path.name) for path in paths],
+                        "roughcut_voice_fingerprint": _audio_output_fingerprint(
+                            project_dir / "05_AUDIO" / "roughcut_voice.wav"
+                        ),
                         "track_signature": canonical_hash(track_data["audio_streams"]),
                         "source_fingerprint": track_data.get("source_fingerprint"),
+                        "legacy_fallback_used": selection["legacy_fallback_used"],
                     },
                 )
-                checkpoint.complete("audio_roughcut", {"selected_global_stream_indexes": selected, "outputs": len(paths)})
+                checkpoint.complete("audio_roughcut", {"transcribe_global_stream_indexes": transcribe_selected, "outputs": len(paths)})
             except Exception as exc:
                 checkpoint.fail("audio_roughcut", exc)
                 raise
+        else:
+            # The WAV depends only on the transcribe streams and cuts, so it is
+            # reused. The selection record beside it must still follow the
+            # current output choice (R4: switching profiles changes outputs).
+            recorded = _json_read(voice_tracks_path)
+            current_fields = {
+                "output_global_stream_indexes": output_selected,
+                "legacy_fallback_used": selection["legacy_fallback_used"],
+            }
+            if any(recorded.get(key) != value for key, value in current_fields.items()):
+                atomic_write_json(voice_tracks_path, {**recorded, **current_fields})
+                stage_metadata = checkpoint.data.get("stages", {}).get("audio_roughcut", {}).get("metadata")
+                # Re-record output fingerprints so the cache stays valid.
+                checkpoint.complete("audio_roughcut", stage_metadata)
     else:
         checkpoint.data["stages"]["audio_roughcut"] = {
             "status": "needs_review",
@@ -1094,9 +1790,10 @@ def _command_prepare(args: argparse.Namespace) -> int:
     needs_review = any(issue["severity"] in {"error", "warning", "needs_review"} for issue in manifest["validation"])
     metadata = _json_read(project_dir / "project.json")
     metadata["progress_status"] = "prepared_needs_review" if needs_review or needs_previews else "prepared"
+    metadata["audio_selection"] = selection
     metadata["next_step"] = (
-        "미리듣기 후 전체 스트림 인덱스로 보이스 선택"
-        if needs_previews and not selected
+        "미리듣기 후 전사 대상과 Premiere 출력 대상을 각각 선택"
+        if needs_previews
         else "Premiere에서 생성 XML을 확인하고 실제 호환성 검수"
     )
     metadata["last_run_at"] = datetime.now(timezone.utc).isoformat()
@@ -1105,7 +1802,9 @@ def _command_prepare(args: argparse.Namespace) -> int:
     print(f"타임라인: {len(clips)}개 컷, {edit_map['duration_seconds']}초, FPS {fps.value}")
     print(f"Premiere XML: {xml_path}")
     print(f"시간 스탬프 XML 버전: {versioned_xml_path}")
-    print("보이스 러프컷: " + (str(project_dir / "05_AUDIO" / "roughcut_voice.wav") if selected else "미생성 — 트랙 미리듣기 후 vea select-audio 실행"))
+    print(f"전사 대상 오디오 스트림: {transcribe_selected}")
+    print(f"Premiere 출력 오디오 스트림: {output_selected}")
+    print("보이스 러프컷: " + (str(project_dir / "05_AUDIO" / "roughcut_voice.wav") if transcribe_selected else "미생성 — 트랙 미리듣기 후 vea select-audio 실행"))
     print(f"검증 상태: {'확인 필요' if needs_review else '자동 검사 통과'}")
     return 2 if needs_review else 0
 
@@ -1132,10 +1831,20 @@ def _command_audio(args: argparse.Namespace) -> int:
         args.sample_rate = int(project_settings.get("audio_sample_rate", 48000))
     if args.crossfade_ms is None:
         args.crossfade_ms = int(project_settings.get("audio_crossfade_ms", 5))
-    args.hash_media = bool(args.hash_media or project_settings.get("hash_media", False))
+    args.hash_media = bool(args.hash_media or project_settings.get("hash_media", True))
     media, clips, fps = _load_project_media(root)
-    selected = _selected_streams(root, media, args.streams)
-    if not selected:
+    transcribe_override = getattr(args, "transcribe_streams", None)
+    legacy_streams = getattr(args, "streams", None)
+    if transcribe_override is not None and legacy_streams is not None:
+        raise ValueError("--streams와 --transcribe-streams를 함께 쓸 수 없습니다.")
+    selection = _resolve_audio_selection(
+        root,
+        media,
+        transcribe_override=transcribe_override if transcribe_override is not None else legacy_streams,
+    )
+    transcribe_selected = list(selection["transcribe_global_stream_indexes"])
+    output_selected = list(selection["output_global_stream_indexes"])
+    if not transcribe_selected:
         raise ValueError("보이스 스트림을 지정하거나 vea select-audio로 저장하세요.")
     timeline_seconds = sum(float(clip.source_out_seconds - clip.source_in_seconds) for clip in clips)
     _run_disk_preflight(
@@ -1145,7 +1854,7 @@ def _command_audio(args: argparse.Namespace) -> int:
             duration_seconds=0,
             timeline_seconds=timeline_seconds,
             audio_stream_count=0,
-            selected_audio_stream_count=len(selected),
+            selected_audio_stream_count=len(transcribe_selected),
             sample_rate=args.sample_rate,
         ),
     )
@@ -1153,7 +1862,7 @@ def _command_audio(args: argparse.Namespace) -> int:
     outputs = build_voice_roughcut(
         media,
         clips,
-        selected,
+        transcribe_selected,
         root / "05_AUDIO",
         sample_rate=args.sample_rate,
         crossfade_ms=args.crossfade_ms,
@@ -1162,21 +1871,30 @@ def _command_audio(args: argparse.Namespace) -> int:
     atomic_write_json(
         root / "05_AUDIO" / "voice_tracks.json",
         {
-            "selected_global_stream_indexes": selected,
+            "schema_version": 1,
+            "transcribe_global_stream_indexes": transcribe_selected,
+            "output_global_stream_indexes": output_selected,
+            "selected_global_stream_indexes": transcribe_selected,
             "outputs": [item.name for item in outputs],
+            "roughcut_voice_fingerprint": _audio_output_fingerprint(root / "05_AUDIO" / "roughcut_voice.wav"),
             "track_signature": canonical_hash(track_data["audio_streams"]),
             "source_fingerprint": track_data.get("source_fingerprint"),
+            "legacy_fallback_used": selection["legacy_fallback_used"],
         },
     )
-    checkpoint.complete("audio_roughcut", {"selected_global_stream_indexes": selected, "outputs": len(outputs)})
+    _persist_audio_selection(root, selection)
+    checkpoint.complete("audio_roughcut", {"transcribe_global_stream_indexes": transcribe_selected, "outputs": len(outputs)})
     manifest = finalize_handoff(root, media.path, media, clips, fps, full_media_hash=args.hash_media)
-    print(f"보이스 러프컷 생성: {root / '05_AUDIO' / 'roughcut_voice.wav'}")
+    print(f"전사 대상 {transcribe_selected}로 보이스 러프컷 생성: {root / '05_AUDIO' / 'roughcut_voice.wav'}")
+    print(f"Premiere 출력 대상은 {output_selected}로 유지했습니다.")
     print(f"자동 검증 이슈: {len(manifest['validation'])}")
     return 0
 
 
 def _command_handoff(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
+    config = _load_config(None, root)
+    args.hash_media = bool(args.hash_media or config.get("project", {}).get("hash_media", True))
     media, clips, fps = _load_project_media(root)
     if args.include_source:
         _run_disk_preflight(
@@ -1279,6 +1997,18 @@ def _command_relink(args: argparse.Namespace) -> int:
 def _command_transcribe(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
     config_result = _load_config_result(args.config, root, getattr(args, "profile", None))
+    glossary_override = args.glossary
+    active_profile = client_profiles.active_project_profile(root)
+    if active_profile is not None and glossary_override is None:
+        # R4: the project's client profile glossary wins over a configured
+        # default. An explicit --glossary still wins over both.
+        profile_glossary = client_profiles.project_glossary_path(root, active_profile)
+        if profile_glossary is not None:
+            glossary_override = str(profile_glossary)
+            print(
+                f"클라이언트 프로필 {active_profile['profile_id']}@{active_profile['version']}의 용어집을 사용합니다: "
+                f"{client_profiles.PROJECT_GLOSSARY.as_posix()}"
+            )
     settings = resolve_transcription_settings(
         config_result,
         {
@@ -1290,7 +2020,7 @@ def _command_transcribe(args: argparse.Namespace) -> int:
             "beam_size": args.beam_size,
             "chunk_seconds": args.chunk_seconds,
             "word_timestamps": args.word_timestamps,
-            "glossary_file": args.glossary,
+            "glossary_file": glossary_override,
             "cpu_fallback": args.cpu_fallback,
             "backend": getattr(args, "backend", None),
         },
@@ -1408,6 +2138,95 @@ def _command_subtitles(args: argparse.Namespace) -> int:
     print(f"SRT: {out}")
     print(f"자동 검토 항목: {len(issues)}")
     return 2 if any(issue["severity"] == "error" for issue in issues) else 0
+
+
+def _command_glossary_revert(args: argparse.Namespace) -> int:
+    source = Path(args.transcript_json).expanduser().resolve()
+    data = _json_read(source)
+    if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
+        raise ValueError("용어 교정 취소에는 segments가 있는 전사 JSON이 필요합니다.")
+    raw_corrections = data.get("glossary_corrections")
+    if not isinstance(raw_corrections, list) or not raw_corrections:
+        raise ValueError("전사 JSON에 취소할 용어 교정 기록이 없습니다.")
+    segments = [
+        SubtitleSegment(
+            start=float(item["start"]),
+            end=float(item["end"]),
+            text=str(item.get("text", "")),
+            avg_logprob=item.get("avg_logprob"),
+            no_speech_prob=item.get("no_speech_prob"),
+            words=item.get("words"),
+        )
+        for item in data["segments"]
+    ]
+    reverted_segments, corrections = revert_glossary_corrections(
+        segments,
+        raw_corrections,
+        list(args.correction_ids),
+    )
+    output_name = safe_transcript_name(args.output_name or f"{source.stem}_reverted")
+    output_dir = source.parent
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    else:
+        metadata = dict(metadata)
+    previous_reverted = data.get("glossary_reverted_ids", [])
+    if not isinstance(previous_reverted, list):
+        previous_reverted = []
+    reverted_ids = sorted({str(value) for value in previous_reverted} | set(args.correction_ids))
+    metadata["glossary_reverted_ids"] = reverted_ids
+
+    report_dir = output_dir.parent / "10_REPORTS"
+    targets = [
+        output_dir / f"{output_name}.srt",
+        output_dir / f"{output_name}.json",
+        output_dir / f"{output_name}.txt",
+        output_dir / f"{output_name}_review.md",
+        report_dir / f"{output_name}_glossary_review.json",
+        report_dir / f"{output_name}_glossary_review.md",
+    ]
+    protected = [source, *transcript_sources(data, source.parent)]
+    guard_outputs(targets, protected, overwrite=False)
+    duration = float(data.get("duration_seconds", max((item.end for item in segments), default=0.0)))
+    project_root = output_dir.parent
+    checkpoint = Checkpoint(project_root)
+    source_fingerprint = file_fingerprint(source, full_hash=True)
+    stage_signature = canonical_hash(
+        {
+            "source_fingerprint": source_fingerprint,
+            "correction_ids": sorted(args.correction_ids),
+            "output_name": output_name,
+        }
+    )
+    stage_name = f"glossary_revert_{stage_signature[:12]}"
+    checkpoint.start(stage_name, stage_signature, targets)
+    try:
+        artifacts = write_transcript_artifacts(
+            output_dir,
+            reverted_segments,
+            duration,
+            metadata,
+            transcript_name=output_name,
+            glossary_corrections=corrections,
+            reverted_glossary_ids=reverted_ids,
+        )
+        checkpoint.complete(
+            stage_name,
+            {
+                "source": str(source),
+                "correction_ids": sorted(args.correction_ids),
+                "outputs": [str(path) for path in artifacts.values()],
+            },
+        )
+    except BaseException as exc:
+        checkpoint.fail(stage_name, exc, status="failed")
+        raise
+    print("취소한 교정 ID: " + ", ".join(args.correction_ids))
+    print("새 산출물:")
+    for path in artifacts.values():
+        print(path)
+    return 0
 
 
 def _command_silence_preview(args: argparse.Namespace) -> int:
@@ -1639,6 +2458,7 @@ def _update_silence_split_manifest(
         "input_sha256": plan.get("input", {}).get("sha256"),
         "cue_count": plan.get("input", {}).get("cue_count"),
         "candidate_count": len(plan.get("analysis", {}).get("candidates", [])),
+        "protected_candidate_count": len(plan.get("analysis", {}).get("protected_candidates", [])),
         "marker_count": premiere_result.get("marker_count", 0),
         "premiere_caption_item_count": premiere_result.get("premiere_caption_item_count"),
         "caption_count_matches_srt": premiere_result.get("caption_count_matches_srt"),
@@ -1706,6 +2526,18 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         "generate_silence_candidate_list": True,
         **config.get("smart_silence_split", {}),
     }
+    active_profile = client_profiles.active_project_profile(root)
+    if active_profile is not None:
+        # R4: the project's client profile silence thresholds replace the
+        # configured defaults; explicit command options still win.
+        profile_silence = active_profile["settings"]["silence"]
+        # Same numeric type as the TOML defaults, so plan consumers see numbers.
+        settings["min_silence_gap_seconds"] = float(profile_silence["min_silence_gap_seconds"])
+        settings["subtitle_tail_seconds"] = float(profile_silence["subtitle_tail_seconds"])
+        print(
+            f"클라이언트 프로필 {active_profile['profile_id']}@{active_profile['version']}의 무음 기준을 사용합니다: "
+            f"최소 간격 {profile_silence['min_silence_gap_seconds']}초, 자막 꼬리 {profile_silence['subtitle_tail_seconds']}초"
+        )
     if args.min_gap is not None:
         settings["min_silence_gap_seconds"] = args.min_gap
     if args.subtitle_tail is not None:
@@ -1815,6 +2647,8 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         if frames:
             sequence_duration = Fraction(int(frames), 1) / fps
 
+    instructions_path = root / "03_ANALYSIS" / "instructions.json"
+    instructions_data = _json_read(instructions_path) if instructions_path.is_file() else None
     cut_frames: set[int] = set()
     for clip in edit_map.get("clips", []):
         for key in ("timeline_start_frame", "timeline_end_frame"):
@@ -1833,6 +2667,10 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         "end_time_kind": end_time_kind,
         "settings": settings,
         "premiere_split_api": "SequenceEditor.createRazorTrackAction@27.1+",
+        "client_profile": client_profiles.identity(active_profile) if active_profile is not None else None,
+        # R3: a changed request or rough cut changes which ranges are preserved.
+        "instructions_fingerprint": file_fingerprint(instructions_path, full_hash=True) if instructions_path.is_file() else None,
+        "edit_map_fingerprint": file_fingerprint(edit_map_path, full_hash=True) if edit_map_path.is_file() else None,
     }
     signature = canonical_hash(settings_signature)
     analysis = analyze_caption_gaps(
@@ -1845,6 +2683,7 @@ def _command_silence_split(args: argparse.Namespace) -> int:
         existing_cut_frames=cut_frames,
         edit_map=edit_map,
     )
+    analysis = apply_instruction_guards(analysis, edit_map=edit_map, instructions=instructions_data)
     if verification_matches and verified_reference.get("cue_count") is not None and int(verified_reference["cue_count"]) != cue_count:
         analysis.update(
             {
@@ -2000,6 +2839,14 @@ def _command_silence_split(args: argparse.Namespace) -> int:
             )
     else:
         lines.append("후보가 없거나 입력 검증 때문에 계산을 보류했습니다.")
+    if analysis.get("protected_candidates"):
+        lines.extend(["", "## 의뢰서 보존 구간으로 제외한 후보", ""])
+        for item in analysis["protected_candidates"]:
+            owners = ", ".join(str(value) for value in item.get("protected_by_orderings", []))
+            lines.append(
+                f"- {item['candidate_id']}: {item['sequence_start']}–{item['sequence_end']}초 "
+                f"(보존 지시 {owners}, 분할하지 않음)"
+            )
     if analysis.get("issues"):
         lines.extend(["", "## 확인 필요", ""])
         lines.extend(f"- {item.get('code', 'issue')}: {item.get('message', '')}" for item in analysis["issues"])
@@ -2317,12 +3164,103 @@ def _command_premiere_video_only_xml(args: argparse.Namespace) -> int:
     return 0
 
 
+def _command_premiere_handoff(args: argparse.Namespace) -> int:
+    """R5: approve one plan, build the editable Premiere bundle, verify host observations."""
+    root = Path(args.project_dir).expanduser().resolve()
+    action = args.premiere_handoff_command
+    if action in {"preview", "approve"}:
+        options = {
+            "subtitle": args.srt,
+            "subtitle_timebase": args.srt_timebase,
+            "checkpoints": args.checkpoint,
+            "source_checkpoints": args.source_checkpoint,
+            "sequence_name": args.sequence_name,
+        }
+        try:
+            if action == "preview":
+                plan, binding, notes = premiere_handoff.preview_plan(root, **options)
+            else:
+                approved = premiere_handoff.approve_plan(root, **options)
+                plan, binding, notes = approved["plan"], approved["approval"]["binding"], []
+        except premiere_handoff.HandoffError as exc:
+            print(f"인계 계획 보류: {exc}")
+            return 2
+        fps = FrameRate.parse(Fraction(plan["fps"]["numerator"], plan["fps"]["denominator"]))
+        print(f"계획 ID: {plan['plan_id']}")
+        print(f"시퀀스: {plan['sequence_name']} ({len(plan['clips'])}개 컷, FPS {fps.value})")
+        print(f"자막: {plan['subtitle']['path']} (시간 기준 {plan['subtitle']['timebase']})")
+        print(f"Premiere 출력 오디오 스트림: {plan['output_audio_global_stream_indexes']}")
+        for point in plan["checkpoints"]:
+            print(f"- 검사점 {point['id']}: 출력 {premiere_handoff.frames_to_timecode(point['output_frame'], fps)}")
+        for note in notes:
+            print(f"- 확인 필요: {note}")
+        if action == "preview":
+            print(json.dumps(binding, ensure_ascii=False, indent=2))
+            print("미리보기입니다. 확인 후 `vea premiere-handoff approve`로 승인하세요.")
+            return 2 if notes else 0
+        print(f"승인 ID: {approved['approval']['approval_id']}")
+        print(f"승인 기록: {root / premiere_handoff.APPROVAL_FILE}")
+        print("다음: `vea premiere-handoff build`로 XML·컷 이후 SRT·시간 대응표·누락 미디어 보고서를 만드세요.")
+        return 0
+    if action == "build":
+        try:
+            result = premiere_handoff.build_bundle(root)
+        except premiere_handoff.ApprovalProblem as exc:
+            print(f"인계 생성 거부 ({exc.code}): {exc}")
+            if exc.changed_fields:
+                print(f"바뀐 항목: {', '.join(exc.changed_fields)}")
+            return 2
+        except premiere_handoff.HandoffError as exc:
+            print(f"인계 생성 보류: {exc}")
+            return 2
+        manifest = result["manifest"]
+        folder = result["folder"]
+        print(("기존 인계 묶음 확인(변경 없음): " if result["reused"] else "인계 묶음 생성: ") + str(folder))
+        for name in premiere_handoff.BUNDLE_FILES.values():
+            print(f"- {name}")
+        print(f"자막 {manifest['cue_count']}개 (컷으로 제외 {manifest['dropped_cue_count']}개), 컷 {manifest['clip_count']}개")
+        if result["status"] != "ready":
+            media_check = result["media_check"]
+            print(f"누락·변경 미디어 {media_check['missing_count']}건 — 인계 보류: {root / premiere_handoff.MEDIA_CHECK_REPORT}")
+            for entry in media_check["entries"]:
+                if entry["status"] != "present":
+                    print(f"- {entry['status']}: {entry.get('name') or entry.get('path')}")
+            print("기존 묶음은 그대로 두었습니다. 원본을 되돌리거나 `vea relink` 후 새로 승인·생성하세요.")
+            return 2
+        print("Premiere에서 XML과 SRT를 가져온 뒤 observation_template.json을 채워 `vea premiere-handoff verify`로 대조하세요.")
+        return 0
+    report = premiere_handoff.verify_observation(root, args.observation)
+    print(f"Premiere 인계 대조: {report['status']}")
+    for problem in report.get("problems", []) + report.get("identity_problems", []):
+        print(f"- {problem}")
+    for failure in (report.get("comparison") or {}).get("failures", []):
+        print(f"- {failure}")
+    print(f"결과: {root / premiere_handoff.REPORT_JSON}")
+    return 0 if report["status"] == "verified" else 2
+
+
+def _saved_hash_media_policy(root: Path, request: dict[str, Any]) -> bool | None:
+    value = request.get("hash_media")
+    if isinstance(value, bool):
+        return value
+    try:
+        metadata = _json_read(root / "project.json")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+    source_fingerprint = metadata.get("source_fingerprint") if isinstance(metadata, dict) else None
+    hash_mode = source_fingerprint.get("hash_mode") if isinstance(source_fingerprint, dict) else None
+    if hash_mode in {"stat", "sha256"}:
+        return hash_mode == "sha256"
+    return None
+
+
 def _command_resume(args: argparse.Namespace) -> int:
     root = Path(args.project_dir).expanduser().resolve()
     request_path = root / "02_INSTRUCTIONS" / "request.json"
     if not request_path.is_file():
         raise FileNotFoundError("재개할 요청 정보가 없습니다. vea prepare부터 실행하세요.")
     request = _json_read(request_path)
+    resume_hash_media_policy = _saved_hash_media_policy(root, request)
     if args.transcribe:
         transcribe_args = argparse.Namespace(
             project_dir=str(root),
@@ -2357,6 +3295,7 @@ def _command_resume(args: argparse.Namespace) -> int:
         fps=request.get("fps"),
         include_source=bool(request.get("include_source", False)),
         hash_media=bool(args.hash_media or request.get("hash_media", False)),
+        resume_hash_media_policy=resume_hash_media_policy,
         sample_rate=args.sample_rate,
         crossfade_ms=args.crossfade_ms,
         audio_streams=None,
@@ -2382,6 +3321,7 @@ def _command_roughcut(args: argparse.Namespace) -> int:
         fps=request.get("fps"),
         include_source=bool(request.get("include_source", False)),
         hash_media=bool(args.hash_media or request.get("hash_media", False)),
+        resume_hash_media_policy=_saved_hash_media_policy(root, request),
         sample_rate=None,
         crossfade_ms=None,
         audio_streams=None,
@@ -2510,6 +3450,185 @@ def _command_doctor(args: argparse.Namespace) -> int:
     return exit_code
 
 
+# ---------------------------------------------------------------------------
+# R7 (AMO-11): self-service install, license, recovery, diagnostics, sample
+
+# Commands that must work without a license so a user can install, check,
+# activate and recover alone.
+LICENSE_EXEMPT_COMMANDS = frozenset({"doctor", "config", "setup", "license", "recover", "diagnostics", "sample"})
+
+
+def _language(args: argparse.Namespace) -> str:
+    return recovery.resolve_language(getattr(args, "lang", None))
+
+
+def _print_recovery(code: str, language: str, detail: str | None = None) -> None:
+    for line in recovery.format_guidance(code, language, detail):
+        print(line, file=sys.stderr)
+
+
+def _setup_report(args: argparse.Namespace) -> dict[str, Any]:
+    config_result = _load_config_result(getattr(args, "config", None), profile=getattr(args, "profile", None))
+    return setup_check.run_checks(
+        config=config_result.values,
+        workspace_root=getattr(args, "video_workspace_root", None),
+    )
+
+
+def _command_setup_check(args: argparse.Namespace) -> int:
+    language = _language(args)
+    report = _setup_report(args)
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=True, indent=2))
+        return setup_check.exit_code(report)
+    label = {"pass": "통과", "warn": "경고", "fail": "실패", "skip": "건너뜀"}
+    if language == "en":
+        label = {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "skip": "SKIP"}
+    print(f"VEA {report['vea_version']} ({report['build_channel']}) setup check")
+    for item in report["checks"]:
+        print(f"[{label[item['status']]}] {item['id']}: {item['detail']}")
+    for item in report["checks"]:
+        if item["code"]:
+            for line in recovery.format_guidance(item["code"], language):
+                print(line)
+    summary = {"pass": "모든 필수 검사 통과", "warn": "필수 검사 통과(일부 기능 제한)", "fail": "필수 검사 실패"}
+    if language == "en":
+        summary = {"pass": "All required checks passed", "warn": "Required checks passed (some features limited)", "fail": "Required checks failed"}
+    print(summary[report["status"]])
+    return setup_check.exit_code(report)
+
+
+def _license_status_lines(status: licensing.LicenseStatus, language: str) -> list[str]:
+    if status.valid:
+        remaining = ""
+        if status.days_remaining is not None:
+            remaining = f", {status.days_remaining}일 남음" if language == "ko" else f", {status.days_remaining} days left"
+        environment = "" if status.environment == "production" else f" [{status.environment}]"
+        if language == "en":
+            return [f"License: {status.edition}{environment} activated (offline re-verification){remaining}"]
+        return [f"라이선스: {status.edition}{environment} 인증됨(오프라인 재확인){remaining}"]
+    if not status.required and status.code == "LICENSE_MISSING":
+        return ["License: not required for the public source build" if language == "en" else "라이선스: 공개 소스 빌드에서는 필요하지 않습니다"]
+    return []
+
+
+def _command_license(args: argparse.Namespace) -> int:
+    language = _language(args)
+    action = args.license_action
+    if action == "machine-code":
+        print(licensing.machine_code())
+        return 0
+    try:
+        if action == "activate":
+            status = licensing.activate(args.license_file)
+        else:
+            status = licensing.check_installed()
+    except licensing.LicenseError as error:
+        if getattr(args, "json", False):
+            print(json.dumps({"state": "invalid", "valid": False, "code": error.code, "detail": error.detail}, ensure_ascii=True, indent=2))
+        _print_recovery(error.code, language, error.detail)
+        return recovery.CATALOG[error.code].exit_code
+    if getattr(args, "json", False):
+        print(json.dumps(status.to_dict(), ensure_ascii=True, indent=2))
+    else:
+        for line in _license_status_lines(status, language):
+            print(line)
+    if status.valid or (not status.required and status.code == "LICENSE_MISSING"):
+        return 0
+    if not getattr(args, "json", False):
+        _print_recovery(status.code or "UNEXPECTED_ERROR", language, status.detail)
+    return recovery.CATALOG.get(status.code or "", recovery.CATALOG["UNEXPECTED_ERROR"]).exit_code
+
+
+def _command_recover(args: argparse.Namespace) -> int:
+    language = _language(args)
+    if args.list or not args.code:
+        for code, entry in recovery.CATALOG.items():
+            print(f"{code}\t{entry.severity}\t{entry.text[language]['title']}")
+        return 0
+    code = args.code.strip().upper()
+    if code not in recovery.CATALOG:
+        print(f"알 수 없는 오류 코드: {code}. `vea recover --list`로 목록을 봅니다." if language == "ko" else f"Unknown error code: {code}. See `vea recover --list`.", file=sys.stderr)
+        return 2
+    if getattr(args, "json", False):
+        print(json.dumps(recovery.guidance(code, language), ensure_ascii=True, indent=2))
+        return 0
+    for line in recovery.format_guidance(code, language):
+        print(line)
+    return 0
+
+
+def _command_diagnostics_export(args: argparse.Namespace) -> int:
+    language = _language(args)
+    report = _setup_report(args)
+    status = licensing.check_installed(record=False)
+    try:
+        plan = diagnostics_export.plan_bundle(
+            setup_report=report,
+            license_status=status.to_dict(),
+            project_dir=args.project_dir,
+            include_transcripts=args.include_transcripts,
+            include_paths=args.include_paths,
+        )
+    except diagnostics_export.DiagnosticsError as error:
+        _print_recovery(error.code, language, error.detail)
+        return recovery.CATALOG[error.code].exit_code
+    preview = plan.preview()
+    if language == "en":
+        print("Diagnostics bundle preview (nothing is sent; a local file is created only with your consent)")
+        print("Included:")
+    else:
+        print("진단 묶음 미리보기(어디에도 전송하지 않으며, 동의한 경우에만 로컬 파일을 만듭니다)")
+        print("포함:")
+    for item in preview["included"]:
+        print(f"  - {item['name']} ({item['category']}, {item['bytes']} B)")
+    print("Excluded:" if language == "en" else "제외:")
+    for item in preview["excluded"]:
+        count = "" if item["category"] == "identifying_paths" else f" ({item['files']})"
+        print(f"  - {item['category']}: {item['reason']}{count}")
+    method = "flag" if args.yes else None
+    if method is None and diagnostics_export.is_interactive():
+        prompt = "Create this diagnostics file? [y/N] " if language == "en" else "이 진단 파일을 만들까요? [y/N] "
+        try:
+            answer = input(prompt)
+        except EOFError:
+            answer = ""
+        method = "prompt" if answer.strip().casefold() in {"y", "yes", "예", "네"} else None
+    try:
+        result = diagnostics_export.write_bundle(plan, args.output, consent_method=method)
+    except diagnostics_export.DiagnosticsError as error:
+        _print_recovery(error.code, language, error.detail)
+        return recovery.CATALOG[error.code].exit_code
+    print(f"{'Diagnostics file' if language == 'en' else '진단 파일'}: {result['output']} (sha256 {result['sha256']})")
+    return 0
+
+
+def _command_sample_create(args: argparse.Namespace) -> int:
+    language = _language(args)
+    folder = Path(args.folder).expanduser().resolve()
+    try:
+        manifest = sample_project.create_sample(folder)
+    except sample_project.SampleError as error:
+        _print_recovery(error.code, language, error.detail)
+        return recovery.CATALOG[error.code].exit_code
+    print(f"{'Sample project' if language == 'en' else '샘플 프로젝트'}: {folder}")
+    print(f"{'Next' if language == 'en' else '다음 명령'}: cd \"{folder}\" && {manifest['next_commands'][0]}")
+    if not args.run:
+        return 0
+    return main(sample_project.prepare_arguments(folder))
+
+
+def _license_gate(args: argparse.Namespace) -> int | None:
+    """Release builds check the activated license offline before processing."""
+    if not distribution_build.REQUIRE_LICENSE or args.command in LICENSE_EXEMPT_COMMANDS:
+        return None
+    status = licensing.check_installed()
+    if status.valid:
+        return None
+    _print_recovery(status.code or "UNEXPECTED_ERROR", recovery.resolve_language(None), status.detail)
+    return recovery.CATALOG.get(status.code or "", recovery.CATALOG["UNEXPECTED_ERROR"]).exit_code
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vea", description="Cross-platform Video Editing Automation")
     parser.add_argument("--version", action="version", version=f"vea {__version__}")
@@ -2524,6 +3643,58 @@ def build_parser() -> argparse.ArgumentParser:
         help="사용 가능 여부를 확인할 전사 backend (없으면 종료 코드 2, 다른 backend로 바꾸지 않음)",
     )
     command.set_defaults(handler=_command_doctor)
+
+    command = sub.add_parser("setup", help="설치 환경 검사와 오류별 복구 안내 (R7)")
+    setup_sub = command.add_subparsers(dest="setup_action", required=True)
+    child = setup_sub.add_parser("check", help="Python·FFmpeg·전사 엔진·작업 폴더·디스크·라이선스 검사 (실패 시 종료 코드 2)")
+    child.add_argument("--config", help="TOML 설정 레이어 추가")
+    child.add_argument("--video-workspace-root", help="명시적으로 확인할 영상 워크스페이스 루트")
+    child.add_argument("--json", action="store_true", help="vea-setup-check-v1 JSON 출력")
+    child.add_argument("--lang", choices=recovery.LANGUAGES, help="안내 언어 (기본: VEA_LANG, LANG, ko)")
+    child.set_defaults(handler=_command_setup_check)
+
+    command = sub.add_parser("license", help="라이선스 인증과 오프라인 재확인 (R7)")
+    license_sub = command.add_subparsers(dest="license_action", required=True)
+    child = license_sub.add_parser("activate", help="판매처가 발급한 라이선스 파일을 이 컴퓨터에 인증 (네트워크 사용 안 함)")
+    child.add_argument("license_file")
+    child.add_argument("--json", action="store_true")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_license)
+    child = license_sub.add_parser("status", help="인증된 라이선스를 로컬 파일만으로 다시 확인")
+    child.add_argument("--json", action="store_true")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_license)
+    child = license_sub.add_parser("machine-code", help="구매 시 입력할 이 컴퓨터의 코드(하드웨어 정보는 해시로만 표시)")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_license)
+
+    command = sub.add_parser("recover", help="오류 코드별 복구 안내 (한국어·영어)")
+    command.add_argument("code", nargs="?", help="예: FFMPEG_MISSING")
+    command.add_argument("--list", action="store_true", help="모든 오류 코드 목록")
+    command.add_argument("--json", action="store_true")
+    command.add_argument("--lang", choices=recovery.LANGUAGES)
+    command.set_defaults(handler=_command_recover)
+
+    command = sub.add_parser("diagnostics", help="사용자 동의 기반 진단 묶음 (원본·전사문·식별 경로 기본 제외)")
+    diagnostics_sub = command.add_subparsers(dest="diagnostics_action", required=True)
+    child = diagnostics_sub.add_parser("export", help="포함·제외 목록을 보여 주고 동의하면 로컬 ZIP 생성 (전송하지 않음)")
+    child.add_argument("--output", required=True, help="만들 ZIP 파일 (기존 파일은 덮어쓰지 않음)")
+    child.add_argument("--project-dir", help="상태 요약을 포함할 프로젝트 폴더")
+    child.add_argument("--include-transcripts", action="store_true", help="전사문·자막을 포함(기본 제외)")
+    child.add_argument("--include-paths", action="store_true", help="식별 경로·사용자·호스트 이름을 그대로 포함(기본 가림)")
+    child.add_argument("--yes", action="store_true", help="표시된 내용으로 진단 파일 생성에 동의")
+    child.add_argument("--config", help="TOML 설정 레이어 추가")
+    child.add_argument("--video-workspace-root", help="명시적으로 확인할 영상 워크스페이스 루트")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_diagnostics_export)
+
+    command = sub.add_parser("sample", help="처음 실행용 합성 샘플 프로젝트")
+    sample_sub = command.add_subparsers(dest="sample_action", required=True)
+    child = sample_sub.add_parser("create", help="새 폴더에 합성 원본·의뢰문·다음 명령 안내 생성")
+    child.add_argument("folder")
+    child.add_argument("--run", action="store_true", help="만든 뒤 바로 prepare 실행")
+    child.add_argument("--lang", choices=recovery.LANGUAGES)
+    child.set_defaults(handler=_command_sample_create)
 
     command = sub.add_parser("config", help="공통·OS·로컬·프로젝트 설정 레이어 검사")
     config_sub = command.add_subparsers(dest="config_action", required=True)
@@ -2589,7 +3760,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     command = sub.add_parser("select-audio", help="청취 확인을 마친 보이스 스트림 저장")
     command.add_argument("project_dir")
-    command.add_argument("--streams", required=True, help="FFprobe 전체 스트림 인덱스. 예: 1,2")
+    selection_group = command.add_mutually_exclusive_group()
+    selection_group.add_argument("--streams", help="하위 호환: 전사와 Premiere 출력에 함께 쓸 전체 스트림 인덱스. 예: 1,2")
+    selection_group.add_argument("--transcribe-streams", help="전사에 사용할 FFprobe 전체 스트림 인덱스. 예: 1")
+    command.add_argument("--output-streams", help="Premiere 출력에 유지할 전체 스트림 인덱스. 예: 2,3")
     command.set_defaults(handler=_command_select_audio)
 
     def add_prepare_arguments(command: argparse.ArgumentParser) -> None:
@@ -2602,12 +3776,82 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--search-root", help="기존 프로젝트를 추가로 검색할 위치(새 프로젝트 저장 위치로 쓰지 않음)")
         command.add_argument("--title")
         command.add_argument("--fps")
-        command.add_argument("--audio-streams", help="청취가 끝난 전체 오디오 스트림 인덱스. 예: 1,2")
+        selection_group = command.add_mutually_exclusive_group()
+        selection_group.add_argument(
+            "--audio-streams",
+            help="하위 호환: 전사와 Premiere 출력에 함께 쓸 오디오 전체 스트림 인덱스. 예: 1,2",
+        )
+        selection_group.add_argument("--transcribe-streams", help="전사에 사용할 오디오 전체 스트림 인덱스. 예: 1")
+        command.add_argument("--output-streams", help="Premiere 출력에 유지할 오디오 전체 스트림 인덱스. 예: 2,3")
         command.add_argument("--sample-rate", type=int)
         command.add_argument("--crossfade-ms", type=int)
         command.add_argument("--include-source", action="store_true", help="원본 영상의 사본을 프로젝트에 포함")
-        command.add_argument("--hash-media", action="store_true", help="대용량 원본 전체 SHA-256 계산")
+        command.add_argument("--hash-media", action="store_true", help="대용량 원본 전체 SHA-256 계산 (기본 설정도 SHA-256)")
         command.add_argument("--config", help="TOML 설정 파일")
+        command.add_argument(
+            "--client-profile",
+            help="적용할 클라이언트(채널) 프로필. 예: channel-a 또는 channel-a@3 (R4)",
+        )
+        command.add_argument("--client-profile-store", help="클라이언트 프로필 저장소 폴더(기본: 사용자 설정 폴더)")
+
+    command = sub.add_parser("client-profile", help="채널별 클라이언트 프로필 저장·복제·버전·차이 확인 (R4)")
+    profile_sub = command.add_subparsers(dest="client_profile_command", required=True)
+
+    def add_store(child_parser: argparse.ArgumentParser) -> None:
+        child_parser.add_argument("--store", help="클라이언트 프로필 저장소 폴더(기본: 사용자 설정 폴더)")
+        child_parser.add_argument("--config", help="TOML 설정 파일([client_profiles].store_dir)")
+        child_parser.add_argument("--json", action="store_true", help="JSON으로 출력")
+
+    def add_settings(child_parser: argparse.ArgumentParser) -> None:
+        child_parser.add_argument("--settings-json", help="설정 섹션을 담은 JSON 파일")
+        child_parser.add_argument("--glossary", help="용어집 파일(텍스트·TSV·JSON). 내용을 프로필에 복사합니다")
+        child_parser.add_argument("--track-rule-from", help="오디오 선택을 마친 VEA 프로젝트 폴더에서 트랙 선택 규칙 저장")
+        child_parser.add_argument("--min-gap", help="무음 후보 최소 간격(초)")
+        child_parser.add_argument("--subtitle-tail", help="자막 끝 뒤 여유(초)")
+        child_parser.add_argument("--padding-before", help="유지 구간 앞 기본 여백(초)")
+        child_parser.add_argument("--padding-after", help="유지 구간 뒤 기본 여백(초)")
+        child_parser.add_argument("--recipe-id", help="연결할 Recipe ID(참조만 기록)")
+        child_parser.add_argument("--recipe-version", help="연결할 Recipe 버전")
+        child_parser.add_argument("--note", default="", help="버전 메모")
+
+    child = profile_sub.add_parser("create", help="새 프로필 v1 저장")
+    child.add_argument("profile_id")
+    child.add_argument("--display-name", default="")
+    add_store(child)
+    add_settings(child)
+    child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("update", help="최신 버전에 변경을 적용해 새 버전 저장(기존 버전은 그대로)")
+    child.add_argument("profile_id")
+    add_store(child)
+    add_settings(child)
+    child.add_argument("--clear-track-rule", action="store_true", help="트랙 선택 규칙 제거")
+    child.add_argument("--clear-glossary", action="store_true", help="용어집 비우기")
+    child.add_argument("--clear-recipe", action="store_true", help="Recipe 참조 제거")
+    child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("clone", help="기존 프로필 버전을 새 프로필 v1로 복제")
+    child.add_argument("source_ref", help="복제할 프로필. 예: channel-a 또는 channel-a@2")
+    child.add_argument("profile_id", help="새 프로필 ID")
+    child.add_argument("--display-name", default="")
+    child.add_argument("--note", default="")
+    add_store(child)
+    child.set_defaults(handler=_command_client_profile)
+    for action, help_text in (("show", "프로필 버전 내용 표시"), ("history", "프로필의 모든 버전 표시")):
+        child = profile_sub.add_parser(action, help=help_text)
+        child.add_argument("profile_ref")
+        add_store(child)
+        child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("list", help="저장된 프로필 목록")
+    add_store(child)
+    child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("diff", help="두 프로필 버전의 설정 차이")
+    child.add_argument("left_ref")
+    child.add_argument("right_ref")
+    add_store(child)
+    child.set_defaults(handler=_command_client_profile)
+    child = profile_sub.add_parser("status", help="프로젝트에 적용된 프로필 스냅샷 확인")
+    child.add_argument("project_dir")
+    child.add_argument("--json", action="store_true", help="JSON으로 출력")
+    child.set_defaults(handler=_command_client_profile)
 
     command = sub.add_parser("receive", help="외주 원본과 의뢰문 접수 후 준비")
     add_prepare_arguments(command)
@@ -2624,7 +3868,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     command = sub.add_parser("audio", help="선택한 오디오 스트림으로 러프컷 음성 생성")
     command.add_argument("project_dir")
-    command.add_argument("--streams", help="전체 스트림 인덱스, 예: 1,2")
+    transcribe_group = command.add_mutually_exclusive_group()
+    transcribe_group.add_argument("--streams", help="하위 호환: 전사 오디오 전체 스트림 인덱스, 예: 1,2")
+    transcribe_group.add_argument("--transcribe-streams", help="전사 오디오 전체 스트림 인덱스, 예: 1,2")
     command.add_argument("--sample-rate", type=int)
     command.add_argument("--crossfade-ms", type=int)
     command.add_argument("--hash-media", action="store_true")
@@ -2679,6 +3925,12 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--max-chars", type=int, default=80)
     command.add_argument("--overwrite", action="store_true", help="기존 SRT·검증 JSON 교체 허용 (입력 별칭 금지)")
     command.set_defaults(handler=_command_subtitles)
+
+    command = sub.add_parser("glossary-revert", help="전사 JSON에서 지정한 용어 교정만 취소해 새 산출물 생성")
+    command.add_argument("transcript_json", help="glossary_corrections가 포함된 전사 JSON")
+    command.add_argument("--id", dest="correction_ids", action="append", required=True, help="취소할 교정 ID (반복 가능)")
+    command.add_argument("--output-name", help="새 산출물 이름 (기본: <전사명>_reverted)")
+    command.set_defaults(handler=_command_glossary_revert)
 
     command = sub.add_parser("silence-preview", help="무음 시작 0.5초 뒤에 끝나는 자막 미리보기 생성")
     command.add_argument("project_dir")
@@ -2753,6 +4005,36 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--overwrite", action="store_true", help="기존 XML 교체 허용 (입력·미디어 별칭 금지)")
     command.set_defaults(handler=_command_premiere_video_only_xml)
 
+    command = sub.add_parser(
+        "premiere-handoff",
+        help="승인된 계획 하나로 Premiere XML·컷 이후 SRT·시간 대응표·누락 미디어 보고서 생성과 실기 대조 (R5)",
+    )
+    handoff_sub = command.add_subparsers(dest="premiere_handoff_command", required=True)
+    for action, help_text in (
+        ("preview", "승인 전 인계 계획과 결속 값 확인(파일을 쓰지 않음)"),
+        ("approve", "현재 러프컷·자막·검사점으로 인계 계획을 고정하고 승인 기록 발급"),
+    ):
+        child = handoff_sub.add_parser(action, help=help_text)
+        child.add_argument("project_dir")
+        child.add_argument("--srt", help="자막 원본(프로젝트 안). 기본: 07_TRANSCRIPTS/transcript_reviewed.srt, 없으면 transcript.srt")
+        child.add_argument(
+            "--srt-timebase",
+            choices=premiere_handoff.SUBTITLE_TIMEBASES,
+            default="roughcut",
+            help="자막 시간 기준: roughcut(러프컷 보이스 전사, 기본) 또는 source(원본 전체 전사)",
+        )
+        child.add_argument("--checkpoint", action="append", help="추가 검사점(출력 시간축). 예: 00:00:05:12 또는 5.4. 여러 번 지정")
+        child.add_argument("--source-checkpoint", action="append", help="추가 검사점(원본 시간축, 잘린 구간이면 거부)")
+        child.add_argument("--sequence-name", help="Premiere 시퀀스 이름(기본: 프로젝트 제목)")
+        child.set_defaults(handler=_command_premiere_handoff)
+    child = handoff_sub.add_parser("build", help="승인을 다시 대조한 뒤 06_HANDOFF/premiere/<승인 ID>/ 인계 묶음 생성")
+    child.add_argument("project_dir")
+    child.set_defaults(handler=_command_premiere_handoff)
+    child = handoff_sub.add_parser("verify", help="실제 Premiere 관측 기록을 기대값과 대조(프레임 오차·트랙 순서·음소거 범위)")
+    child.add_argument("project_dir")
+    child.add_argument("--observation", required=True, help="premiere-handoff-observation-v1 JSON")
+    child.set_defaults(handler=_command_premiere_handoff)
+
     command = sub.add_parser("resume", help="저장된 요청과 체크포인트에서 작업 재개")
     command.add_argument("project_dir")
     command.add_argument("--transcribe", action="store_true")
@@ -2801,10 +4083,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        blocked = _license_gate(args)
+        if blocked is not None:
+            return blocked
         return int(args.handler(args))
     except KeyboardInterrupt:
         print("작업이 중단되었습니다. 완료된 체크포인트는 보존했습니다.", file=sys.stderr)
         return 130
     except Exception as exc:
         print(f"vea: {type(exc).__name__}: {exc}", file=sys.stderr)
+        code = "FFMPEG_MISSING" if "ffmpeg를 찾을 수 없습니다" in str(exc) else (
+            "FFPROBE_MISSING" if "ffprobe를 찾을 수 없습니다" in str(exc) else "UNEXPECTED_ERROR"
+        )
+        print(f"vea: 복구 안내 / recovery: vea recover {code}", file=sys.stderr)
         return 1
