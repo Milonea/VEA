@@ -9,6 +9,7 @@ name so the transcript text is stable across runs and hosts.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 import wave
@@ -92,6 +93,8 @@ class FakeWhisperFactory:
         self.fail_transcribe = fail_transcribe or []
         self.with_words = with_words
         self.calls: list[tuple[Any, ...]] = []
+        self.load_options: list[dict[str, Any]] = []
+        self.load_environment: list[dict[str, str | None]] = []
 
     @staticmethod
     def _matches(rules: list[tuple[Any, Any, Any]], key: tuple[str, str, str]) -> bool:
@@ -101,8 +104,15 @@ class FakeWhisperFactory:
         factory = self
 
         class WhisperModel:
-            def __init__(self, name: str, device: str, compute_type: str):
+            def __init__(self, name: str, device: str, compute_type: str, **options: Any):
                 factory.calls.append(("load", name, device, compute_type))
+                factory.load_options.append(dict(options))
+                factory.load_environment.append(
+                    {
+                        key: os.environ.get(key)
+                        for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY")
+                    }
+                )
                 self.key = (name, device, compute_type)
                 if factory._matches(factory.fail_load, self.key):
                     raise RuntimeError(f"synthetic load failure {name}/{device}/{compute_type}")

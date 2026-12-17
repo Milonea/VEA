@@ -29,7 +29,8 @@ language = "ko"
 beam_size = 5
 chunk_seconds = 600
 word_timestamps = false
-cpu_fallback = false
+# Prefer a local CPU continuation when CUDA cannot load or finish a chunk.
+cpu_fallback = true
 
 [runtime]
 ffmpeg_threads = 1

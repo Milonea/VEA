@@ -16,6 +16,7 @@ from typing import Any
 from .checkpoint import Checkpoint, atomic_write_json, canonical_hash, file_fingerprint
 from .config import check_transcription_value
 from .disk_space import disk_space_message, disk_space_report, estimate_transcription_scratch
+from .glossary import apply_glossary_corrections, load_glossary
 from .media import MediaToolError, probe_media, require_binary
 from .subtitles import SubtitleSegment, safe_transcript_name, write_transcript_artifacts
 from .transcription_backends import (
@@ -900,13 +901,8 @@ def transcribe_project(
     progress_path = output_dir / "transcription_progress.jsonl"
     checkpoint = Checkpoint(root)
     source_fp = file_fingerprint(audio, full_hash=True)
-    glossary = ""
-    if glossary_file:
-        glossary_path = Path(glossary_file)
-        if glossary_path.is_file():
-            glossary = ", ".join(
-                line.strip() for line in glossary_path.read_text(encoding="utf-8").splitlines() if line.strip()
-            )
+    glossary_data = load_glossary(glossary_file)
+    glossary = str(glossary_data["prompt"])
     requested = {
         "source": source_fp,
         "audio_stream_index": audio_stream_index,
@@ -938,6 +934,13 @@ def transcribe_project(
     attempts: list[dict[str, str]] = []
     chunk_backends: list[dict[str, Any]] = []
     cpu_compute = engine.cpu_fallback_compute_type()
+    cpu_fallback_notified = False
+
+    def notify_cpu_fallback() -> None:
+        nonlocal cpu_fallback_notified
+        if not cpu_fallback_notified:
+            print("CUDA 전사를 완료할 수 없어 로컬 CPU 전사로 전환합니다. 외부 모델 다운로드와 업로드는 차단되어 있습니다.")
+            cpu_fallback_notified = True
 
     def model_plan(selected_device: str) -> list[tuple[str, str]]:
         primary = primary_compute if selected_device == device else cpu_compute
@@ -1001,6 +1004,7 @@ def transcribe_project(
                 if model_instance is None:
                     if not model_names:
                         if device == "cuda" and cpu_fallback and actual_device != "cpu":
+                            notify_cpu_fallback()
                             actual_device = "cpu"
                             actual_compute = cpu_compute
                             model_names = model_plan(actual_device)
@@ -1045,6 +1049,7 @@ def transcribe_project(
                             gc.collect()
                             continue
                         if device == "cuda" and cpu_fallback and actual_device != "cpu":
+                            notify_cpu_fallback()
                             actual_device = "cpu"
                             actual_compute = cpu_compute
                             model_names = model_plan(actual_device)
@@ -1127,6 +1132,7 @@ def transcribe_project(
                         gc.collect()
                         continue
                     if device == "cuda" and cpu_fallback and actual_device != "cpu":
+                        notify_cpu_fallback()
                         attempts.append(
                             {
                                 "model": actual_model or "unknown",
@@ -1173,6 +1179,12 @@ def transcribe_project(
         )
         for item in sorted(segments_all, key=lambda item: (item["start"], item["end"]))
     ]
+    source_identity = str(source_fp.get("sha256") or canonical_hash(source_fp))
+    glossary_corrections = apply_glossary_corrections(
+        final_segments,
+        glossary_data["corrections"],
+        source_identity=source_identity,
+    )
     edit_map_path = root / "04_ROUGHCUT" / "edit_map.json"
     boundaries: list[float] = []
     if edit_map_path.is_file():
@@ -1212,6 +1224,9 @@ def transcribe_project(
             else "non-production runtime; manual validation required"
         ),
     }
+    if glossary_corrections:
+        metadata["glossary_correction_count"] = len(glossary_corrections)
+        metadata["glossary_correction_rule_count"] = len(glossary_data["corrections"])
     artifacts = write_transcript_artifacts(
         output_dir,
         final_segments,
@@ -1219,6 +1234,7 @@ def transcribe_project(
         metadata,
         boundaries,
         transcript_name=transcript_name,
+        glossary_corrections=glossary_corrections if glossary_corrections else None,
     )
     checkpoint.data["transcription"] = {
         "status": "completed",

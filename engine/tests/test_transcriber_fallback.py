@@ -65,7 +65,7 @@ def test_macos_cpu_transcription_is_allowed_without_non_windows_override(
     _write_test_audio(project / "05_AUDIO" / "roughcut_voice.wav")
 
     class FakeWhisperModel:
-        def __init__(self, _name: str, *, device: str, compute_type: str):
+        def __init__(self, _name: str, *, device: str, compute_type: str, **_options: object):
             assert device == "cpu"
             assert compute_type == "int8"
 
@@ -100,7 +100,7 @@ def test_cuda_compatibility_failure_tries_next_configured_model(
     calls: list[tuple[str, str, str]] = []
 
     class FakeWhisperModel:
-        def __init__(self, name: str, device: str, compute_type: str):
+        def __init__(self, name: str, device: str, compute_type: str, **_options: object):
             calls.append((name, device, compute_type))
             if failure_stage == "load" and name == "large-v3":
                 raise RuntimeError("cuDNN compatibility failure")
@@ -143,7 +143,7 @@ def test_unsupported_cuda_precision_retries_with_int8(
     calls: list[tuple[str, str]] = []
 
     class FakeWhisperModel:
-        def __init__(self, name: str, device: str, compute_type: str):
+        def __init__(self, name: str, device: str, compute_type: str, **_options: object):
             calls.append((name, compute_type))
             if compute_type != "int8":
                 raise RuntimeError("unsupported CUDA compute type")
