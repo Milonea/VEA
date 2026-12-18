@@ -36,7 +36,8 @@ Tauri를 다시 검토할 조건: (a) Qt Multimedia의 프레임 단위 탐색·
 | `engine/src/vea/studio_bridge.py` | 실험용 stdio JSON-RPC 브리지(`python -m vea.studio_bridge`). `bridge.hello/ping/shutdown`, `media.probe`, `media.waveform`(진행률 스트리밍·취소), `job.simulate`, `job.cancel` | CI |
 | `engine/tests/test_studio_bridge.py` | 프레이밍, 오류 코드, 진행률 순서, stdout 오염 차단, 실제 파이프 취소, 한글 경로 파형·원본 불변 | CI |
 | `spikes/gui-01/tauri/src/bridge-client.js` | Tauri 웹뷰와 Node가 함께 쓰는 전송 중립 클라이언트 | CI(`npm test`) |
-| `spikes/gui-01/tests/bridge-client.test.mjs` | Node가 실제 Python 브리지를 띄워 클라이언트를 검사 | CI(`npm test`) |
+| `spikes/gui-01/tauri/src/waveform-session.js` | 파형 요청 세션. 계산 중 새 미디어를 열면 이전 요청을 취소하고, 가장 최근 요청만 파형·진행률·취소 대상을 갱신 | CI(`npm test`) |
+| `spikes/gui-01/tests/bridge-client.test.mjs` | Node가 실제 Python 브리지를 띄워 클라이언트와 파형 세션(두 파일 연달아 열기)을 검사 | CI(`npm test`) |
 | `spikes/gui-01/tauri/` | Tauri 2 + React/TS PoC(파형·영상·진행률·취소·다크 테마·한/영 전환) | `tsc --noEmit`·`vite build` 실측, Rust 셸 검증 대기 |
 | `spikes/gui-01/pyside6/vea_studio_poc.py` | PySide6 PoC(같은 기능 + `--smoke` 헤드리스 자체 검사) | 실측(offscreen) |
 
@@ -136,7 +137,11 @@ PySide6 PoC(저장소 밖 가상환경에 `PySide6`와 `-e ./engine` 설치):
 QT_QPA_PLATFORM=offscreen python spikes/gui-01/pyside6/vea_studio_poc.py --smoke
 ```
 
-마지막 실측 결과(offscreen): `bridge_ready_ms` 47.0, `hello_rtt_ms` 3.18, 20초 클립 파형 2,000 구간 요청에 142.9 ms(1,980 구간 반환), 두 번째 오디오 스트림 파형 성공, 취소 코드 -32800, `media_status` `LoadedMedia`, 오디오 트랙 `["voice", "game"]`, 활성 트랙 1로 전환, 영어 전환 후 창 제목 `VEA Studio spike`, 렌더 1280×800, 브리지 종료 코드 0, 프로토콜 오류 0건.
+`--smoke`는 다음 검사가 모두 통과해야 종료 코드 0이고, 하나라도 실패하면 실패한 검사 이름을 출력하고 1로 끝납니다: 파형, 두 번째 오디오 스트림 파형 추출, 플레이어 오디오 트랙 목록(`voice`, `game`), 플레이어 트랙 전환(활성 트랙 1), 파형 계산 중 두 번째 파일 열기 경합, 취소(-32800), 프로토콜 오류 0건, 브리지 종료 코드 0, 시간 초과 없음.
+
+경합 검사는 20초 클립의 파형을 요청한 직후 7초 클립을 엽니다. 두 GUI 모두 새 미디어를 열 때 진행 중인 요청을 취소하고, 요청 id가 현재 작업과 같은 응답만 파형·상태·취소 대상을 바꿉니다. 이전 요청이 끝났을 때 취소 대상이 여전히 두 번째 요청이고, 최종 파형 길이가 7초이면 통과입니다. 이 보호 조건을 일부러 없앤 사본으로 돌리면 PySide6 `--smoke`는 `superseded_request_race` 실패와 종료 코드 1, Node 테스트는 해당 테스트 실패로 끝나는 것을 확인했습니다(실측).
+
+마지막 실측 결과(offscreen): `bridge_ready_ms` 47.0, `hello_rtt_ms` 3.18, 20초 클립 파형 2,000 구간 요청에 142.9 ms(1,980 구간 반환), 두 번째 오디오 스트림 파형 성공, 경합 검사 통과(이전 요청 -32800, 최종 파형 7.0초), 취소 코드 -32800, `media_status` `LoadedMedia`, 오디오 트랙 `["voice", "game"]`, 활성 트랙 1로 전환, 영어 전환 후 창 제목 `VEA Studio spike`, 렌더 1280×800, 브리지 종료 코드 0, 프로토콜 오류 0건.
 
 Tauri PoC(저장소 밖 복사본에서 실행 권장):
 

@@ -4,7 +4,7 @@ VEA Studio 데스크톱 호스트 후보(Tauri + React/TS, PySide6)를 같은 Py
 
 | 경로 | 내용 | 저장소 검사 |
 | --- | --- | --- |
-| `tests/bridge-client.test.mjs` | 실제 브리지를 띄워 공유 클라이언트를 검사 | `npm test`에 포함 |
+| `tests/bridge-client.test.mjs` | 실제 브리지를 띄워 공유 클라이언트와 파형 세션(두 파일 연달아 열기)을 검사 | `npm test`에 포함 |
 | `tauri/` | Tauri 2 + React/TS PoC. 의존성은 저장소 빌드에 포함하지 않음 | 없음(`npm run build`는 수동) |
 | `pyside6/vea_studio_poc.py` | PySide6 PoC와 `--smoke` 헤드리스 자체 검사 | 없음(PySide6는 저장소 의존성이 아님) |
 

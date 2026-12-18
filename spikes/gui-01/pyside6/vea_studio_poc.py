@@ -219,25 +219,33 @@ class MainWindow(QMainWindow):
         if path:
             self.load_media(path)
 
-    def load_media(self, path: str, on_wave: Callable[[dict[str, Any]], None] | None = None) -> None:
+    def load_media(self, path: str, on_wave: Callable[[dict[str, Any]], None] | None = None) -> int:
+        # Opening new media supersedes any waveform still in flight: cancel it and let only the
+        # newest request (tracked by its request id) touch the waveform, status and cancel target.
+        if self.job_id is not None:
+            self.cancel_job()
         self.player.setSource(QUrl.fromLocalFile(path))
         self.progress.setValue(0)
+        self.waveform.set_peaks([], [], 0.0)
+        request: dict[str, int] = {}
 
         def done(message: dict[str, Any]) -> None:
-            self.job_id = None
-            self.relabel()
-            if "result" in message:
-                result = message["result"]
-                self.waveform.set_peaks(result["min"], result["max"], result["duration"])
-            elif message["error"]["code"] == REQUEST_CANCELLED:
-                self.status.setText(self.tr_("cancelled"))
-            else:
-                self.status.setText(f"{self.tr_('failed')}: {message['error']['message']}")
+            if request.get("id") == self.job_id:
+                self.job_id = None
+                self.relabel()
+                if "result" in message:
+                    result = message["result"]
+                    self.waveform.set_peaks(result["min"], result["max"], result["duration"])
+                elif message["error"]["code"] == REQUEST_CANCELLED:
+                    self.status.setText(self.tr_("cancelled"))
+                else:
+                    self.status.setText(f"{self.tr_('failed')}: {message['error']['message']}")
             if on_wave:
                 on_wave(message)
 
-        self.job_id = self.bridge.request("media.waveform", {"path": path, "buckets": 2000}, done)
+        request["id"] = self.job_id = self.bridge.request("media.waveform", {"path": path, "buckets": 2000}, done)
         self.relabel()
+        return request["id"]
 
     def cancel_job(self) -> None:
         if self.job_id is not None:
@@ -261,6 +269,12 @@ def run_smoke(app: QApplication, window: MainWindow, bridge: BridgeProcess, work
          "-c:a", "aac", "-metadata:s:a:0", "title=voice", "-metadata:s:a:1", "title=game", str(clip)],
         check=True,
     )
+    # A second, shorter clip opened while the first waveform is still in flight.
+    second = workdir / "두 번째 클립.m4a"
+    subprocess.run(
+        [ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "sine=frequency=550:duration=7", "-c:a", "aac", str(second)],
+        check=True,
+    )
     metrics: dict[str, Any] = {"pyside6": PySide6.__version__, "qt": qVersion()}
     started = time.monotonic()
     state: dict[str, Any] = {"progress_events": 0}
@@ -274,8 +288,41 @@ def run_smoke(app: QApplication, window: MainWindow, bridge: BridgeProcess, work
     def step_hello(message: dict[str, Any], sent: float) -> None:
         metrics["hello_rtt_ms"] = round((time.monotonic() - sent) * 1000, 2)
         metrics["engine_python"] = message["result"]["python"]
-        wave_started = time.monotonic()
-        window.load_media(str(clip), lambda m: step_wave(m, wave_started))
+        step_race()
+
+    def step_race() -> None:
+        # Open the 20 s clip, then the 7 s clip before the first waveform returns. Only the
+        # newest request may set the waveform and remain the cancel target.
+        race: dict[str, Any] = {"pending": 2}
+
+        def settle() -> None:
+            race["pending"] -= 1
+            if race["pending"] == 0:
+                metrics["race_final_waveform_duration"] = round(window.waveform.duration, 2)
+                metrics["race_ok"] = bool(
+                    race["ids_distinct"] and race["cancel_target_ok"] and race["stale_ignored"]
+                    and race["latest_applied"] and abs(window.waveform.duration - 7.0) < 0.5
+                    and window.job_id is None
+                )
+                wave_started = time.monotonic()
+                window.load_media(str(clip), lambda m: step_wave(m, wave_started))
+
+        def stale(message: dict[str, Any]) -> None:
+            metrics["race_stale_outcome"] = "result" if "result" in message else message["error"]["code"]
+            # While the newer request is still running it must stay the cancel target.
+            expected_target = None if race.get("b_done") else race["b"]
+            race["stale_ignored"] = abs(window.waveform.duration - 20.0) > 1.0 and window.job_id == expected_target
+            settle()
+
+        def latest(message: dict[str, Any]) -> None:
+            race["b_done"] = True
+            race["latest_applied"] = "result" in message and abs(window.waveform.duration - 7.0) < 0.5
+            settle()
+
+        race["a"] = window.load_media(str(clip), stale)
+        race["b"] = window.load_media(str(second), latest)
+        race["ids_distinct"] = race["a"] != race["b"]
+        race["cancel_target_ok"] = window.job_id == race["b"]
 
     def step_wave(message: dict[str, Any], wave_started: float) -> None:
         metrics["waveform_ok"] = "result" in message
@@ -285,7 +332,7 @@ def run_smoke(app: QApplication, window: MainWindow, bridge: BridgeProcess, work
         bridge.request("media.waveform", {"path": str(clip), "buckets": 500, "audio_stream": 1}, step_second_stream)
 
     def step_second_stream(message: dict[str, Any]) -> None:
-        metrics["second_stream_waveform_ok"] = "result" in message
+        metrics["second_stream_waveform_ok"] = "result" in message and len(message["result"]["min"]) > 0
         job = bridge.request("job.simulate", {"steps": 100000, "interval_ms": 5}, step_cancelled)
         QTimer.singleShot(150, lambda: bridge.request("job.cancel", {"id": job}, lambda _m: None))
 
@@ -333,8 +380,20 @@ def main() -> int:
         metrics["window_startup_ms"] = startup_ms
         metrics["platform"] = os.environ.get("QT_QPA_PLATFORM", "native")
         print(json.dumps(metrics, ensure_ascii=False, indent=2))
-        ok = metrics.get("waveform_ok") and metrics.get("cancel_code") == REQUEST_CANCELLED and metrics.get("bridge_exit") == 0
-        return 0 if ok and not metrics.get("timeout") else 1
+        checks = {
+            "waveform": metrics.get("waveform_ok") is True,
+            "second_audio_stream_waveform": metrics.get("second_stream_waveform_ok") is True,
+            "player_audio_tracks": metrics.get("player_audio_tracks") == ["voice", "game"],
+            "player_track_switch": metrics.get("player_active_audio_track") == 1,
+            "superseded_request_race": metrics.get("race_ok") is True,
+            "cancel": metrics.get("cancel_code") == REQUEST_CANCELLED,
+            "protocol_errors": metrics.get("protocol_errors") == [],
+            "bridge_exit": metrics.get("bridge_exit") == 0,
+            "no_timeout": not metrics.get("timeout"),
+        }
+        failed = sorted(name for name, passed in checks.items() if not passed)
+        print(json.dumps({"smoke": "PASS" if not failed else "FAIL", "failed_checks": failed}, ensure_ascii=False))
+        return 0 if not failed else 1
     bridge.start()
     return app.exec()
 

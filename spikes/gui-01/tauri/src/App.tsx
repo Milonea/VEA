@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { BridgeClient } from "./bridge-client.js";
-import { REQUEST_CANCELLED } from "./bridge-client.js";
 import { startBridge } from "./bridge-transport";
+import { WaveformSession } from "./waveform-session.js";
 import { t, type Lang } from "./i18n";
 
 type Waveform = { min: number[]; max: number[]; duration: number };
@@ -30,12 +29,12 @@ function drawWaveform(canvas: HTMLCanvasElement, wave: Waveform | null, playhead
 
 export function App() {
   const [lang, setLang] = useState<Lang>("ko");
-  const [client, setClient] = useState<BridgeClient | null>(null);
   const [status, setStatus] = useState("");
   const [mediaPath, setMediaPath] = useState<string | null>(null);
   const [wave, setWave] = useState<Waveform | null>(null);
   const [progress, setProgress] = useState(0);
   const [jobId, setJobId] = useState<number | null>(null);
+  const [session, setSession] = useState<WaveformSession<Waveform> | null>(null);
   const [playhead, setPlayhead] = useState(0);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -48,7 +47,15 @@ export function App() {
         return;
       }
       const ready = await bridge.ready;
-      setClient(bridge);
+      setSession(
+        new WaveformSession<Waveform>(bridge, {
+          onWave: setWave,
+          onProgress: setProgress,
+          onJobChange: setJobId,
+          onStatus: (kind, error) =>
+            setStatus(kind === "cancelled" ? t(lang, "cancelled") : `${t(lang, "failed")}: ${error.message}`),
+        }),
+      );
       setStatus(`${t(lang, "connected")} · ${ready.protocol} · engine ${ready.engine_version}`);
     });
     return () => {
@@ -63,30 +70,21 @@ export function App() {
   }, [wave, playhead]);
 
   async function openMedia() {
-    if (!client) return;
+    if (!session) return;
     const picked = await open({ multiple: false, filters: [{ name: "Media", extensions: ["mp4", "mov", "mkv", "m4a", "wav"] }] });
     if (typeof picked !== "string") return;
     setMediaPath(picked);
-    setWave(null);
-    setProgress(0);
-    const job = client.start<Waveform>("media.waveform", { path: picked, buckets: 2000 }, { onProgress: setProgress });
-    setJobId(job.id);
-    try {
-      setWave(await job.promise);
-    } catch (error) {
-      const code = (error as { code?: number }).code;
-      setStatus(code === REQUEST_CANCELLED ? t(lang, "cancelled") : `${t(lang, "failed")}: ${(error as Error).message}`);
-    } finally {
-      setJobId(null);
-    }
+    // Opening while a waveform is running supersedes it: only the newest request
+    // updates the waveform, progress and cancel target (see waveform-session.js).
+    await session.open(picked);
   }
 
   return (
     <div className="app">
       <div className="toolbar">
         <strong>{t(lang, "title")}</strong>
-        <button onClick={openMedia} disabled={!client || jobId !== null}>{t(lang, "open")}</button>
-        <button onClick={() => jobId !== null && client?.cancel(jobId)} disabled={jobId === null}>{t(lang, "cancel")}</button>
+        <button onClick={openMedia} disabled={!session}>{t(lang, "open")}</button>
+        <button onClick={() => void session?.cancel()} disabled={jobId === null}>{t(lang, "cancel")}</button>
         <button onClick={() => setLang(lang === "ko" ? "en" : "ko")}>{t(lang, "language")}</button>
         <span className="status">{status}</span>
       </div>
