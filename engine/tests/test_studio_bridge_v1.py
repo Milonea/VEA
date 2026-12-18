@@ -71,14 +71,31 @@ def _req(request_id, method, **params) -> dict:
     return message
 
 
-def _run_inprocess(*messages: object, wait: float = 0.0) -> list[dict]:
+def _run_inprocess(*messages: object, wait: float = 0.0, sequential: bool = False) -> list[dict]:
+    """Feed ``messages`` to an in-process bridge.
+
+    ``sequential=True`` sends the next line only after the previous request was
+    answered, like a host awaiting each call, so request acceptance order (and
+    the epoch captured with it) never depends on worker-thread timing.
+    """
     lines = [(json.dumps(item).encode("utf-8") if not isinstance(item, bytes) else item) + b"\n" for item in messages]
+    ids = [item.get("id") if isinstance(item, dict) else None for item in messages]
     out = io.BytesIO()
 
+    def answered(request_id) -> bool:
+        return any(frame.get("id") == request_id and ("result" in frame or "error" in frame)
+                   for frame in _frames(out.getvalue()))
+
     def stdin():
-        for line in lines:
+        for line, request_id in zip(lines, ids):
             yield line
-            time.sleep(0.02)  # let worker-thread calls answer in order, like a live host
+            if sequential and request_id is not None:
+                deadline = time.monotonic() + 30
+                while not answered(request_id):
+                    assert time.monotonic() < deadline, f"no response to request {request_id}"
+                    time.sleep(0.005)
+            else:
+                time.sleep(0.02)  # let worker-thread calls answer in order, like a live host
         if wait:
             time.sleep(wait)
 
@@ -162,6 +179,7 @@ def test_project_create_open_epochs_and_stale_requests(tmp_path: Path) -> None:
         _req(5, "project.status", expect_project_epoch=2),
         _req(6, "project.open", project_dir=str(first)),
         _req(7, "checkpoint.list"),
+        sequential=True,
     )
     by_id = _by_id(frames)
     assert by_id[1]["result"]["project_epoch"] == 1
@@ -177,6 +195,29 @@ def test_project_create_open_epochs_and_stale_requests(tmp_path: Path) -> None:
     assert by_id[6]["result"]["project_epoch"] == 3
     assert by_id[7]["result"]["readable"] is False and by_id[7]["result"]["stages"] == []
     assert not (first / "checkpoint.json").exists()  # listing never writes
+
+
+def test_concurrent_project_create_for_one_folder_creates_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Two overlapping creates for one folder: one project, one PROJECT_EXISTS, no rewrite."""
+    target = tmp_path / "동시 생성"
+    real_initialize = studio_bridge_methods.initialize_project
+
+    def slow_initialize(*args, **kwargs):
+        time.sleep(0.3)  # a slow disk: the second create arrives while the first still writes
+        return real_initialize(*args, **kwargs)
+
+    monkeypatch.setattr(studio_bridge_methods, "initialize_project", slow_initialize)
+    frames = _run_inprocess(
+        _req(1, "project.create", project_dir=str(target), title="첫 생성"),
+        _req(2, "project.create", project_dir=str(target), title="둘째 생성"),
+        wait=1.0,
+    )
+    by_id = _by_id(frames)
+    assert by_id[1]["result"]["project"]["title"] == "첫 생성"
+    assert by_id[2]["error"]["data"]["error_code"] == "PROJECT_EXISTS"
+    metadata = json.loads((target / "project.json").read_text(encoding="utf-8"))
+    assert metadata["title"] == "첫 생성"
+    assert metadata["project_id"] == by_id[1]["result"]["project"]["project_id"]
 
 
 def test_delayed_call_keeps_the_project_open_at_acceptance(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
