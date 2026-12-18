@@ -341,6 +341,39 @@ def test_partial_repeat_whose_words_lie_after_overrun_is_kept() -> None:
     assert merged[1] == head
 
 
+def test_partial_repeat_without_word_times_is_kept() -> None:
+    # Review (a): no word times, so the repeated part cannot be tied to the overrun.
+    head = _seg(300.0, 304.0, " 잡으러 갑니다 그리고 상점에 들릅니다.")
+    merged, changed = merge_chunk_boundary_segments(
+        [(0.0, 300.0, [_seg(296.0, 302.0, " 오늘은 보스를 잡으러 갑니다")]), (300.0, 600.0, [head])]
+    )
+    assert changed == 0
+    assert merged[1] == head
+    assert "words" not in merged[1]
+
+
+def test_partial_repeat_ending_inside_a_word_is_kept() -> None:
+    # Review (b): the match "갑니다그리" ends inside the word "그리고".
+    head = _seg(300.0, 304.0, " 갑니다 그리고 상점에 들릅니다.", words=True)
+    merged, changed = merge_chunk_boundary_segments(
+        [(0.0, 300.0, [_seg(296.0, 304.0, " 보스를 잡으러 갑니다 그리")]), (300.0, 600.0, [head])]
+    )
+    assert changed == 0
+    assert merged[1] == head
+    assert merged[1]["text"] == " 갑니다 그리고 상점에 들릅니다."
+    assert [word["word"].strip() for word in merged[1]["words"]] == ["갑니다", "그리고", "상점에", "들릅니다."]
+
+
+def test_partial_repeat_ending_inside_first_word_is_kept() -> None:
+    # Match "잡으러" is only part of the first word "잡으러가다".
+    head = _seg(300.0, 304.0, " 잡으러가다 간다.", words=True)
+    merged, changed = merge_chunk_boundary_segments(
+        [(0.0, 300.0, [_seg(296.0, 304.0, " 보스를 잡으러")]), (300.0, 600.0, [head])]
+    )
+    assert changed == 0
+    assert merged[1] == head
+
+
 def test_empty_chunk_and_single_chunk_pass_through() -> None:
     only = [_seg(0.0, 1.0, " 하나")]
     assert merge_chunk_boundary_segments([(0.0, 60.0, only)]) == (only, 0)

@@ -757,28 +757,41 @@ def _drop_leading_key_chars(text: str, count: int) -> str:
 def _trim_boundary_head(
     segment: dict[str, Any], count: int, not_before: float, heard_until: float
 ) -> dict[str, Any] | None:
-    """Remove the first ``count`` letters of ``segment``; None if its words disagree.
+    """Remove the first ``count`` letters of ``segment``, or return None.
 
-    With word times, every removed word must lie in the time the previous
-    chunk already heard (up to ``heard_until``); otherwise nothing is removed.
+    The repeated prefix is cut only when it is exactly a run of whole words
+    with times, and every one of those words ends inside the time the previous
+    chunk already heard (up to ``heard_until``). Without word times, or when
+    the match ends inside a word, nothing is removed.
     """
+    words = segment.get("words")
+    if not isinstance(words, list) or not words:
+        return None
+    head_key = _boundary_text_key(str(segment.get("text", "")))
+    removed_key = ""
+    removed = 0
+    for word in words:
+        if len(removed_key) >= count:
+            break
+        if not isinstance(word, dict):
+            return None
+        try:
+            word_end = float(word["end"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if word_end > heard_until + _BOUNDARY_TIME_SLACK_SECONDS:
+            return None
+        removed_key += _boundary_text_key(str(word.get("word", "")))
+        removed += 1
+    # The removed words must spell exactly the matched prefix: whole words only.
+    if len(removed_key) != count or removed_key != head_key[:count]:
+        return None
+    kept = words[removed:]
     trimmed = dict(segment)
     trimmed["text"] = _drop_leading_key_chars(str(segment.get("text", "")), count)
-    words = segment.get("words")
-    if isinstance(words, list) and words:
-        kept: list[dict[str, Any]] = []
-        consumed = 0
-        for word in words:
-            size = len(_boundary_text_key(str(word.get("word", ""))))
-            if not kept and consumed + size <= count:
-                if float(word["end"]) > heard_until + _BOUNDARY_TIME_SLACK_SECONDS:
-                    return None
-                consumed += size
-                continue
-            kept.append(word)
-        trimmed["words"] = kept or None
-        if kept:
-            trimmed["start"] = max(float(trimmed["start"]), float(kept[0]["start"]))
+    trimmed["words"] = kept or None
+    if kept:
+        trimmed["start"] = max(float(trimmed["start"]), float(kept[0]["start"]))
     trimmed["start"] = min(max(float(trimmed["start"]), not_before), float(trimmed["end"]))
     return trimmed
 
