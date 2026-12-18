@@ -30,7 +30,7 @@
 
 - 라이선스: GNU Lesser General Public License v2.1 or later (macOS wheel의 `avcodec_license()` 확인)
 - 저작권: Copyright (c) the FFmpeg developers
-- 소스 입수: <https://ffmpeg.org/download.html>(n9.0.2)
+- 소스 입수: **확인 대기**(감사 V8). 배포 바이너리와 정확히 대응하는 소스·변경분·빌드 구성과 그 입수 방법을 확인한 뒤 적습니다. FFmpeg 일반 다운로드 페이지는 대응 소스로 쓰지 않습니다.
 - 검증 대기: V2(Windows wheel 구성)
 
 ## 3. 음성 인식(전사) 엔진 — 전사 포함 판매본
@@ -75,7 +75,7 @@
 
 ## 4. FFmpeg / FFprobe 실행 파일 — 동봉 여부 결정 대기
 
-- 동봉하는 경우: LGPL 전용 구성(`--enable-gpl`·`--enable-nonfree` 없음)으로 빌드하고 이 자리에 버전, `ffmpeg -version`의 configuration, LGPL 원문, 소스 입수 방법을 적습니다.
+- 동봉하는 경우: LGPL 전용 구성(`--enable-gpl`·`--enable-nonfree` 없음)으로 빌드하고 이 자리에 버전, `ffmpeg -version`의 configuration, LGPL 원문, 그 바이너리와 정확히 대응하는 소스·변경분·빌드 구성의 입수 방법을 적습니다(확인 대기, 감사 V8). 재빌드한 PyAV의 FFmpeg도 같은 기준입니다.
 - 동봉하지 않는 경우: 사용자 설치 FFmpeg를 PATH에서 찾는다는 안내만 둡니다(결정 대기 D3).
 - 코덱 특허는 이 고지와 별개입니다(검증 대기 V5).
 
@@ -83,13 +83,14 @@
 
 | 구성 요소 | 버전 | 동봉 파일 | 라이선스 |
 | --- | --- | --- | --- |
-| NVIDIA CUDA Runtime | 12.9.79 | `cudart64_12.dll` | NVIDIA Software License Agreement + CUDA Toolkit Supplement(Attachment A 재배포 허용 파일) |
-| NVIDIA cuBLAS | 12.9.1.4 | `cublas64_12.dll`, `cublasLt64_12.dll` | 같음 |
+| NVIDIA CUDA Runtime | 12.9.79 | `cudart64_12.dll` | NVIDIA Software License Agreement + CUDA Toolkit Supplement. Attachment A 재배포 허용 대상인지 **확인 대기**(감사 V9) |
+| NVIDIA cuBLAS | 12.9.1.4 | `cublas64_12.dll`, `cublasLt64_12.dll` | 같음. Attachment A 대응 **확인 대기**(감사 V9) |
 | NVIDIA cuDNN(CTranslate2 동봉) | 9 | `cudnn64_9.dll` | 검증 대기 V1 |
 | Intel OpenMP 런타임(CTranslate2 동봉) | — | `libiomp5md.dll` | 검증 대기 V1 |
 
-- 고지 문구: "This software contains NVIDIA CUDA Runtime and cuBLAS libraries, Copyright (c) NVIDIA Corporation. Use is subject to the NVIDIA Software License Agreement." (초안 문구, 원문 `License.txt` 동봉)
+- 고지 문구: "This software contains NVIDIA CUDA Runtime and cuBLAS libraries, Copyright (c) NVIDIA Corporation. Use is subject to the NVIDIA Software License Agreement." (초안 문구, 원문 `License.txt` 동봉. 파일 대응 확인(감사 V9) 전에는 사용하지 않음)
 - `nvblas64_12.dll`은 재배포 허용 목록에 없으므로 동봉하지 않습니다.
+- Attachment A는 `cudart.dll`·`cublas.dll`·`cublasLt.dll`로 적고 있어, 위 실제 파일 이름이 여기에 해당한다는 것은 아직 추정입니다. 판매 빌드 wheel의 `License.txt` 원문과 파일 대응을 확인하기 전에는 이 항목을 재배포 허용으로 확정하지 않습니다.
 
 ## 6. 패키징 도구
 

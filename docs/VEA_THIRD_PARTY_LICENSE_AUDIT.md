@@ -26,7 +26,7 @@
 | F3 | PySide6 6.12.1 계열 wheel의 라이선스 메타데이터는 `LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only`입니다. wheel 안에 **LGPL 원문 파일이 없습니다**(macOS wheel에는 라이선스 파일 0개, Windows Essentials wheel에는 `LicenseRef-Qt-Commercial.txt`만 있음) | 확인(wheel) | LGPLv3·GPLv3 원문을 판매본에 직접 넣어야 합니다 |
 | F4 | `pip install PySide6` 메타 패키지는 Essentials 외에 Addons·WebEngine·Pdf까지 끌어옵니다. Qt Multimedia는 **Addons**에 있고, Addons 안에 Qt용 FFmpeg(`libavcodec` 63, "LGPL version 2.1 or later", `--enable-gpl` 없음)가 들어 있습니다 | 확인(wheel, macOS) | Studio는 `PySide6_Essentials` + `PySide6_Addons`만 고정하고, GPL 전용 Qt 모듈은 번들에서 제외해야 합니다 |
 | F5 | PyInstaller 6.22.3은 GPL-2.0-or-later + **Bootloader Exception**입니다. 부트로더·`PyInstaller/loader`를 결합 실행 파일에 넣어 제한 없이 배포할 수 있다고 원문에 적혀 있고, 실행 시 hook은 Apache-2.0입니다 | 확인(wheel `COPYING.txt`) | 독점 Studio 번들에 쓸 수 있습니다. PyInstaller 자체를 수정·재배포할 때만 GPL이 적용됩니다 |
-| F6 | `nvidia-cublas-cu12` 12.9.1.4·`nvidia-cuda-runtime-cu12` 12.9.79는 NVIDIA 독점 EULA(같은 1,568줄 `License.txt`)입니다. 재배포 가능 파일은 Attachment A에 나열된 것뿐이고(CUDA Runtime `cudart.dll`, CUDA BLAS `cublas.dll`·`cublasLt.dll`), "material additional functionality", NVIDIA GPU 시스템 전용, 수정 금지 등의 조건이 붙습니다 | 확인(wheel) | Windows CUDA 판매본은 Attachment A 파일만 넣고(`nvblas64_12.dll`은 목록에 없음) EULA 조건을 Studio EULA에 반영해야 합니다 |
+| F6 | `nvidia-cublas-cu12` 12.9.1.4·`nvidia-cuda-runtime-cu12` 12.9.79는 NVIDIA 독점 EULA(같은 1,568줄 `License.txt`)입니다. 재배포 가능 파일은 Attachment A에 나열된 것뿐이고(CUDA Runtime `cudart.dll`, CUDA BLAS `cublas.dll`·`cublasLt.dll`), "material additional functionality", NVIDIA GPU 시스템 전용, 수정 금지 등의 조건이 붙습니다 | 확인(wheel) | Windows CUDA 판매본은 Attachment A 파일만 넣고(`nvblas64_12.dll`은 목록에 없음) EULA 조건을 Studio EULA에 반영해야 합니다. 실제 DLL 이름(`cudart64_12.dll` 등)이 Attachment A 항목에 대응하는지는 추정이라 판매 전 확인합니다(V9) |
 | F7 | CTranslate2 4.9.3 Windows wheel은 `cudnn64_9.dll`(cuDNN)과 `libiomp5md.dll`(Intel OpenMP)을 **함께 싣고 있지만, 이 둘의 라이선스 파일이 wheel에 없습니다.** CTranslate2 자체는 MIT입니다 | 확인(wheel)·확인(원문) | cuDNN·Intel OpenMP 재배포 조건을 별도로 확인해야 합니다(검증 대기) |
 | F8 | Pretendard v1.3.9는 SIL OFL 1.1이며, Reserved Font Name `Pretendard`(및 Source·Inter·M PLUS 1)가 지정돼 있습니다 | 확인(원문) | 앱에 동봉 가능. 단독 판매 금지, 고지 동봉, **자체 서브셋·수정본은 이름 `Pretendard`를 쓸 수 없음** |
 | F9 | Tauri는 `Apache-2.0` + `MIT`(이중) 선언입니다. Rust crate·npm 전이 의존성은 lockfile이 없어 해석하지 않았습니다 | 확인(원문 `LICENSE.spdx`) | 대안 유지 시 `cargo-about` 등으로 전이 의존성 고지를 별도로 만들어야 합니다(검증 대기) |
@@ -165,7 +165,7 @@
 
 1. 판매본용 PyAV는 GPL 외부 코덱 없이(`--enable-gpl`·`libx264`·`libx265` 없이) 직접 빌드한 wheel을 씁니다. 빌드 구성 문자열과 `avcodec_license()` 결과를 빌드 산출물로 남깁니다.
 2. FFmpeg·FFprobe 실행 파일을 동봉한다면 같은 기준(LGPL 전용, nonfree 없음)으로 빌드하고 `-version`·`-L` 출력을 기록합니다. 동봉하지 않으면 사용자 설치 안내를 둡니다.
-3. LGPL FFmpeg를 동봉하면 해당 버전 소스(또는 소스 입수 방법)와 LGPL 원문을 고지합니다.
+3. LGPL FFmpeg를 동봉하면 LGPL 원문과 함께, 배포하는 바이너리와 **정확히 대응하는** 소스·적용한 변경분(패치)·빌드 구성(configure 옵션, 외부 라이브러리 버전)과 그 입수 방법을 고지합니다. FFmpeg 공식 LGPL 체크리스트(<https://ffmpeg.org/legal.html>)가 요구하는 수준이며, 단순히 같은 버전 번호의 공식 tarball 링크로는 부족할 수 있습니다(빌드 쪽이 패치를 적용했을 수 있음). 대상은 세 가지로 따로 확인합니다: (a) `PySide6_Addons`에 동봉된 Qt용 FFmpeg(n9.0.2, Qt가 빌드), (b) 판매본용으로 다시 빌드할 PyAV의 FFmpeg, (c) 별도로 동봉할 수 있는 `ffmpeg`·`ffprobe` 실행 파일. 이번 감사에서는 셋 다 대응 소스를 확인하지 않았습니다(V8).
 4. H.264·HEVC·AAC 등 **코덱 특허**는 저작권 라이선스와 별개입니다. 디코딩만 하더라도 판매 지역별 특허 검토가 필요합니다(검증 대기). NVIDIA EULA 2.4절도 코덱 관련 제3자 라이선스 취득은 사용자 책임이라고 적습니다(확인(wheel)).
 
 ### 5.3 faster-whisper / CTranslate2 / onnxruntime / CUDA 런타임
@@ -179,7 +179,7 @@
 | CTranslate2 동봉 `libiomp5md.dll`(Windows) | Intel OpenMP 런타임 라이선스(추정) | wheel에 라이선스 파일 없음(확인) | **검증 대기** | |
 | onnxruntime 1.32.0 | MIT, Copyright (c) Microsoft Corporation | 확인(wheel `LICENSE`) | 고지 + `ThirdPartyNotices.txt`(6,325줄) 동봉 | |
 | tokenizers 0.23.3, huggingface_hub 2.8.0 | Apache-2.0 | 확인(wheel `METADATA`) | 라이선스 사본, NOTICE 파일이 있으면 유지 | |
-| NVIDIA CUDA Runtime 12.9.79, cuBLAS 12.9.1.4 | NVIDIA 독점 EULA(SDK 계약 + CUDA Toolkit 보충) | 확인(wheel `License.txt`, 두 패키지 동일 파일) | 1.1.2절 배포 요건(애플리케이션에 실질적 추가 기능, 배포분은 그 애플리케이션만 접근, EULA와 일관된 배포 조건), 2.1절 NVIDIA GPU 시스템용, 2.6절 Attachment A 파일만 재배포 | Attachment A는 `cudart.dll`·`cublas.dll`·`cublasLt.dll` 이름으로 적음. 실제 파일은 `cudart64_12.dll`·`cublas64_12.dll`·`cublasLt64_12.dll`이며 같은 구성 요소로 보는 것은 추정. `nvblas64_12.dll`은 목록에 없으므로 동봉하지 않음 |
+| NVIDIA CUDA Runtime 12.9.79, cuBLAS 12.9.1.4 | NVIDIA 독점 EULA(SDK 계약 + CUDA Toolkit 보충) | 확인(wheel `License.txt`, 두 패키지 동일 파일) | 1.1.2절 배포 요건(애플리케이션에 실질적 추가 기능, 배포분은 그 애플리케이션만 접근, EULA와 일관된 배포 조건), 2.1절 NVIDIA GPU 시스템용, 2.6절 Attachment A 파일만 재배포 | Attachment A는 `cudart.dll`·`cublas.dll`·`cublasLt.dll` 이름으로 적음. 실제 파일은 `cudart64_12.dll`·`cublas64_12.dll`·`cublasLt64_12.dll`이며 같은 구성 요소로 보는 것은 추정(판매 전 확인: V9). `nvblas64_12.dll`은 목록에 없으므로 동봉하지 않음 |
 | Whisper 모델(Systran 변환본) | MIT | 확인(Hugging Face API 태그 `license:mit`: `Systran/faster-whisper-tiny`·`small`·`medium`·`large-v2`·`large-v3`, `Systran/faster-distil-whisper-large-v3`), 원본 `openai/whisper` 코드 MIT(확인(원문)) | 고지 | 모델은 첫 실행 다운로드라 판매본에 동봉하지 않으면 다운로드 화면·고지에 표시 |
 | `turbo`/`large-v3-turbo` 모델 | MIT | 확인(Hugging Face API): faster-whisper 1.2.1이 가리키는 `mobiuslabsgmbh/faster-whisper-large-v3-turbo`는 현재 `dropbox-dash/faster-whisper-large-v3-turbo`로 넘겨지고 태그는 `license:mit` | 고지 | 저장소 소유자가 바뀌었으므로 판매본은 모델 저장소와 revision을 고정할 것 |
 
@@ -222,6 +222,8 @@
 | V5 | 코덱 특허(H.264·HEVC·AAC) 판매 지역별 검토 | 검증 대기(법률) | |
 | V6 | EULA 초안이 LGPL·OFL·NVIDIA 조건과 충돌하지 않는지 | 검증 대기(법률) | |
 | V7 | Tauri 대안 유지 시 lockfile 기반 전이 의존성 고지 | 검증 대기 | |
+| V8 | FFmpeg 대응 소스·변경분·빌드 구성 기록([FFmpeg LGPL 체크리스트](https://ffmpeg.org/legal.html) 기준). 각각 따로 확인: (a) `PySide6_Addons` 동봉 Qt용 FFmpeg — Qt가 쓴 정확한 소스 태그·패치·configure와 Qt Company의 소스 제공 위치, (b) 판매본용 PyAV 재빌드 FFmpeg — 우리가 빌드하므로 소스 tarball·패치·configure·외부 라이브러리 버전을 빌드 산출물로 보관하고 판매본과 함께 제공, (c) 동봉 `ffmpeg`·`ffprobe` 실행 파일 — 같은 기준으로 보관·제공. 확인 전에는 고지에 일반 다운로드 링크를 소스 입수처로 쓰지 않음 | 검증 대기 — 확인 전 판매 빌드 불가 | |
+| V9 | NVIDIA CUDA 재배포 파일 대응: 판매본에 넣을 wheel(`nvidia-cuda-runtime-cu12` 12.9.79, `nvidia-cublas-cu12` 12.9.1.4)에 실제로 적용되는 `License.txt` 원문을 판매 빌드 버전으로 다시 확인하고, 실제 동봉 파일(`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`)이 Attachment A의 `cudart.dll`·`cublas.dll`·`cublasLt.dll` 항목에 해당하는지 확인(필요하면 NVIDIA 문의). 확인 전에는 고지에 재배포 허용으로 확정해 쓰지 않음 | 검증 대기(현재 추정) | |
 
 ## 7. 재현 방법
 
