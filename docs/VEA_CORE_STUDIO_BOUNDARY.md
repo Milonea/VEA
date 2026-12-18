@@ -269,6 +269,8 @@ Studio가 의존해도 되는 표면과 각자의 버전 규칙입니다. 이 �
 
 아래 라이선스 값은 **추정**입니다(공개 자료 기반, 이 작업에서 원문·법률 검토를 하지 않음). 판매 빌드 전에 각 패키지의 배포 파일에 들어 있는 라이선스 원문으로 확인하고 결과를 [라이선스 기록](LICENSE_PROVENANCE.md)에 남깁니다.
 
+> 2026-12-18 [의존성·제3자 라이선스 감사](VEA_THIRD_PARTY_LICENSE_AUDIT.md)(AMO-38 / DIST-03)에서 배포 wheel·공식 원문으로 이 표의 상당 부분을 확인했습니다. 특히 PyPI의 PyAV wheel에 동봉된 FFmpeg가 libx264·libx265(GPL)와 결합되어 있어 판매 빌드 차단 조건에 해당합니다. 최신 값과 확인/추정 구분은 감사 보고서와 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) 초안을 기준으로 합니다.
+
 | 구성 요소 | 라이선스(추정) | 쓰는 곳 | 판매 빌드 조건·위험 | 확인 항목 |
 | --- | --- | --- | --- | --- |
 | VEA Core | MIT(확인: root `LICENSE`, `engine/pyproject.toml`) | Core 전체, Studio 번들 | 저작권·허가 고지 포함 | `THIRD_PARTY_NOTICES`에 포함 |
