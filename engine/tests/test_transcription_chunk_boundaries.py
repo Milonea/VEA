@@ -374,6 +374,36 @@ def test_partial_repeat_ending_inside_first_word_is_kept() -> None:
     assert merged[1] == head
 
 
+def test_partial_repeat_cut_follows_length_changing_normalization() -> None:
+    # Review: "Straße" casefolds to 7 letters "strasse" but is 6 characters.
+    merged, changed = merge_chunk_boundary_segments(
+        [
+            (0.0, 300.0, [_seg(296.0, 302.0, " Wir fahren die Straße")]),
+            (300.0, 600.0, [_seg(300.0, 304.0, " Straße weiter", words=True)]),
+        ]
+    )
+    assert changed == 1
+    head = merged[1]
+    assert head["text"] == " weiter"
+    assert [word["word"] for word in head["words"]] == [" weiter"]
+    assert head["start"] == head["words"][0]["start"] == 302.0
+
+
+@pytest.mark.parametrize(
+    ("text", "count", "expected"),
+    [
+        (" Straße weiter", 7, " weiter"),
+        (" Straße weiter", 6, " e weiter"),  # "ß" -> "ss" consumed whole
+        (" Straße weiter", 5, None),  # would end inside "ß" -> "ss"
+        (" ﬁne day", 2, " ne day"),  # ligature "ﬁ" normalizes to "fi"
+        (" ﬁne day", 1, None),  # would end inside "ﬁ"
+        (" 잡으러 갑니다", 3, " 갑니다"),
+    ],
+)
+def test_drop_leading_key_chars_cut_is_exact_or_refused(text, count, expected) -> None:
+    assert transcriber._drop_leading_key_chars(text, count) == expected
+
+
 def test_empty_chunk_and_single_chunk_pass_through() -> None:
     only = [_seg(0.0, 1.0, " 하나")]
     assert merge_chunk_boundary_segments([(0.0, 60.0, only)]) == (only, 0)

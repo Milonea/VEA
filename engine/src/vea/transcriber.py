@@ -737,18 +737,27 @@ def _suffix_prefix_overlap(left: str, right: str) -> int:
     return 0
 
 
-def _drop_leading_key_chars(text: str, count: int) -> str:
-    """Remove the first ``count`` letters/digits of ``text`` and what precedes the rest."""
+def _drop_leading_key_chars(text: str, count: int) -> str | None:
+    """Remove the original characters that normalize to the first ``count`` key letters.
+
+    Normalization can change length (``ß`` casefolds to ``ss``), so the cut is
+    placed by counting each original character's normalized length, and kept
+    only if the removed part normalizes to exactly ``count`` letters and the
+    rest to exactly the remaining key. Otherwise None: nothing is removed.
+    """
+    key = _boundary_text_key(text)
     seen = 0
-    index = 0
-    for index, char in enumerate(text):
-        if seen == count:
+    index = len(text)
+    for position, char in enumerate(text):
+        if seen >= count:
+            index = position
             break
-        if _boundary_text_key(char):
-            seen += 1
-    else:
-        index = len(text)
-    rest = text[index:]
+        seen += len(_boundary_text_key(char))
+    if seen != count:
+        return None
+    removed, rest = text[:index], text[index:]
+    if _boundary_text_key(removed) != key[:count] or _boundary_text_key(rest) != key[count:]:
+        return None
     while rest and not _boundary_text_key(rest[0]):
         rest = rest[1:]
     return (" " if text.startswith(" ") else "") + rest
@@ -788,7 +797,10 @@ def _trim_boundary_head(
         return None
     kept = words[removed:]
     trimmed = dict(segment)
-    trimmed["text"] = _drop_leading_key_chars(str(segment.get("text", "")), count)
+    text = _drop_leading_key_chars(str(segment.get("text", "")), count)
+    if text is None:
+        return None
+    trimmed["text"] = text
     trimmed["words"] = kept or None
     if kept:
         trimmed["start"] = max(float(trimmed["start"]), float(kept[0]["start"]))
