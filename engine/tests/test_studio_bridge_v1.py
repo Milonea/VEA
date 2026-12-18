@@ -71,14 +71,31 @@ def _req(request_id, method, **params) -> dict:
     return message
 
 
-def _run_inprocess(*messages: object, wait: float = 0.0) -> list[dict]:
+def _run_inprocess(*messages: object, wait: float = 0.0, sequential: bool = False) -> list[dict]:
+    """Feed ``messages`` to an in-process bridge.
+
+    ``sequential=True`` sends the next line only after the previous request was
+    answered, like a host awaiting each call, so request acceptance order (and
+    the epoch captured with it) never depends on worker-thread timing.
+    """
     lines = [(json.dumps(item).encode("utf-8") if not isinstance(item, bytes) else item) + b"\n" for item in messages]
+    ids = [item.get("id") if isinstance(item, dict) else None for item in messages]
     out = io.BytesIO()
 
+    def answered(request_id) -> bool:
+        return any(frame.get("id") == request_id and ("result" in frame or "error" in frame)
+                   for frame in _frames(out.getvalue()))
+
     def stdin():
-        for line in lines:
+        for line, request_id in zip(lines, ids):
             yield line
-            time.sleep(0.02)  # let worker-thread calls answer in order, like a live host
+            if sequential and request_id is not None:
+                deadline = time.monotonic() + 30
+                while not answered(request_id):
+                    assert time.monotonic() < deadline, f"no response to request {request_id}"
+                    time.sleep(0.005)
+            else:
+                time.sleep(0.02)  # let worker-thread calls answer in order, like a live host
         if wait:
             time.sleep(wait)
 
@@ -162,6 +179,7 @@ def test_project_create_open_epochs_and_stale_requests(tmp_path: Path) -> None:
         _req(5, "project.status", expect_project_epoch=2),
         _req(6, "project.open", project_dir=str(first)),
         _req(7, "checkpoint.list"),
+        sequential=True,
     )
     by_id = _by_id(frames)
     assert by_id[1]["result"]["project_epoch"] == 1
@@ -177,6 +195,79 @@ def test_project_create_open_epochs_and_stale_requests(tmp_path: Path) -> None:
     assert by_id[6]["result"]["project_epoch"] == 3
     assert by_id[7]["result"]["readable"] is False and by_id[7]["result"]["stages"] == []
     assert not (first / "checkpoint.json").exists()  # listing never writes
+
+
+def test_concurrent_project_create_for_one_folder_creates_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Two overlapping creates for one folder: one project, one PROJECT_EXISTS, no rewrite.
+
+    Events, not sleeps, pin the overlap: the first create is held inside
+    ``initialize_project`` (past the existence check) until the second create
+    has reached the create lock. Whichever request wins, the other must get
+    PROJECT_EXISTS and the winner's metadata must stay on disk.
+    """
+    target = tmp_path / "동시 생성"
+    real_initialize = studio_bridge_methods.initialize_project
+    real_init = studio_bridge_methods.EngineMethods.__init__
+    initializing = threading.Event()  # a create passed the check and is writing
+    second_at_lock = threading.Event()  # another create is at the create lock
+    release = threading.Event()
+    initialize_calls: list[str] = []
+    arrivals: list[str] = []
+    arrivals_lock = threading.Lock()
+
+    class SpyLock:
+        def __init__(self, inner) -> None:
+            self._inner = inner
+
+        def __enter__(self):
+            with arrivals_lock:
+                arrivals.append(threading.current_thread().name)
+                if len(arrivals) == 2:
+                    second_at_lock.set()
+            return self._inner.__enter__()
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+    def spy_init(self, server) -> None:
+        real_init(self, server)
+        self._create_lock = SpyLock(self._create_lock)
+
+    def held_initialize(root, title, source=None, **kwargs):
+        initialize_calls.append(title)
+        initializing.set()
+        assert release.wait(10), "test never released the first create"
+        return real_initialize(root, title, source, **kwargs)
+
+    monkeypatch.setattr(studio_bridge_methods.EngineMethods, "__init__", spy_init)
+    monkeypatch.setattr(studio_bridge_methods, "initialize_project", held_initialize)
+    requests = [
+        _req(1, "project.create", project_dir=str(target), title="첫 생성"),
+        _req(2, "project.create", project_dir=str(target), title="둘째 생성"),
+    ]
+    out = io.BytesIO()
+    gates: list[bool] = []
+
+    def stdin():
+        yield json.dumps(requests[0]).encode("utf-8") + b"\n"
+        gates.append(initializing.wait(10))
+        yield json.dumps(requests[1]).encode("utf-8") + b"\n"
+        gates.append(second_at_lock.wait(10))
+        release.set()  # only now may the first create finish writing
+
+    assert BridgeServer(stdin(), out, log=io.StringIO()).serve() == 0
+    assert gates == [True, True], "the two creates never overlapped at the create lock"
+    by_id = _by_id(_frames(out.getvalue()))
+    winners = [rid for rid in (1, 2) if "result" in by_id[rid]]
+    losers = [rid for rid in (1, 2) if "error" in by_id[rid]]
+    assert len(winners) == 1 and len(losers) == 1
+    assert by_id[losers[0]]["error"]["data"]["error_code"] == "PROJECT_EXISTS"
+    assert len(initialize_calls) == 1  # the loser never reached initialize_project
+    winner = by_id[winners[0]]["result"]["project"]
+    assert initialize_calls == [winner["title"]]
+    metadata = json.loads((target / "project.json").read_text(encoding="utf-8"))
+    assert metadata["title"] == winner["title"]
+    assert metadata["project_id"] == winner["project_id"]
 
 
 def test_delayed_call_keeps_the_project_open_at_acceptance(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

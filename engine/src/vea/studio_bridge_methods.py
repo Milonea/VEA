@@ -126,6 +126,10 @@ class CliOutcome:
 class EngineMethods:
     def __init__(self, server: "BridgeServer") -> None:
         self.server = server
+        # project.create runs on a worker thread; the "project.json exists"
+        # check and the write must be one step, or two creates for one folder
+        # both pass the check and the later one rewrites the first project.
+        self._create_lock = threading.Lock()
 
     def methods(self) -> dict[str, Any]:
         method = _bridge().Method
@@ -303,15 +307,16 @@ class EngineMethods:
         if params.get("project_dir") is None:
             raise b.BridgeError(b.INVALID_PARAMS, "Invalid params", {"detail": "project_dir is required"})
         root = self._project_dir(ctx, params, must_exist=False)
-        if (root / "project.json").exists():
-            # Never adopt or rewrite an existing project from "create".
-            raise b.BridgeError(b.PROJECT_ERROR, "Project already exists", {"error_code": "PROJECT_EXISTS", "project_dir": str(root)})
         source = self._opt_str(params, "source")
-        if source is not None and not Path(source).expanduser().is_file():
-            raise b.BridgeError(b.MEDIA_ERROR, "Media not found", {"error_code": "MEDIA_NOT_FOUND", "path": source})
         title = self._opt_str(params, "title") or (Path(source).stem if source else root.name)
-        initialize_project(root, title, source)
-        return self._open(root)
+        with self._create_lock:
+            if (root / "project.json").exists():
+                # Never adopt or rewrite an existing project from "create".
+                raise b.BridgeError(b.PROJECT_ERROR, "Project already exists", {"error_code": "PROJECT_EXISTS", "project_dir": str(root)})
+            if source is not None and not Path(source).expanduser().is_file():
+                raise b.BridgeError(b.MEDIA_ERROR, "Media not found", {"error_code": "MEDIA_NOT_FOUND", "path": source})
+            initialize_project(root, title, source)
+            return self._open(root)
 
     # -- media -----------------------------------------------------------------
     def media_streams(self, ctx: "RequestContext", params: dict[str, Any]) -> dict[str, Any]:
