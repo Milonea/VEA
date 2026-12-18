@@ -145,10 +145,11 @@ def test_first_run_clamps_overrun_and_merges_boundary_duplicate(tmp_path, monkey
     assert fake.transcribed == [0, 1]
     assert result["metadata"]["chunk_boundary_merge_count"] == 1
     _assert_expected(project)
+    # The chunk file keeps what Whisper reported; only the merged output is clamped.
     stored = json.loads((project / "07_TRANSCRIPTS" / ".chunks" / "chunk_0000.json").read_text(encoding="utf-8"))
-    last = stored["segments"][-1]
-    assert last["end"] == float(CHUNK_SECONDS)
-    assert all(word["end"] <= CHUNK_SECONDS for word in last["words"])
+    assert stored["segments"][-1]["end"] == 64.0
+    transcript = json.loads((project / "07_TRANSCRIPTS" / "transcript.json").read_text(encoding="utf-8"))
+    assert all(word["end"] <= 62.0 for word in transcript["segments"][1]["words"])
 
 
 def test_resume_reuses_completed_chunk_whose_segment_overran_chunk_end(tmp_path, monkeypatch) -> None:
@@ -191,7 +192,7 @@ def _segment(start: Any, end: Any, words: list[dict[str, Any]] | None = None) ->
     return {"start": start, "end": end, "text": " 시청해 주셔서 감사합니다.", "words": words}
 
 
-def test_overrun_written_by_older_core_is_reused_and_clamped(tmp_path) -> None:
+def test_overrun_written_by_older_core_is_reused(tmp_path) -> None:
     # A chunk file written before this fix keeps the raw 298-304 s segment.
     signature = chunk_signature(PAYLOAD, "faster-whisper", "1.1.1")
     stage = {
@@ -211,8 +212,12 @@ def test_overrun_written_by_older_core_is_reused_and_clamped(tmp_path) -> None:
     reuse = decide_chunk_reuse(stage, chunk_json, PAYLOAD, "faster-whisper", "1.1.1", REQUESTED)
     assert reuse.reuse is True and reuse.source == "checkpoint"
     segment = reuse.segments[0]
-    assert (segment["start"], segment["end"]) == (298.0, 300.0)
-    assert [(word["start"], word["end"]) for word in segment["words"]] == [(298.0, 300.0), (300.0, 300.0)]
+    assert (segment["start"], segment["end"]) == (298.0, 304.0)
+    merged, _ = merge_chunk_boundary_segments(
+        [(300.0, 600.0, transcriber._offset_segments(reuse.segments, 300.0))]
+    )
+    assert (merged[0]["start"], merged[0]["end"]) == (598.0, 600.0)
+    assert [(word["start"], word["end"]) for word in merged[0]["words"]] == [(598.0, 600.0), (600.0, 600.0)]
 
 
 @pytest.mark.parametrize(
@@ -230,15 +235,23 @@ def test_overrun_written_by_older_core_is_reused_and_clamped(tmp_path) -> None:
         ("inf_end", _segment(298.0, float("inf")), "segment_time_invalid"),
         ("word_past_its_segment", _segment(298.0, 302.0, [{"start": 298.0, "end": 303.0}]),
          "segment_words_invalid"),
+        # Inside the chunk but outside its own segment (review: 10-11 s / 12-13 s).
+        ("word_after_its_segment_in_chunk", _segment(10.0, 11.0, [{"start": 12.0, "end": 13.0}]),
+         "segment_words_invalid"),
+        ("word_before_its_segment_in_chunk", _segment(10.0, 11.0, [{"start": 8.0, "end": 9.0}]),
+         "segment_words_invalid"),
+        ("word_inside_segment", _segment(10.0, 11.0, [{"start": 10.0, "end": 11.0}]), None),
         ("word_reversed", _segment(298.0, 302.0, [{"start": 301.0, "end": 299.0}]), "segment_words_invalid"),
     ],
 )
 def test_chunk_end_overrun_table(label, segment, expected) -> None:
     data = _result(json.loads(json.dumps(segment)))
     assert chunk_result_problem(data, chunk_start=300.0, chunk_duration=300.0) == expected
-    if expected is None:
-        stored = data["segments"][0]
-        assert 0.0 <= stored["start"] <= stored["end"] <= 300.0
+
+
+def test_word_outside_segment_is_rejected_without_chunk_range() -> None:
+    data = _result(_segment(10.0, 11.0, [{"start": 12.0, "end": 13.0}]))
+    assert chunk_result_problem(data) == "segment_words_invalid"
 
 
 # --------------------------------------------------------------------------
@@ -260,38 +273,29 @@ def _texts(segments: list[dict[str, Any]]) -> list[str]:
     return [item["text"].strip() for item in segments]
 
 
-def test_full_repeat_is_dropped_and_previous_extended() -> None:
+def test_full_repeat_in_overrun_is_dropped_and_previous_extended() -> None:
+    # VAL-04: 598-602 s whole sentence, then 600-602 s its end again.
     merged, changed = merge_chunk_boundary_segments(
         [
-            (0.0, [_seg(595.0, 600.0, " 첫번째 스테이지는 숙송 마을에서 시작합니다.")]),
-            (600.0, [_seg(600.0, 602.0, " 송 마을에서 시작합니다."), _seg(603.0, 605.0, " 다음.")]),
+            (300.0, 600.0, [_seg(598.0, 602.0, " 첫번째 스테이지는 숙송 마을에서 시작합니다.")]),
+            (600.0, 900.0, [_seg(600.0, 602.0, " 송 마을에서 시작합니다."), _seg(603.0, 605.0, " 다음.")]),
         ]
     )
     assert changed == 1
     assert _texts(merged) == ["첫번째 스테이지는 숙송 마을에서 시작합니다.", "다음."]
-    assert (merged[0]["start"], merged[0]["end"]) == (595.0, 602.0)
+    assert (merged[0]["start"], merged[0]["end"]) == (598.0, 602.0)
 
 
-def test_near_identical_repeat_is_dropped() -> None:
+def test_partial_repeat_in_overrun_is_trimmed_and_rest_kept() -> None:
     merged, changed = merge_chunk_boundary_segments(
         [
-            (0.0, [_seg(595.0, 600.0, " 첫번째 스테이지는 숙송 마을에서 시작합니다.")]),
-            (600.0, [_seg(600.0, 602.0, " 숙송 마을에서 시작함니다.")]),
-        ]
-    )
-    assert changed == 1
-    assert _texts(merged) == ["첫번째 스테이지는 숙송 마을에서 시작합니다."]
-
-
-def test_partial_repeat_is_trimmed_and_rest_kept() -> None:
-    merged, changed = merge_chunk_boundary_segments(
-        [
-            (0.0, [_seg(296.0, 300.0, " 오늘은 보스를 잡으러 갑니다")]),
-            (300.0, [_seg(300.0, 304.0, " 잡으러 갑니다 그리고 상점에 들릅니다.", words=True)]),
+            (0.0, 300.0, [_seg(296.0, 302.0, " 오늘은 보스를 잡으러 갑니다")]),
+            (300.0, 600.0, [_seg(300.0, 304.0, " 잡으러 갑니다 그리고 상점에 들릅니다.", words=True)]),
         ]
     )
     assert changed == 1
     assert _texts(merged) == ["오늘은 보스를 잡으러 갑니다", "그리고 상점에 들릅니다."]
+    assert merged[0]["end"] == 300.0
     head = merged[1]
     assert [word["word"].strip() for word in head["words"]] == ["그리고", "상점에", "들릅니다."]
     assert head["start"] == head["words"][0]["start"] > 300.0
@@ -301,24 +305,44 @@ def test_partial_repeat_is_trimmed_and_rest_kept() -> None:
 @pytest.mark.parametrize(
     ("label", "previous", "head"),
     [
-        ("unrelated", _seg(298.0, 300.0, " 안녕하세요."), _seg(300.0, 302.0, " 반갑습니다.")),
-        ("short_repeat_is_speech", _seg(299.0, 300.0, " 네."), _seg(300.0, 300.5, " 네.")),
-        ("previous_far_from_boundary", _seg(280.0, 285.0, " 마을에서 시작합니다."),
+        # Review: a real repeat separated in time stays, even right at the boundary.
+        ("repeat_without_overrun", _seg(298.0, 300.0, " 마을에서 시작합니다."),
          _seg(300.0, 302.0, " 마을에서 시작합니다.")),
-        ("head_far_from_boundary", _seg(298.0, 300.0, " 마을에서 시작합니다."),
+        ("repeat_after_overrun", _seg(298.0, 301.0, " 마을에서 시작합니다."),
+         _seg(301.5, 303.0, " 마을에서 시작합니다.")),
+        ("repeat_far_from_boundary", _seg(280.0, 285.0, " 마을에서 시작합니다."),
          _seg(310.0, 312.0, " 마을에서 시작합니다.")),
-        ("short_partial", _seg(298.0, 300.0, " 가나다라마"), _seg(300.0, 302.0, " 마바사아자")),
+        # Review: a near repeat with other words stays, even inside the overrun.
+        ("other_words_in_overrun", _seg(298.0, 302.0, " 첫번째 스테이지는 숙송 마을에서 시작합니다."),
+         _seg(300.0, 302.0, " 숙송 마을에서 출발합니다.")),
+        ("one_letter_differs_in_overrun", _seg(298.0, 302.0, " 첫번째 스테이지는 숙송 마을에서 시작합니다."),
+         _seg(300.0, 302.0, " 숙송 마을에서 시작함니다.")),
+        ("unrelated_in_overrun", _seg(298.0, 302.0, " 안녕하세요."), _seg(300.0, 302.0, " 반갑습니다.")),
+        ("short_repeat_is_speech", _seg(299.0, 300.5, " 네."), _seg(300.0, 300.5, " 네.")),
+        ("short_partial", _seg(298.0, 302.0, " 가나다라마"), _seg(300.0, 302.0, " 마바사아자")),
+        ("full_repeat_runs_past_overrun", _seg(298.0, 301.0, " 첫번째 스테이지는 숙송 마을에서 시작합니다."),
+         _seg(300.0, 305.0, " 마을에서 시작합니다.")),
     ],
 )
-def test_boundary_is_left_alone(label, previous, head) -> None:
-    chunks = [(0.0, [previous]), (300.0, [head])]
-    merged, changed = merge_chunk_boundary_segments(chunks)
+def test_boundary_without_enough_evidence_is_kept(label, previous, head) -> None:
+    merged, changed = merge_chunk_boundary_segments([(0.0, 300.0, [previous]), (300.0, 600.0, [head])])
     assert changed == 0
-    assert merged == [previous, head]
+    assert _texts(merged) == _texts([previous, head])
+    assert merged[1] == head
+
+
+def test_partial_repeat_whose_words_lie_after_overrun_is_kept() -> None:
+    head = _seg(300.0, 310.0, " 잡으러 갑니다 그리고 상점에 들릅니다.", words=True)
+    merged, changed = merge_chunk_boundary_segments(
+        [(0.0, 300.0, [_seg(296.0, 300.5, " 오늘은 보스를 잡으러 갑니다")]), (300.0, 600.0, [head])]
+    )
+    # "잡으러 갑니다" spans 300-304 s, but the previous chunk heard only to 300.5 s.
+    assert changed == 0
+    assert merged[1] == head
 
 
 def test_empty_chunk_and_single_chunk_pass_through() -> None:
     only = [_seg(0.0, 1.0, " 하나")]
-    assert merge_chunk_boundary_segments([(0.0, only)]) == (only, 0)
-    assert merge_chunk_boundary_segments([(0.0, only), (60.0, [])]) == (only, 0)
+    assert merge_chunk_boundary_segments([(0.0, 60.0, only)]) == (only, 0)
+    assert merge_chunk_boundary_segments([(0.0, 60.0, only), (60.0, 120.0, [])]) == (only, 0)
     assert merge_chunk_boundary_segments([]) == ([], 0)
