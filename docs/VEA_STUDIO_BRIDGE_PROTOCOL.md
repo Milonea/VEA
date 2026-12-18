@@ -53,7 +53,7 @@
 
 - `project.open`·`project.create`가 성공할 때마다 프로젝트 세대가 1 올라갑니다. 호스트 규칙: `meta.project_epoch`가 현재 화면의 세대와 다르면 그 응답·알림으로 화면을 바꾸지 않습니다. 같은 작업 안에서는 `job_seq`가 이미 본 값 이하인 프레임을 버립니다. `session_id`가 바뀌면 이전 세션의 모든 작업을 끝난 것으로 봅니다.
 - 호스트는 요청에 `expect_project_epoch`를 넣을 수 있습니다. 브리지가 받을 때의 세대와 다르면 실행하지 않고 `-32005`(`STALE_PROJECT_EPOCH`, `expected_project_epoch`, `current_project_epoch`)로 거부합니다. 프로젝트를 바꾼 직후 이전 화면에서 출발한 요청이 새 프로젝트에 적용되는 것을 막습니다(CI).
-- `project_dir`을 생략하면 현재 열린 프로젝트를 씁니다. 열린 프로젝트가 없으면 `PROJECT_NOT_OPEN`입니다.
+- `project_dir`을 생략하면 **요청을 받은 시점에** 열려 있던 프로젝트를 씁니다. 브리지는 세대 확인과 이 경로 확정을 같은 잠금 안에서 하고, 작업 스레드에는 확정된 경로만 넘깁니다. 그래서 A에서 받은 `handoff.build`가 실행되기 전에 B가 열려도 A에만 씁니다(CI: `test_delayed_call_keeps_the_project_open_at_acceptance`). 열린 프로젝트가 없으면 `PROJECT_NOT_OPEN`입니다.
 
 ## 5. 오류 응답
 

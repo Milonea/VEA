@@ -94,6 +94,10 @@ class RequestContext:
     request_id: int | str | None
     method: str
     project_epoch: int
+    # The open project at acceptance, captured under the same lock as the
+    # epoch. Methods use it when ``project_dir`` is omitted, so a call that
+    # runs later on a worker thread never retargets a project opened since.
+    project_dir: str | None = None
 
 
 @dataclass
@@ -303,9 +307,10 @@ class BridgeServer:
                 self._error(request_id, METHOD_NOT_FOUND, "Method not found", {"method": method_name})
             return
         with self._state_lock:
-            ctx = RequestContext(request_id, method_name, self.project_epoch)
+            ctx = RequestContext(request_id, method_name, self.project_epoch,
+                                 self.project["project_dir"] if self.project else None)
         try:
-            self._check_expected_epoch(params)
+            self._check_expected_epoch(params, ctx.project_epoch)
         except BridgeError as exc:
             self._error_for(ctx, exc)
             return
@@ -318,14 +323,14 @@ class BridgeServer:
         else:
             self._start_legacy_job(ctx, method, params)
 
-    def _check_expected_epoch(self, params: dict[str, Any]) -> None:
+    @staticmethod
+    def _check_expected_epoch(params: dict[str, Any], current: int) -> None:
+        """Compare with the epoch captured together with ``ctx.project_dir``."""
         expected = params.get("expect_project_epoch")
         if expected is None:
             return
         if isinstance(expected, bool) or not isinstance(expected, int):
             raise BridgeError(INVALID_PARAMS, "Invalid params", {"detail": "expect_project_epoch must be an integer"})
-        with self._state_lock:
-            current = self.project_epoch
         if expected != current:
             raise BridgeError(
                 STALE_REQUEST,

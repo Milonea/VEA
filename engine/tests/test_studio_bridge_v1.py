@@ -179,6 +179,59 @@ def test_project_create_open_epochs_and_stale_requests(tmp_path: Path) -> None:
     assert not (first / "checkpoint.json").exists()  # listing never writes
 
 
+def test_delayed_call_keeps_the_project_open_at_acceptance(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A handoff.build accepted for A must not write into B when B opens before it runs."""
+    first = tmp_path / "프로젝트 A"
+    second = tmp_path / "프로젝트 B"
+    gate = threading.Event()
+    built_for: list[Path] = []
+    original_spawn = BridgeServer._spawn
+
+    def delayed_spawn(self, name, target):
+        if name == "vea-bridge-handoff.build":
+            def held() -> None:
+                assert gate.wait(10)  # the call runs only after project.open B finished
+                target()
+            return original_spawn(self, name, held)
+        return original_spawn(self, name, target)
+
+    def spy_build(project_dir):
+        root = Path(project_dir)
+        built_for.append(root)
+        folder = root / "06_HANDOFF" / "premiere" / "spy-approval"
+        folder.mkdir(parents=True)  # stands in for the bundle the real build writes
+        return {"status": "ready", "reused": False, "folder": folder, "media_check": {"status": "complete"},
+                "manifest": {"approval_id": "spy-approval", "clip_count": 0, "cue_count": 0, "dropped_cue_count": 0}}
+
+    monkeypatch.setattr(BridgeServer, "_spawn", delayed_spawn)
+    monkeypatch.setattr(studio_bridge_methods.premiere_handoff, "build_bundle", spy_build)
+    lines = [
+        _req(1, "project.create", project_dir=str(first)),
+        _req(2, "project.create", project_dir=str(second)),
+        _req(3, "project.open", project_dir=str(first)),
+        _req(4, "handoff.build", expect_project_epoch=3),
+        _req(5, "project.open", project_dir=str(second)),
+    ]
+    out = io.BytesIO()
+
+    def stdin():
+        for line in lines:
+            yield json.dumps(line).encode("utf-8") + b"\n"
+            time.sleep(0.1)
+        time.sleep(0.2)
+        gate.set()
+        time.sleep(0.5)
+
+    assert BridgeServer(stdin(), out, log=io.StringIO()).serve() == 0
+    by_id = _by_id(_frames(out.getvalue()))
+    assert by_id[5]["result"]["project_epoch"] == 4
+    assert built_for == [first.resolve()]
+    assert by_id[4]["result"]["folder"].startswith(str(first.resolve()))
+    assert by_id[4]["result"]["meta"]["project_epoch"] == 3
+    assert by_id[4]["result"]["meta"]["current_project_epoch"] == 4
+    assert not (second / "06_HANDOFF" / "premiere").exists()
+
+
 def test_no_progress_after_job_finished_and_job_seq_is_monotonic() -> None:
     out = io.BytesIO()
     server = BridgeServer(iter(()), out, log=io.StringIO())

@@ -173,15 +173,16 @@ class EngineMethods:
                 "error_code": "LICENSE_REQUIRED", "recovery_code": status.code or "UNEXPECTED_ERROR", "detail": status.detail})
 
     # -- parameter helpers ---------------------------------------------------
-    def _project_dir(self, params: dict[str, Any], *, must_exist: bool = True) -> Path:
+    def _project_dir(self, ctx: "RequestContext", params: dict[str, Any], *, must_exist: bool = True) -> Path:
         b = _bridge()
         value = params.get("project_dir")
         if value is None:
-            project, _ = self.server.current_project()
-            if project is None:
+            # The project open when the request was accepted, never the one
+            # open now: a call may start after another project.open.
+            if ctx.project_dir is None:
                 raise b.BridgeError(b.PROJECT_ERROR, "No project open", {"error_code": "PROJECT_NOT_OPEN",
                                                                           "detail": "pass project_dir or call project.open first"})
-            value = project["project_dir"]
+            value = ctx.project_dir
         if not isinstance(value, str) or not value:
             raise b.BridgeError(b.INVALID_PARAMS, "Invalid params", {"detail": "project_dir must be a non-empty string"})
         root = Path(value).expanduser().resolve()
@@ -270,7 +271,7 @@ class EngineMethods:
         }
 
     def project_status(self, ctx: "RequestContext", params: dict[str, Any]) -> dict[str, Any]:
-        return {"project": self.status_of(self._project_dir(params))}
+        return {"project": self.status_of(self._project_dir(ctx, params))}
 
     def _open(self, root: Path) -> dict[str, Any]:
         status = self.status_of(root)
@@ -283,14 +284,14 @@ class EngineMethods:
         if params.get("project_dir") is None:
             b = _bridge()
             raise b.BridgeError(b.INVALID_PARAMS, "Invalid params", {"detail": "project_dir is required"})
-        return self._open(self._project_dir(params))
+        return self._open(self._project_dir(ctx, params))
 
     def project_create(self, ctx: "RequestContext", params: dict[str, Any]) -> dict[str, Any]:
         b = _bridge()
         self._license_check()
         if params.get("project_dir") is None:
             raise b.BridgeError(b.INVALID_PARAMS, "Invalid params", {"detail": "project_dir is required"})
-        root = self._project_dir(params, must_exist=False)
+        root = self._project_dir(ctx, params, must_exist=False)
         if (root / "project.json").exists():
             # Never adopt or rewrite an existing project from "create".
             raise b.BridgeError(b.PROJECT_ERROR, "Project already exists", {"error_code": "PROJECT_EXISTS", "project_dir": str(root)})
@@ -306,7 +307,7 @@ class EngineMethods:
         b = _bridge()
         path = self._opt_str(params, "path")
         if path is None:
-            metadata = _optional_json(self._project_dir(params) / "project.json") or {}
+            metadata = _optional_json(self._project_dir(ctx, params) / "project.json") or {}
             path = metadata.get("source_file")
             if not path:
                 raise b.BridgeError(b.PROJECT_ERROR, "Project has no source", {"error_code": "PROJECT_SOURCE_MISSING"})
@@ -354,7 +355,7 @@ class EngineMethods:
 
     def roughcut_generate(self, ctx: "RequestContext", params: dict[str, Any]) -> tuple["Job", Callable[..., Any]]:
         b = _bridge()
-        root = self._project_dir(params)
+        root = self._project_dir(ctx, params)
         instructions = self._opt_str(params, "instructions")
         instructions_file = self._opt_str(params, "instructions_file")
         if instructions and instructions_file:
@@ -390,7 +391,7 @@ class EngineMethods:
 
     def transcription_start(self, ctx: "RequestContext", params: dict[str, Any]) -> tuple["Job", Callable[..., Any]]:
         b = _bridge()
-        root = self._project_dir(params)
+        root = self._project_dir(ctx, params)
         audio = self._opt_str(params, "audio")
         full_source = bool(params.get("full_source", False))
         if audio and full_source:
@@ -440,7 +441,7 @@ class EngineMethods:
                 snapshot = job.snapshot()
             root = Path(job.project_dir) if job.project_dir else None
         else:
-            root = self._project_dir(params)
+            root = self._project_dir(ctx, params)
             jobs = self.server.jobs_for(str(root), "transcription.")
             snapshot = None
             if jobs:
@@ -458,7 +459,7 @@ class EngineMethods:
 
     def silence_analyze(self, ctx: "RequestContext", params: dict[str, Any]) -> tuple["Job", Callable[..., Any]]:
         b = _bridge()
-        root = self._project_dir(params)
+        root = self._project_dir(ctx, params)
         argv = ["silence-split", str(root)]
         input_srt, input_json = self._opt_str(params, "input_srt"), self._opt_str(params, "input_json")
         if input_srt and input_json:
@@ -492,7 +493,7 @@ class EngineMethods:
         return self._cli_job(ctx, "silence.analyze", root, argv, finalize=finalize)
 
     def checkpoint_resume(self, ctx: "RequestContext", params: dict[str, Any]) -> tuple["Job", Callable[..., Any]]:
-        root = self._project_dir(params)
+        root = self._project_dir(ctx, params)
         argv = ["resume", str(root)]
         handler: Callable[[], Callable[[str, "ProgressFn"], None]] | None = None
         if params.get("transcribe"):
@@ -519,7 +520,7 @@ class EngineMethods:
 
         b = _bridge()
         self._license_check()
-        root = self._project_dir(params)
+        root = self._project_dir(ctx, params)
         request = _optional_json(root / "02_INSTRUCTIONS" / "request.json") or {}
         text = self._opt_str(params, "instructions")
         if text is None:
@@ -567,7 +568,7 @@ class EngineMethods:
 
     def handoff_preview(self, ctx: "RequestContext", params: dict[str, Any]) -> dict[str, Any]:
         self._license_check()
-        root = self._project_dir(params)
+        root = self._project_dir(ctx, params)
         plan, binding, notes = premiere_handoff.preview_plan(root, **self._handoff_options(params))
         return {"plan_id": plan["plan_id"], "plan": plan, "binding": binding, "notes": notes,
                 "approvable": not notes, "writes_files": False}
@@ -583,7 +584,7 @@ class EngineMethods:
     def handoff_approve(self, ctx: "RequestContext", params: dict[str, Any]) -> dict[str, Any]:
         b = _bridge()
         self._license_check()
-        root = self._project_dir(params)
+        root = self._project_dir(ctx, params)
         expected = params.get("expected_plan_id")
         if params.get("confirm") is not True or not isinstance(expected, str) or not expected:
             raise b.BridgeError(b.INVALID_PARAMS, "Invalid params", {
@@ -605,7 +606,7 @@ class EngineMethods:
 
     def handoff_build(self, ctx: "RequestContext", params: dict[str, Any]) -> dict[str, Any]:
         self._license_check()
-        root = self._project_dir(params)
+        root = self._project_dir(ctx, params)
 
         def work() -> dict[str, Any]:
             result = premiere_handoff.build_bundle(root)
@@ -626,7 +627,7 @@ class EngineMethods:
 
     # -- checkpoints and diagnostics ------------------------------------------------
     def checkpoint_list(self, ctx: "RequestContext", params: dict[str, Any]) -> dict[str, Any]:
-        root = self._project_dir(params)
+        root = self._project_dir(ctx, params)
         # Read the file directly: ``Checkpoint(...)`` would save (and may
         # quarantine a damaged file), and listing must not write.
         data = _optional_json(root / "checkpoint.json")
