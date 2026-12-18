@@ -27,7 +27,7 @@
 | --- | --- |
 | 경계 원칙 | **"편집 결과를 만드는 능력"은 Core, "그 능력을 팔리는 제품으로 만드는 것"은 Studio.** Core만으로 CLI·계약·브리지로 같은 편집 결과를 재현할 수 있어야 하고, Studio는 사용 경험·관리·디자인·유통에서 가치를 만듭니다. |
 | 의존 방향 | Studio → Core 한 방향. Core는 Studio를 import·호출·참조하지 않으며 Core CI는 Studio 없이 끝납니다. |
-| 연결면 | Core의 공개 표면 세 가지만: `contracts/` 버전 Schema, `vea` CLI(종료 코드·JSON 출력), 별도 프로세스 브리지(`vea-studio-bridge-v0`, 이후 버전 계약으로 승격). Studio가 Core 내부 모듈을 직접 import하는 것은 문서화한 예외만 허용합니다. |
+| 연결면 | Core의 공개 표면 세 가지만: `contracts/` 버전 Schema, `vea` CLI(종료 코드·JSON 출력), 별도 프로세스 브리지(`vea-studio-bridge-v1`, v0 메서드 호환, [프로토콜 문서](VEA_STUDIO_BRIDGE_PROTOCOL.md), 이후 버전 계약으로 승격). Studio가 Core 내부 모듈을 직접 import하는 것은 문서화한 예외만 허용합니다. |
 | 저장소 | 공개 `Milonea/VEA`는 Core 전용으로 유지하고, Studio 전용 저장소는 **소유자 결정 대기**입니다. 권장안은 Studio 전용 비공개 저장소 1개입니다([3절](#3-저장소패키지-구성안)). |
 | 패키징 | Studio는 Core를 태그 릴리스 wheel의 **정확한 버전 + SHA-256 해시**로 고정해 함께 번들합니다. 소스 복사(vendoring)·포크는 하지 않습니다. |
 | 라이선스 | Core의 MIT는 소급 변경하지 않습니다. Studio는 독점 라이선스(EULA)이며 Core MIT 고지와 제3자 고지를 판매본에 포함합니다. PySide6(LGPLv3)·FFmpeg(LGPL/GPL 구성) 조건이 판매 빌드의 주요 확인 항목입니다. |
@@ -51,7 +51,7 @@
 | 미디어 엔진 | `engine/src/vea/`: FFprobe/FFmpeg 분석, 오디오 선택, CFR/VFR, 무음 분할, 러프컷, FCP7 XML, Premiere 인계 생성·검증 | 엔진 기능을 화면에서 호출·표시. 엔진 알고리즘을 Studio에서 따로 구현하지 않음 |
 | 전사·처리 | 기본 전사(faster-whisper CPU/CUDA 백엔드), 자막, Glossary, 체크포인트, 설정 프로필 | 전사 결과 검수 UI, 모델 다운로드·관리 화면 |
 | 데이터 계약 | `contracts/` Schema와 예제, `packages/python`·`packages/javascript` 검사기 | 계약을 소비만 함. Studio 전용 상태(창 배치 등)는 Studio 내부 형식 |
-| 브리지 | `vea.studio_bridge`(stdio JSON-RPC, `vea-studio-bridge-v0`)와 테스트, 이후 버전 계약 | 브리지 클라이언트, 작업 큐·재시도·오류 표시 |
+| 브리지 | `vea.studio_bridge`·`vea.studio_bridge_methods`(stdio JSON-RPC, `vea-studio-bridge-v1`)와 테스트, 이후 버전 계약 | 브리지 클라이언트, 작업 큐·재시도·오류 표시 |
 | CLI | `vea` 명령 전체(이름·종료 코드 유지) | CLI를 직접 바꾸지 않음 |
 | 편집기 연동 | Premiere 공통 안전 모듈, Smart Silence UXP 패널, 편집 계획기 | Studio에서 인계 결과를 여는 흐름과 안내 화면 |
 | 프로젝트 관리 | Workspace·프로젝트 Manifest·경로 재연결·클라이언트 프로필(CLI·Schema) | 다중 프로젝트 대시보드, 검색·태그·보관, 팀 공유 같은 **고급 프로젝트 관리** |
@@ -187,7 +187,7 @@ Studio가 의존해도 되는 표면과 각자의 버전 규칙입니다. 이 �
 | 표면 | 버전 식별 | 깨는 변경 규칙 |
 | --- | --- | --- |
 | 데이터 계약(`contracts/schemas/*-vN`) | Schema 이름의 `vN` | 기존 `vN`은 필드 의미를 바꾸지 않고 선택 필드만 추가. 깨는 변경은 `vN+1`을 새로 만들고 이전 버전 읽기를 한 Core minor 이상 유지. AGENTS.md의 "계약 Schema 버전 유지" 규칙 |
-| 브리지 프로토콜 | `bridge.hello`의 `protocol`(현재 `vea-studio-bridge-v0`)과 `methods` 목록 | `v0`은 실험용이라 깨질 수 있음. GUI-02에서 `contracts/`의 버전 계약으로 승격한 뒤에는 Schema와 같은 규칙 |
+| 브리지 프로토콜 | `bridge.hello`의 `protocol`(현재 `vea-studio-bridge-v1`, `compatible_protocols`에 v0)과 `methods` 목록 | v1은 1차 통합 알파로 필드·메서드 추가만 허용하고 의미 변경은 v2로 올림([프로토콜 문서](VEA_STUDIO_BRIDGE_PROTOCOL.md) 1절). GUI-02에서 `contracts/`의 버전 계약으로 승격한 뒤에는 Schema와 같은 규칙 |
 | `vea` CLI | Core 패키지 버전 | 명령 이름·종료 코드(0 성공, 2 `needs_review` 등)·JSON 출력 필드는 major에서만 제거 |
 | Python 공개 API | Core 패키지 버전 | 지금은 공개 Python API를 선언하지 않았습니다. Studio에 필요한 함수는 Core에 "공개"로 표시하고 테스트를 붙인 뒤에만 import합니다 |
 
@@ -229,7 +229,7 @@ Studio가 의존해도 되는 표면과 각자의 버전 규칙입니다. 이 �
 
 ### 4.6 시험
 
-- Core CI(현재 `validate`, `secret-scan`)는 그대로 Studio 없이 돕니다. 브리지 프로토콜 테스트(`engine/tests/test_studio_bridge.py`)가 Core 쪽 계약 시험입니다.
+- Core CI(현재 `validate`, `secret-scan`)는 그대로 Studio 없이 돕니다. 브리지 프로토콜 테스트(`engine/tests/test_studio_bridge.py`, `engine/tests/test_studio_bridge_v1.py`)가 Core 쪽 계약 시험입니다.
 - Studio CI는 잠긴 Core wheel에 대해 (a) `bridge.hello` 호환 확인, (b) Studio가 쓰는 브리지 메서드·CLI 명령의 계약 시험, (c) Core `contracts/examples`로 Studio의 Schema 소비 시험을 돌립니다.
 - Core 새 버전으로 잠금을 올리는 PR은 위 시험이 모두 통과해야 병합합니다.
 

@@ -1,6 +1,6 @@
 # GUI-01 기술 검증 스파이크
 
-VEA Studio 데스크톱 호스트 후보(Tauri + React/TS, PySide6)를 같은 Python 브리지(`python -m vea.studio_bridge`, 프로토콜 `vea-studio-bridge-v0`)에 붙여 비교한 최소 코드입니다. 결과와 권장안은 [기술 검증 문서](../../docs/VEA_STUDIO_GUI_01_TECH_SPIKE.md)에 있습니다.
+VEA Studio 데스크톱 호스트 후보(Tauri + React/TS, PySide6)를 같은 Python 브리지(`python -m vea.studio_bridge`, 프로토콜 `vea-studio-bridge-v0`)에 붙여 비교한 최소 코드입니다. 결과와 권장안은 [기술 검증 문서](../../docs/VEA_STUDIO_GUI_01_TECH_SPIKE.md)에 있습니다. 브리지는 이후 `vea-studio-bridge-v1`로 정식화되었고 v0 메서드를 그대로 제공합니다([프로토콜 문서](../../docs/VEA_STUDIO_BRIDGE_PROTOCOL.md)).
 
 | 경로 | 내용 | 저장소 검사 |
 | --- | --- | --- |

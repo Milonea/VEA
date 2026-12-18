@@ -1,4 +1,5 @@
-export const PROTOCOL: "vea-studio-bridge-v0";
+export const PROTOCOL: "vea-studio-bridge-v1";
+export const COMPATIBLE_PROTOCOL: "vea-studio-bridge-v0";
 export const REQUEST_CANCELLED: -32800;
 export class BridgeRpcError extends Error {
   code: number;
@@ -7,7 +8,7 @@ export class BridgeRpcError extends Error {
 export type ProgressFn = (fraction: number, stage: string) => void;
 export class BridgeClient {
   constructor(write: (text: string) => void);
-  ready: Promise<{ protocol: string; engine_version: string }>;
+  ready: Promise<{ protocol: string; compatible_protocols?: string[]; engine_version: string; session_id?: string }>;
   protocolErrors: string[];
   feed(chunk: string): void;
   feedLine(line: string): void;

@@ -25,6 +25,15 @@ PROJECT_FOLDERS = (
     "10_REPORTS",
 )
 
+# Key outputs a status view (``vea report``, the Studio bridge) checks for.
+PROJECT_STATUS_ARTIFACTS = (
+    "04_ROUGHCUT/roughcut.xml",
+    "04_ROUGHCUT/edit_map.json",
+    "05_AUDIO/roughcut_voice.wav",
+    "manifest.json",
+    "07_TRANSCRIPTS/transcript.srt",
+)
+
 
 def safe_project_name(value: str) -> str:
     cleaned = re.sub(r"[^\w가-힣 .()-]+", "_", value, flags=re.UNICODE).strip(" ._")

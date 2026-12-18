@@ -1,5 +1,7 @@
 # VEA Studio GUI-01 기술 검증: Tauri(+React/TS) 대 PySide6
 
+> 후속: 브리지는 GUI-03(AMO-28)에서 `vea-studio-bridge-v1`로 정식화했습니다. v0 메서드는 그대로 유지되며, 현재 계약은 [브리지 프로토콜 문서](VEA_STUDIO_BRIDGE_PROTOCOL.md)를 따릅니다. 아래 내용은 GUI-01 당시 기록입니다.
+
 기준일 2026-12-18. VEA Studio Phase 2의 첫 작업(GUI-01)입니다. 기존 Python 엔진(`engine/src/vea/`)과 `vea` CLI는 그대로 두고, 데스크톱 호스트 두 후보를 같은 통신 계층 위에서 비교했습니다. 이 문서는 결정 근거 기록이며 프로덕션 GUI 완료를 뜻하지 않습니다.
 
 ## 1. 결론과 권장안

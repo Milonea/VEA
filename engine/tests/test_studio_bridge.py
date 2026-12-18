@@ -1,4 +1,4 @@
-"""GUI-01 spike: stdio JSON-RPC bridge framing, progress streaming and cancellation."""
+"""Studio bridge v0 compatibility surface: framing, progress streaming and cancellation (GUI-01 spike methods)."""
 
 from __future__ import annotations
 
@@ -58,9 +58,14 @@ def test_ready_hello_and_errors_are_framed_as_ascii_ndjson() -> None:
         {"jsonrpc": "2.0", "id": True, "method": "bridge.ping"},
         {"jsonrpc": "2.0", "method": "bridge.ping"},  # notification: no response
     )
-    assert frames[0] == {"jsonrpc": "2.0", "method": "bridge.ready", "params": {"protocol": "vea-studio-bridge-v0", "engine_version": studio_bridge.__version__}}
+    ready = frames[0]
+    assert ready["method"] == "bridge.ready"
+    assert ready["params"]["protocol"] == "vea-studio-bridge-v1"
+    assert ready["params"]["compatible_protocols"] == ["vea-studio-bridge-v0"]
+    assert ready["params"]["engine_version"] == studio_bridge.__version__
     by_id = {frame.get("id"): frame for frame in frames[1:] if "id" in frame and frame.get("id") is not None}
-    assert by_id[1]["result"]["protocol"] == "vea-studio-bridge-v0"
+    assert by_id[1]["result"]["protocol"] == "vea-studio-bridge-v1"
+    assert "vea-studio-bridge-v0" in by_id[1]["result"]["compatible_protocols"]
     assert "media.waveform" in by_id[1]["result"]["methods"]
     assert by_id[2]["result"]["echo"] == "한글 자막 ✓"
     assert by_id[3]["error"]["code"] == studio_bridge.METHOD_NOT_FOUND
@@ -85,9 +90,9 @@ def test_stray_engine_print_never_reaches_protocol_stream() -> None:
     script = (
         "import sys; from vea import studio_bridge as b\n"
         "orig = b.BridgeServer._ping\n"
-        "def noisy(params):\n"
+        "def noisy(ctx, params):\n"
         "    print('engine chatter on stdout')\n"
-        "    return orig(params)\n"
+        "    return orig(ctx, params)\n"
         "b.BridgeServer._ping = staticmethod(noisy)\n"
         "raise SystemExit(b.main())\n"
     )
@@ -165,7 +170,7 @@ def test_cancel_running_job_over_real_pipes() -> None:
 
         bridge.until(collect)
         assert answers[7]["error"]["code"] == studio_bridge.REQUEST_CANCELLED
-        assert answers[8]["result"] == {"cancelled": True}
+        assert answers[8]["result"]["cancelled"] is True  # v1 adds job_id, state and meta
         bridge.send(_req(9, "bridge.ping"))
         bridge.until(lambda f: f.get("id") == 9)
     finally:

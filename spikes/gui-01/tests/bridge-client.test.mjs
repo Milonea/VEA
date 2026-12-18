@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { BridgeClient, BridgeRpcError, PROTOCOL, REQUEST_CANCELLED } from "../tauri/src/bridge-client.js";
+import { BridgeClient, BridgeRpcError, COMPATIBLE_PROTOCOL, PROTOCOL, REQUEST_CANCELLED } from "../tauri/src/bridge-client.js";
 import { WaveformSession } from "../tauri/src/waveform-session.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -49,6 +49,7 @@ test("hello, unicode echo and JSON-RPC errors over real pipes", async () => {
   const bridge = startBridge();
   const ready = await bridge.client.ready;
   assert.equal(ready.protocol, PROTOCOL);
+  assert.ok(ready.compatible_protocols.includes(COMPATIBLE_PROTOCOL));
   const hello = await bridge.client.request("bridge.hello");
   assert.ok(hello.methods.includes("media.waveform"));
   const echo = await bridge.client.request("bridge.ping", { echo: "다크 테마 · 자막 ✓" });
