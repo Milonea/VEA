@@ -198,26 +198,76 @@ def test_project_create_open_epochs_and_stale_requests(tmp_path: Path) -> None:
 
 
 def test_concurrent_project_create_for_one_folder_creates_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Two overlapping creates for one folder: one project, one PROJECT_EXISTS, no rewrite."""
+    """Two overlapping creates for one folder: one project, one PROJECT_EXISTS, no rewrite.
+
+    Events, not sleeps, pin the overlap: the first create is held inside
+    ``initialize_project`` (past the existence check) until the second create
+    has reached the create lock. Whichever request wins, the other must get
+    PROJECT_EXISTS and the winner's metadata must stay on disk.
+    """
     target = tmp_path / "동시 생성"
     real_initialize = studio_bridge_methods.initialize_project
+    real_init = studio_bridge_methods.EngineMethods.__init__
+    initializing = threading.Event()  # a create passed the check and is writing
+    second_at_lock = threading.Event()  # another create is at the create lock
+    release = threading.Event()
+    initialize_calls: list[str] = []
+    arrivals: list[str] = []
+    arrivals_lock = threading.Lock()
 
-    def slow_initialize(*args, **kwargs):
-        time.sleep(0.3)  # a slow disk: the second create arrives while the first still writes
-        return real_initialize(*args, **kwargs)
+    class SpyLock:
+        def __init__(self, inner) -> None:
+            self._inner = inner
 
-    monkeypatch.setattr(studio_bridge_methods, "initialize_project", slow_initialize)
-    frames = _run_inprocess(
+        def __enter__(self):
+            with arrivals_lock:
+                arrivals.append(threading.current_thread().name)
+                if len(arrivals) == 2:
+                    second_at_lock.set()
+            return self._inner.__enter__()
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+    def spy_init(self, server) -> None:
+        real_init(self, server)
+        self._create_lock = SpyLock(self._create_lock)
+
+    def held_initialize(root, title, source=None, **kwargs):
+        initialize_calls.append(title)
+        initializing.set()
+        assert release.wait(10), "test never released the first create"
+        return real_initialize(root, title, source, **kwargs)
+
+    monkeypatch.setattr(studio_bridge_methods.EngineMethods, "__init__", spy_init)
+    monkeypatch.setattr(studio_bridge_methods, "initialize_project", held_initialize)
+    requests = [
         _req(1, "project.create", project_dir=str(target), title="첫 생성"),
         _req(2, "project.create", project_dir=str(target), title="둘째 생성"),
-        wait=1.0,
-    )
-    by_id = _by_id(frames)
-    assert by_id[1]["result"]["project"]["title"] == "첫 생성"
-    assert by_id[2]["error"]["data"]["error_code"] == "PROJECT_EXISTS"
+    ]
+    out = io.BytesIO()
+    gates: list[bool] = []
+
+    def stdin():
+        yield json.dumps(requests[0]).encode("utf-8") + b"\n"
+        gates.append(initializing.wait(10))
+        yield json.dumps(requests[1]).encode("utf-8") + b"\n"
+        gates.append(second_at_lock.wait(10))
+        release.set()  # only now may the first create finish writing
+
+    assert BridgeServer(stdin(), out, log=io.StringIO()).serve() == 0
+    assert gates == [True, True], "the two creates never overlapped at the create lock"
+    by_id = _by_id(_frames(out.getvalue()))
+    winners = [rid for rid in (1, 2) if "result" in by_id[rid]]
+    losers = [rid for rid in (1, 2) if "error" in by_id[rid]]
+    assert len(winners) == 1 and len(losers) == 1
+    assert by_id[losers[0]]["error"]["data"]["error_code"] == "PROJECT_EXISTS"
+    assert len(initialize_calls) == 1  # the loser never reached initialize_project
+    winner = by_id[winners[0]]["result"]["project"]
+    assert initialize_calls == [winner["title"]]
     metadata = json.loads((target / "project.json").read_text(encoding="utf-8"))
-    assert metadata["title"] == "첫 생성"
-    assert metadata["project_id"] == by_id[1]["result"]["project"]["project_id"]
+    assert metadata["title"] == winner["title"]
+    assert metadata["project_id"] == winner["project_id"]
 
 
 def test_delayed_call_keeps_the_project_open_at_acceptance(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
