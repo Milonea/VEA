@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
@@ -39,6 +40,19 @@ OOM_MARKERS = (
 
 # Keep cached chunk times within the same endpoint allowance used by subtitles.
 _CHUNK_TIMESTAMP_TOLERANCE_SECONDS = 0.05
+# Whisper decodes padded 30-second windows, so the last segment of a chunk can
+# report an end past the audio it was given (VAL-04 D-1: 298-304 s in a 300 s
+# chunk, both in speech cut at the boundary and in hallucinated silence). An end
+# up to one window past the chunk is boundary overrun: the stored result is
+# reused, and the merge step clamps it to the chunk end. A time further out,
+# negative, non-finite or reversed is damage.
+_CHUNK_END_OVERRUN_LIMIT_SECONDS = 30.0
+# VAL-04 D-4: a sentence cut by a chunk boundary is heard by both chunks. Text
+# is removed only when the previous chunk's last segment really ran past the
+# boundary and the next chunk's first segment lies in that overrun.
+_BOUNDARY_MIN_PARTIAL_CHARS = 3
+_BOUNDARY_MIN_FULL_CHARS = 2
+_BOUNDARY_TIME_SLACK_SECONDS = 0.5
 
 
 def _looks_like_oom(error: BaseException) -> bool:
@@ -568,16 +582,26 @@ def _cached_requested_numbers_problem(requested: dict[str, Any]) -> str | None:
     return None
 
 
-def _cached_chunk_time(value: Any, chunk_start: float, chunk_duration: float) -> float | None:
-    """Return a checked chunk-relative time, bounded by the absolute chunk range."""
+def _cached_chunk_time(
+    value: Any,
+    chunk_start: float,
+    chunk_duration: float,
+    *,
+    overrun: float = _CHUNK_TIMESTAMP_TOLERANCE_SECONDS,
+) -> float | None:
+    """Return a checked chunk-relative time, bounded by the absolute chunk range.
+
+    The time may run ``overrun`` seconds past the chunk end (and the endpoint
+    tolerance before its start); it is not clamped here.
+    """
     tolerance = _CHUNK_TIMESTAMP_TOLERANCE_SECONDS
-    relative = _checked_float(value, minimum=-tolerance, maximum=chunk_duration + tolerance)
+    relative = _checked_float(value, minimum=-tolerance, maximum=chunk_duration + overrun)
     if relative is None:
         return None
     absolute = _checked_float(
         chunk_start + relative,
         minimum=chunk_start - tolerance,
-        maximum=chunk_start + chunk_duration + tolerance,
+        maximum=chunk_start + chunk_duration + overrun,
     )
     return relative if absolute is not None else None
 
@@ -600,7 +624,11 @@ def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration:
     """Check the shape of a stored chunk result before any of it is used.
 
     Returns ``None`` when every key the merge step reads is present with a
-    usable type, otherwise a short reason code.
+    usable type, otherwise a short reason code. With ``chunk_duration`` a
+    segment end may overrun the chunk by up to
+    ``_CHUNK_END_OVERRUN_LIMIT_SECONDS`` (D-1); times are kept as stored and
+    clamped later by the merge step. Word times must lie inside their own
+    segment's stored start and end.
     """
     if not isinstance(data, dict):
         return "not_object"
@@ -636,8 +664,11 @@ def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration:
             segment_start = _checked_float(segment.get("start"))
             segment_end = _checked_float(segment.get("end"))
         else:
+            # The start must lie in the chunk; only the end may overrun it.
             segment_start = _cached_chunk_time(segment.get("start"), chunk_start, chunk_duration)
-            segment_end = _cached_chunk_time(segment.get("end"), chunk_start, chunk_duration)
+            segment_end = _cached_chunk_time(
+                segment.get("end"), chunk_start, chunk_duration, overrun=_CHUNK_END_OVERRUN_LIMIT_SECONDS
+            )
         if segment_start is None or segment_end is None:
             return "segment_time_invalid"
         if segment_start > segment_end:
@@ -667,9 +698,20 @@ def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration:
                 word_start = _checked_float(word.get("start"))
                 word_end = _checked_float(word.get("end"))
             else:
-                word_start = _cached_chunk_time(word.get("start"), chunk_start, chunk_duration)
-                word_end = _cached_chunk_time(word.get("end"), chunk_start, chunk_duration)
+                word_start = _cached_chunk_time(
+                    word.get("start"), chunk_start, chunk_duration, overrun=_CHUNK_END_OVERRUN_LIMIT_SECONDS
+                )
+                word_end = _cached_chunk_time(
+                    word.get("end"), chunk_start, chunk_duration, overrun=_CHUNK_END_OVERRUN_LIMIT_SECONDS
+                )
             if word_start is None or word_end is None or word_start > word_end:
+                return "segment_words_invalid"
+            # A word belongs to its segment: check it against the segment's
+            # stored times, not only the chunk.
+            if (
+                word_start < segment_start - _CHUNK_TIMESTAMP_TOLERANCE_SECONDS
+                or word_end > segment_end + _CHUNK_TIMESTAMP_TOLERANCE_SECONDS
+            ):
                 return "segment_words_invalid"
             word["start"] = word_start
             word["end"] = word_end
@@ -679,6 +721,162 @@ def chunk_result_problem(data: Any, *, chunk_start: float = 0.0, chunk_duration:
                     return "segment_word_probability_invalid"
                 word["probability"] = probability
     return None
+
+
+def _boundary_text_key(text: str) -> str:
+    """Letters and digits only, case-folded: what two hearings of a phrase share."""
+    return "".join(
+        char for char in unicodedata.normalize("NFKC", text).casefold() if unicodedata.category(char)[0] in "LN"
+    )
+
+
+def _suffix_prefix_overlap(left: str, right: str) -> int:
+    for size in range(min(len(left), len(right)), 0, -1):
+        if left.endswith(right[:size]):
+            return size
+    return 0
+
+
+def _drop_leading_key_chars(text: str, count: int) -> str | None:
+    """Remove the original characters that normalize to the first ``count`` key letters.
+
+    Normalization can change length (``ß`` casefolds to ``ss``), so the cut is
+    placed by counting each original character's normalized length, and kept
+    only if the removed part normalizes to exactly ``count`` letters and the
+    rest to exactly the remaining key. Otherwise None: nothing is removed.
+    """
+    key = _boundary_text_key(text)
+    seen = 0
+    index = len(text)
+    for position, char in enumerate(text):
+        if seen >= count:
+            index = position
+            break
+        seen += len(_boundary_text_key(char))
+    if seen != count:
+        return None
+    removed, rest = text[:index], text[index:]
+    if _boundary_text_key(removed) != key[:count] or _boundary_text_key(rest) != key[count:]:
+        return None
+    while rest and not _boundary_text_key(rest[0]):
+        rest = rest[1:]
+    return (" " if text.startswith(" ") else "") + rest
+
+
+def _trim_boundary_head(
+    segment: dict[str, Any], count: int, not_before: float, heard_until: float
+) -> dict[str, Any] | None:
+    """Remove the first ``count`` letters of ``segment``, or return None.
+
+    The repeated prefix is cut only when it is exactly a run of whole words
+    with times, and every one of those words ends inside the time the previous
+    chunk already heard (up to ``heard_until``). Without word times, or when
+    the match ends inside a word, nothing is removed.
+    """
+    words = segment.get("words")
+    if not isinstance(words, list) or not words:
+        return None
+    head_key = _boundary_text_key(str(segment.get("text", "")))
+    removed_key = ""
+    removed = 0
+    for word in words:
+        if len(removed_key) >= count:
+            break
+        if not isinstance(word, dict):
+            return None
+        try:
+            word_end = float(word["end"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if word_end > heard_until + _BOUNDARY_TIME_SLACK_SECONDS:
+            return None
+        removed_key += _boundary_text_key(str(word.get("word", "")))
+        removed += 1
+    # The removed words must spell exactly the matched prefix: whole words only.
+    if len(removed_key) != count or removed_key != head_key[:count]:
+        return None
+    kept = words[removed:]
+    trimmed = dict(segment)
+    text = _drop_leading_key_chars(str(segment.get("text", "")), count)
+    if text is None:
+        return None
+    trimmed["text"] = text
+    trimmed["words"] = kept or None
+    if kept:
+        trimmed["start"] = max(float(trimmed["start"]), float(kept[0]["start"]))
+    trimmed["start"] = min(max(float(trimmed["start"]), not_before), float(trimmed["end"]))
+    return trimmed
+
+
+def _clamp_segment_to_chunk(segment: dict[str, Any], chunk_start: float, chunk_end: float) -> dict[str, Any]:
+    """D-1: keep segment and word times inside the chunk that produced them."""
+
+    def clamp(value: Any) -> float:
+        return min(max(float(value), chunk_start), chunk_end)
+
+    clamped = {**segment, "start": clamp(segment["start"]), "end": clamp(segment["end"])}
+    words = segment.get("words")
+    if isinstance(words, list):
+        clamped["words"] = [{**word, "start": clamp(word["start"]), "end": clamp(word["end"])} for word in words]
+    return clamped
+
+
+def merge_chunk_boundary_segments(
+    chunks: list[tuple[float, float, list[dict[str, Any]]]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Join per-chunk segments without overrun or boundary duplicates.
+
+    ``chunks`` holds ``(chunk_start, chunk_end, segments)`` with absolute,
+    unclamped segment times. Every segment is clamped to its chunk (D-1);
+    pass ``math.inf`` as the last chunk's end to keep its times as reported.
+
+    VAL-04 D-4: when a chunk boundary falls inside speech, the previous chunk's
+    last segment runs past the boundary and the next chunk's first segment
+    repeats what it heard there. Text is removed only with both kinds of
+    evidence; anything else is kept as is:
+
+    - time: the previous segment's stored end is past the boundary and the
+      next segment starts inside that overrun (it was heard twice);
+    - text: the next segment's letters and digits are exactly the end of the
+      previous segment's. A full repeat (ending within the overrun) is dropped
+      and the previous segment extended to its end; a repeated beginning of at
+      least ``_BOUNDARY_MIN_PARTIAL_CHARS`` letters is cut off, the rest kept.
+
+    Repeated speech separated in time, and a near repeat with other words,
+    are both kept. Returns the merged segments and the number of boundaries
+    changed.
+    """
+    tolerance = _CHUNK_TIMESTAMP_TOLERANCE_SECONDS
+    merged: list[dict[str, Any]] = []
+    changed = 0
+    previous_raw_end: float | None = None
+    for chunk_start, chunk_end, segments in chunks:
+        raw = list(segments)
+        clamped = [_clamp_segment_to_chunk(item, chunk_start, chunk_end) for item in raw]
+        if merged and clamped and previous_raw_end is not None:
+            previous = merged[-1]
+            head = raw[0]
+            heard_twice = previous_raw_end > chunk_start + tolerance and float(head["start"]) < previous_raw_end
+            previous_key = _boundary_text_key(str(previous.get("text", "")))
+            head_key = _boundary_text_key(str(head.get("text", "")))
+            if heard_twice and previous_key and head_key:
+                overlap = _suffix_prefix_overlap(previous_key, head_key)
+                if (
+                    overlap == len(head_key)
+                    and overlap >= _BOUNDARY_MIN_FULL_CHARS
+                    and float(head["end"]) <= previous_raw_end + _BOUNDARY_TIME_SLACK_SECONDS
+                ):
+                    merged[-1] = {**previous, "end": max(float(previous["end"]), clamped[0]["end"])}
+                    clamped = clamped[1:]
+                    changed += 1
+                elif _BOUNDARY_MIN_PARTIAL_CHARS <= overlap < len(head_key):
+                    trimmed = _trim_boundary_head(clamped[0], overlap, float(previous["end"]), previous_raw_end)
+                    if trimmed is not None:
+                        clamped[0] = trimmed
+                        changed += 1
+        previous_raw_end = float(raw[-1]["end"]) if raw else None
+        merged.extend(clamped)
+    return merged, changed
 
 
 @dataclass(frozen=True)
@@ -930,7 +1128,7 @@ def transcribe_project(
     actual_device = device
     primary_compute = engine.primary_compute_type(device, compute_type)
     actual_compute = primary_compute
-    segments_all: list[dict[str, Any]] = []
+    chunk_results: list[tuple[float, float, list[dict[str, Any]]]] = []
     chunk_cache_hits = 0
     started = time.perf_counter()
     attempts: list[dict[str, str]] = []
@@ -963,6 +1161,9 @@ def transcribe_project(
             chunk_suffix = f"_{transcript_name}" if transcript_name != "transcript" else ""
             chunk_path = chunk_dir / f"chunk{chunk_suffix}_{index:04d}.wav"
             chunk_json = chunk_dir / f"chunk{chunk_suffix}_{index:04d}.json"
+            # Clamp only where the next chunk takes over; the last chunk keeps
+            # times as the backend reported them, as before D-1.
+            merge_end = float(start + duration) if index < chunk_count - 1 else math.inf
             signature_payload = {**requested, "chunk_index": index, "start": start, "duration": duration}
             signature = chunk_signature(signature_payload, engine.name, engine.version)
             stage_prefix = "transcribe" if transcript_name == "transcript" else f"transcribe_{transcript_name}"
@@ -976,7 +1177,7 @@ def transcribe_project(
                 requested,
             )
             if reuse.reuse and reuse.segments is not None:
-                segments_all.extend(_offset_segments(reuse.segments, start))
+                chunk_results.append((float(start), merge_end, _offset_segments(reuse.segments, start)))
                 chunk_cache_hits += 1
                 chunk_backends.append(
                     {
@@ -1167,9 +1368,10 @@ def transcribe_project(
                     )
                     progress.finish("failed", error)
                     raise error from exc
-            segments_all.extend(_load_cached_segments(chunk_json, start))
+            chunk_results.append((float(start), merge_end, _load_cached_segments(chunk_json, start)))
             chunk_path.unlink(missing_ok=True)
 
+    segments_all, boundary_merges = merge_chunk_boundary_segments(chunk_results)
     final_segments = [
         SubtitleSegment(
             start=float(item["start"]),
@@ -1226,6 +1428,8 @@ def transcribe_project(
             else "non-production runtime; manual validation required"
         ),
     }
+    if boundary_merges:
+        metadata["chunk_boundary_merge_count"] = boundary_merges
     if glossary_corrections:
         metadata["glossary_correction_count"] = len(glossary_corrections)
         metadata["glossary_correction_rule_count"] = len(glossary_data["corrections"])
