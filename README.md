@@ -92,6 +92,7 @@ macOS는 코드 개발과 경량 전처리, Windows는 실제 제작과 Premiere
 - 설치·플랫폼: [크로스플랫폼·macOS 개발](docs/CROSS_PLATFORM_DEVELOPMENT.md), [Windows 프로덕션](docs/WINDOWS_PRODUCTION.md), [외부 Workspace](docs/EXTERNAL_WORKSPACE.md)
 - 구조·계약: [아키텍처](docs/ARCHITECTURE.md), [작업 요청·결과 계약](docs/AGENT_INTEGRATION_CONTRACT.md), [Extension 개발](docs/EXTENSION_DEVELOPMENT.md), [Recipe 개발](docs/RECIPE_DEVELOPMENT.md), [Premiere 통합](docs/PREMIERE_INTEGRATION.md)
 - VEA Studio(Phase 2): [GUI-01 기술 검증 — Tauri 대 PySide6](docs/VEA_STUDIO_GUI_01_TECH_SPIKE.md)
+- VEA Studio(Phase 2): [Studio 브리지 프로토콜 `vea-studio-bridge-v1`(1차 통합 알파)](docs/VEA_STUDIO_BRIDGE_PROTOCOL.md)
 - 상태·검증: [기능 지원표](docs/FEATURE_SUPPORT_MATRIX.md), [기능 지원 상태판 HTML](docs/feature-support-dashboard.html), [통합 실기 테스트 체크리스트](docs/INTEGRATION_TEST_CHECKLIST.md), [Windows host 검증 체크리스트](docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md)
 - 공개 경계: [보안·개인정보](docs/SECURITY_PRIVACY.md), [라이선스·원본 권리 결정 기록](docs/LICENSE_PROVENANCE.md), [Migration Matrix](docs/MIGRATION_MATRIX.md)
 

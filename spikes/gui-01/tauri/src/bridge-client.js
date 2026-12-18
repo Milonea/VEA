@@ -1,10 +1,13 @@
-// Transport-neutral client for the `vea-studio-bridge-v0` stdio JSON-RPC sidecar.
+// Transport-neutral client for the VEA Studio stdio JSON-RPC sidecar. Written
+// against the GUI-01 `vea-studio-bridge-v0` methods, which the bridge still
+// serves unchanged under `vea-studio-bridge-v1` (docs/VEA_STUDIO_BRIDGE_PROTOCOL.md).
 //
 // The same file runs in the Tauri webview (fed by @tauri-apps/plugin-shell
 // stdout events) and in Node tests (fed by child_process). It only needs a
 // `write(text)` function and calls to `feed(chunk)` with whatever stdout gives.
 
-export const PROTOCOL = "vea-studio-bridge-v0";
+export const PROTOCOL = "vea-studio-bridge-v1";
+export const COMPATIBLE_PROTOCOL = "vea-studio-bridge-v0";
 export const REQUEST_CANCELLED = -32800;
 
 export class BridgeRpcError extends Error {

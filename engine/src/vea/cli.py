@@ -50,7 +50,7 @@ from . import recovery
 from . import sample_project
 from . import setup_check
 from .paths import normalize_path, same_path
-from .project import find_existing_projects, initialize_project, safe_project_name
+from .project import PROJECT_STATUS_ARTIFACTS, find_existing_projects, initialize_project, safe_project_name
 from .relink import relink_project
 from .relink_recovery import relink_recovery
 from .subtitles import (
@@ -3124,13 +3124,7 @@ def _command_report(args: argparse.Namespace) -> int:
         print(f"현재 단계: {checkpoint.get('current_stage') or '없음'}")
         for name, stage in checkpoint.get("stages", {}).items():
             print(f"  {name}: {stage.get('status')} {stage.get('error') or ''}")
-    for relative in (
-        "04_ROUGHCUT/roughcut.xml",
-        "04_ROUGHCUT/edit_map.json",
-        "05_AUDIO/roughcut_voice.wav",
-        "manifest.json",
-        "07_TRANSCRIPTS/transcript.srt",
-    ):
+    for relative in PROJECT_STATUS_ARTIFACTS:
         print(f"{'있음' if (root / relative).exists() else '없음'}: {relative}")
     report = root / "10_REPORTS" / "validation.md"
     if report.exists():
