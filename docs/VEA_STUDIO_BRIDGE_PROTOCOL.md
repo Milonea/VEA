@@ -74,7 +74,7 @@
 | -32003 | `ENGINE_COMMAND_FAILED`, `ENGINE_REJECTED` | 엔진 CLI 실패(종료 코드·`vea recover` 코드 포함) 또는 엔진이 거부한 입력(`ValueError` 등) |
 | -32004 | `PROJECT_BUSY` | 같은 프로젝트에 쓰기 작업이 이미 실행 중(`job_id` 포함) |
 | -32005 | `STALE_PROJECT_EPOCH` | 4절 |
-| -32006 | `PLAN_CHANGED`, `HANDOFF_ON_HOLD`, R5 승인 오류 코드(`APPROVAL_REQUIRED`, `APPROVAL_STALE` 등) | 인계 승인·생성 거부(`changed_fields` 포함) |
+| -32006 | `PLAN_CHANGED`, `APPROVAL_MISMATCH`, `HANDOFF_ON_HOLD`, R5 승인 오류 코드(`APPROVAL_REQUIRED`, `APPROVAL_STALE` 등) | 인계 승인·생성 거부(`changed_fields` 포함, `APPROVAL_MISMATCH`는 6.4.1) |
 | -32007 | `LICENSE_REQUIRED` | 판매 빌드에서 라이선스 확인 실패(`recovery_code`) |
 | -32008 | `JOB_NOT_FOUND` | 모르는 `job_id` |
 | -32009 | `PROTOCOL_UNSUPPORTED` | 1절 |
@@ -90,11 +90,21 @@
 
 | 메서드 | 종류 | 매개변수 | 결과 |
 | --- | --- | --- | --- |
-| `bridge.hello` | 즉시 | `protocol?` | `protocol`, `compatible_protocols`, `engine_version`, `session_id`, `python`, `platform`, `machine`, `methods`, `job_methods`, `tools` |
+| `bridge.hello` | 즉시 | `protocol?` | `protocol`, `compatible_protocols`, `engine_version`, `session_id`, `python`, `platform`, `machine`, `methods`, `job_methods`, `tools`, `capabilities`(6.1.1) |
 | `bridge.ping` | 즉시 | `echo?` | `{pong, echo, t}` |
 | `bridge.shutdown` | 즉시 | — | `{stopping: true}` |
 | `job.cancel` | 즉시 | `job_id` 또는 `id` | 3절 |
 | `job.status` / `job.list` | 즉시 | `job_id` / `active_only?` | 3절 |
+
+#### 6.1.1 `capabilities`
+
+`bridge.hello` 결과의 `capabilities`는 메서드 이름을 키로, 그 메서드가 받는 **선택 기능** 이름 목록을 값으로 둡니다. 메서드가 있는지는 `methods`로, 같은 메서드의 추가 매개변수를 쓸 수 있는지는 `capabilities`로 확인합니다. v1 안에서는 항목을 추가만 하고 빼지 않습니다.
+
+```json
+"capabilities": {"handoff.build": ["expected_approval_id", "expected_plan_id"]}
+```
+
+`capabilities`가 없거나 `handoff.build` 항목에 `expected_approval_id`가 없는 브리지(이 기능 이전 빌드)는 그 매개변수를 모르는 채 무시하고 묶음을 만들 수 있습니다. 호스트는 지원을 확인한 뒤에만 이 대조에 기대야 합니다.
 
 ### 6.2 프로젝트·미디어
 
@@ -135,9 +145,32 @@
 | `roughcut.preview` | 호출 | `instructions?`(없으면 저장된 의뢰문), `fps?` | `instruction_parser.parse_instructions`로 해석만 합니다(`writes_files: false`). 분석된 원본 길이·FPS를 쓰고, 현재 `edit_map` 요약을 함께 줍니다 |
 | `handoff.preview` | 호출 | `srt?`, `srt_timebase?`, `checkpoints?`, `source_checkpoints?`, `sequence_name?` | `premiere_handoff.preview_plan`. `{plan_id, plan, binding, notes, approvable}`, 파일을 쓰지 않음 |
 | `handoff.approve` | 호출 | `confirm: true`, `expected_plan_id`, 미리보기와 같은 옵션 | 미리보기를 다시 계산해 `plan_id`가 `expected_plan_id`와 같을 때만 `premiere_handoff.approve_plan`을 부릅니다. 다르면 `PLAN_CHANGED`로 거부하고 아무것도 쓰지 않습니다. 사람이 본 계획만 승인됩니다 |
-| `handoff.build` | 호출 | — | `premiere_handoff.build_bundle`. 승인을 다시 대조하고 `06_HANDOFF/premiere/<승인 ID>/`를 만들거나 기존 묶음을 확인만 합니다(`reused: true`, 덮어쓰지 않음). 결과 `status`는 `ready` 또는 `needs_relink` |
+| `handoff.build` | 호출 | `expected_approval_id?`, `expected_plan_id?` | `premiere_handoff.build_bundle`. 승인을 다시 대조하고 `06_HANDOFF/premiere/<승인 ID>/`를 만들거나 기존 묶음을 확인만 합니다(`reused: true`, 덮어쓰지 않음). 기대값을 넣으면 쓰기 전에 현재 승인과 대조합니다(아래). 결과 `status`(`ready` 또는 `needs_relink`), `approval_id`, `plan_id`, `folder`, `reused` 등 |
 | `checkpoint.list` | 호출 | — | `checkpoint.json`을 읽기만 합니다(`Checkpoint` 객체는 저장·손상 파일 격리를 하므로 쓰지 않음). 단계별 상태·시각·오류·산출물, `resumable` |
 | `diagnostics.check` | 호출 | `language?`, `config?`, `profile?`, `video_workspace_root?` | `vea setup check`와 같은 `setup_check.run_checks` 보고서, 종료 코드, 실패·경고 항목의 복구 안내(`recovery.guidance`) |
+
+#### 6.4.1 `handoff.build` 승인 사전 대조
+
+`handoff.approve`를 다시 부르면(같은 계획이어도) 새 승인 ID가 발급되어 이전 승인을 대체합니다. 호스트가 화면에 띄운 승인이 그 사이에 바뀌었을 때 엉뚱한 승인으로 묶음을 만들지 않도록, `handoff.build`는 선택 매개변수 두 개를 받습니다.
+
+| 매개변수 | 대조 대상 |
+| --- | --- |
+| `expected_approval_id` | 현재 유효한 승인 기록(`approval.json`)의 `approval_id` |
+| `expected_plan_id` | 그 승인이 결속한 `binding.plan_id` |
+
+- 둘 다 선택이며 비어 있지 않은 문자열이어야 합니다(아니면 `-32602`). 넣은 것만 대조합니다. 둘 다 생략하면 이전과 똑같이 동작합니다(하위 호환).
+- 대조는 `premiere_handoff.build_bundle` 안에서 승인 기록을 검증한 **바로 뒤, 디스크에 쓰기 전에** 합니다. 묶음은 이때 읽은 승인으로만 만들므로 대조한 승인과 쓰는 승인이 갈라지지 않습니다. 브리지 안의 다른 쓰기 요청은 같은 프로젝트 잠금(`PROJECT_BUSY`)으로 막힙니다.
+- 하나라도 다르면 `-32006`, `error_code: "APPROVAL_MISMATCH"`로 거부합니다. 새 묶음 폴더·임시 폴더·원장·매체 확인 보고서를 만들거나 고치지 않으며, 어느 승인 폴더(이전 승인 ID 포함)에도 새 묶음이 생기지 않습니다. 현재 승인의 묶음이 이미 있어도 재사용 확인까지 가지 않습니다.
+- 오류 `data`: `changed_fields`(`approval_id`·`plan_id` 중 다른 것), 넣은 기대값(`expected_approval_id`·`expected_plan_id`), 현재 값(`current_approval_id`, `current_plan_id`), `detail`, `meta`.
+
+```json
+{"code": -32006, "message": "Handoff approval mismatch",
+ "data": {"error_code": "APPROVAL_MISMATCH", "changed_fields": ["approval_id"],
+          "expected_approval_id": "<이전 승인 ID>", "current_approval_id": "<현재 승인 ID>",
+          "current_plan_id": "<계획 ID>", "detail": "...", "meta": {"...": "..."}}}
+```
+
+호스트는 `handoff.approve` 결과의 `approval.approval_id`와 `plan_id`를 저장해 두었다가 `handoff.build`에 그대로 보냅니다. `APPROVAL_MISMATCH`를 받으면 `handoff.preview`부터 다시 보여 주고 사용자 확인을 다시 받습니다.
 
 R5 승인 규칙(승인 기록·원장·결속값 대조, 원본·기존 시퀀스 불변)은 `premiere_handoff` 모듈이 그대로 지킵니다. 브리지는 승인을 대신 만들지 않으며, `handoff.approve`는 호스트가 사용자 확인을 받은 뒤에만 보내야 합니다.
 
@@ -151,7 +184,7 @@ R5 승인 규칙(승인 기록·원장·결속값 대조, 원본·기존 시퀀�
 2. 요청 `id`는 응답 매칭에만, 작업 화면 상태는 `job_id`로 관리합니다.
 3. 프로젝트를 바꾸면 이전 작업을 취소하거나 무시하고, `meta.project_epoch`가 다른 프레임은 화면에 반영하지 않습니다. 쓰기 요청에는 `expect_project_epoch`를 넣습니다.
 4. 작업 상태는 `job.finished` 하나로 끝납니다. 그 뒤 같은 `job_id` 프레임이 오면 버립니다(브리지는 보내지 않지만 호스트도 방어합니다).
-5. `handoff.approve`는 사용자가 본 `handoff.preview`의 `plan_id`를 `expected_plan_id`로 보냅니다.
+5. `handoff.approve`는 사용자가 본 `handoff.preview`의 `plan_id`를 `expected_plan_id`로 보냅니다. `bridge.hello`의 `capabilities["handoff.build"]`에 `expected_approval_id`가 있으면 `handoff.build`에 승인 결과의 `approval_id`·`plan_id`를 `expected_approval_id`·`expected_plan_id`로 보냅니다(6.4.1).
 6. 브리지 프로세스가 끝나면(크래시 포함) 실행 중 작업을 모두 실패로 표시하고 다시 띄웁니다. 새 `session_id`를 확인합니다.
 
 ## 8. 검증
@@ -160,7 +193,8 @@ R5 승인 규칙(승인 기록·원장·결속값 대조, 원본·기존 시퀀�
 | --- | --- |
 | v0 호환: 프레이밍, 오류 코드, `progress` 순서, stdout 오염 차단, 실제 파이프 취소, 한글 경로 파형·원본 불변 | CI(`test_studio_bridge.py`, `npm test`의 GUI-01 Node 클라이언트) |
 | 구조화 오류·메타 순번, 엔진 예외·`SystemExit` 뒤 생존, 프로젝트 세대와 늦은 요청 거부, 종료 뒤 진행률 차단, 승인 확인 요구 | CI(`test_studio_bridge_v1.py` 단위) |
-| 실제 하위 프로세스: 한글·공백 경로에서 `project.create` → `media.streams` → `roughcut.preview` → `roughcut.generate` → `checkpoint.list` → `checkpoint.resume` → `transcription.start`(가짜 faster-whisper 모듈, 모델 다운로드 없음) → `transcription.status` → `silence.analyze`(검수 SRT 없음 → 종료 코드 2, `needs_review`) → `handoff.preview` → 다른 계획 승인 거부 → `handoff.approve` → `handoff.build`(재실행 시 재사용) → `diagnostics.check`, 원본 SHA-256·수정 시각 불변 | CI(`test_alpha_flow_over_real_process_with_korean_paths`) |
+| 실제 하위 프로세스: 한글·공백 경로에서 `project.create` → `media.streams` → `roughcut.preview` → `roughcut.generate` → `checkpoint.list` → `checkpoint.resume` → `transcription.start`(가짜 faster-whisper 모듈, 모델 다운로드 없음) → `transcription.status` → `silence.analyze`(검수 SRT 없음 → 종료 코드 2, `needs_review`) → `handoff.preview` → 다른 계획 승인 거부 → `handoff.approve` → 승인 교체 뒤 이전 승인 ID로 `handoff.build` 거부 → 기대값을 맞춘 `handoff.build`(재실행 시 재사용) → `diagnostics.check`, 원본 SHA-256·수정 시각 불변 | CI(`test_alpha_flow_over_real_process_with_korean_paths`) |
+| `handoff.build` 승인 사전 대조: `bridge.hello`의 `capabilities`, 승인 교체 뒤 이전 `expected_approval_id`·다른 `expected_plan_id`로 `APPROVAL_MISMATCH`, 어느 승인 폴더에도 새 묶음 없음, 맞는 기대값으로 생성, 생성 뒤에도 이전 ID 거부, 기대값 없는 호출의 기존 동작 | CI(실제 하위 프로세스 `test_alpha_flow_over_real_process_with_korean_paths`, 엔진 단위 `test_build_with_replaced_approval_expectation_writes_nothing`, 브리지 단위 `test_hello_advertises_handoff_build_expectations`, `test_handoff_build_rejects_malformed_expectations`) |
 | 실제 하위 프로세스: 전사 중 `PROJECT_BUSY`, `job.cancel` → `cancelled`(-32800) 15초 안, 종료 뒤 프레임 없음, 엔진 CLI 실패의 종료 코드·복구 코드 전달, 취소 뒤 `bridge.ping` 응답 | CI(`test_cancel_conflict_and_engine_errors_over_real_process`) |
 | 실제 faster-whisper 모델·CUDA 전사의 진행률·취소 | 검증 대기(Windows CUDA, Apple Silicon 실기) |
 | Windows에서 취소 시 terminate 동작, 한글 사용자 이름 경로 | 검증 대기 |

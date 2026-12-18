@@ -94,6 +94,20 @@ class ApprovalProblem(HandoffError):
         self.changed_fields = list(changed_fields or [])
 
 
+class ApprovalMismatch(ApprovalProblem):
+    """The caller expected a different approval or plan than the one in effect."""
+
+    def __init__(self, expected: dict[str, str], current: dict[str, str]) -> None:
+        fields = sorted(key for key, value in expected.items() if value != current.get(key))
+        super().__init__(
+            "APPROVAL_MISMATCH",
+            "호출자가 기대한 승인·계획이 현재 유효한 승인과 다릅니다. 인계 묶음을 만들지 않았습니다.",
+            fields,
+        )
+        self.expected = dict(expected)
+        self.current = dict(current)
+
+
 # ---------------------------------------------------------------------------
 # small helpers
 
@@ -922,11 +936,28 @@ def _reuse_bundle(root: Path, approval_id: str, record: dict[str, Any], plan: di
     return manifest
 
 
-def build_bundle(project_dir: str | Path) -> dict[str, Any]:
-    """Write ``06_HANDOFF/premiere/<approval_id>/`` from the approved plan."""
+def build_bundle(
+    project_dir: str | Path,
+    *,
+    expected_approval_id: str | None = None,
+    expected_plan_id: str | None = None,
+) -> dict[str, Any]:
+    """Write ``06_HANDOFF/premiere/<approval_id>/`` from the approved plan.
+
+    ``expected_approval_id`` / ``expected_plan_id`` (optional) name the approval
+    and plan the caller showed the user. They are compared with the approval in
+    effect right after it is checked and before anything is written, so a
+    caller holding a replaced approval gets ``APPROVAL_MISMATCH`` and no bundle
+    folder is created or touched.
+    """
     root = Path(project_dir).expanduser().resolve()
     record, plan, _ = check_approval(root)
     approval_id = record["approval_id"]
+    expected = {key: value for key, value in (("approval_id", expected_approval_id), ("plan_id", expected_plan_id))
+                if value is not None}
+    current = {"approval_id": approval_id, "plan_id": record["binding"]["plan_id"]}
+    if any(value != current[key] for key, value in expected.items()):
+        raise ApprovalMismatch(expected, current)
     target = root / BUNDLE_ROOT / approval_id
     if target.exists():
         with _ledger_lock(root):
