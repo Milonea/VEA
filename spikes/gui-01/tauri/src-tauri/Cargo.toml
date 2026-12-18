@@ -1,0 +1,21 @@
+[package]
+name = "vea-studio-tauri-poc"
+version = "0.0.0"
+description = "GUI-01 spike: Tauri 2 host for the VEA stdio bridge"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "vea_studio_tauri_poc_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

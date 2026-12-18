@@ -24,6 +24,7 @@ Windows에서 원본을 분석하고 승인한 편집 계획으로 FCP7 XML과 S
 
 ## 결정 필요
 
+- [ ] VEA Studio 데스크톱 호스트: GUI-01 권장안은 PySide6 호스트 + 별도 프로세스 Python 브리지입니다. 프레임 정확 탐색·Windows 실기 결과를 보고 확정합니다([GUI-01 기술 검증](docs/VEA_STUDIO_GUI_01_TECH_SPIKE.md)).
 - [ ] R7 배포 운영: 결제 서비스 선택, 시험판 기간, 구매 라이선스의 포함 버전(`max_version`) 정책, 기기 변경 허용 횟수, 판매처 서명 키 보관·교체 절차.
 - [ ] Recipe `set_text` action: 공통 `PlanOperation`에 대응 action이 없고 코드에도 의미 정의가 없어 차단 중입니다. 계약 v1에 action을 추가할지 정해야 합니다([Recipe 개발](docs/RECIPE_DEVELOPMENT.md)).
 - [ ] JSX/CEP/After Effects 어댑터 도입 여부: Adobe SDK 재배포 권리와 호스트 호환성 확인 전에는 이전하지 않습니다. 검수 SRT → 캡션 트랙 자동 생성(ExtendScript `createCaptionTrack`)은 이 결정이 먼저 필요합니다.
