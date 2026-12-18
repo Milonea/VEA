@@ -312,6 +312,27 @@ def test_reapproval_after_change_builds_new_bundle_without_touching_old(project)
     assert {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in first.iterdir()} == first_hashes
 
 
+def test_build_with_replaced_approval_expectation_writes_nothing(project):
+    stale = handoff.approve_plan(project)["approval"]
+    current = handoff.approve_plan(project)["approval"]
+    plan_id = current["binding"]["plan_id"]
+    for kwargs, changed in (
+        ({"expected_approval_id": stale["approval_id"]}, ["approval_id"]),
+        ({"expected_plan_id": "other-plan"}, ["plan_id"]),
+        ({"expected_approval_id": "x", "expected_plan_id": "y"}, ["approval_id", "plan_id"]),
+    ):
+        with pytest.raises(handoff.ApprovalMismatch) as caught:
+            handoff.build_bundle(project, **kwargs)
+        assert caught.value.code == "APPROVAL_MISMATCH" and caught.value.changed_fields == changed
+        assert caught.value.current == {"approval_id": current["approval_id"], "plan_id": plan_id}
+        assert not (project / handoff.BUNDLE_ROOT).exists()
+    result = handoff.build_bundle(project, expected_approval_id=current["approval_id"], expected_plan_id=plan_id)
+    assert result["manifest"]["approval_id"] == current["approval_id"]
+    with pytest.raises(handoff.ApprovalMismatch):
+        handoff.build_bundle(project, expected_approval_id=stale["approval_id"])  # also refused on reuse
+    assert [path.name for path in (project / handoff.BUNDLE_ROOT).iterdir()] == [current["approval_id"]]
+
+
 # ---------------------------------------------------------------------------
 # bundle contents
 

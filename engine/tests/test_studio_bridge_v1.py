@@ -195,7 +195,7 @@ def test_delayed_call_keeps_the_project_open_at_acceptance(monkeypatch: pytest.M
             return original_spawn(self, name, held)
         return original_spawn(self, name, target)
 
-    def spy_build(project_dir):
+    def spy_build(project_dir, **expected):
         root = Path(project_dir)
         built_for.append(root)
         folder = root / "06_HANDOFF" / "premiere" / "spy-approval"
@@ -230,6 +230,23 @@ def test_delayed_call_keeps_the_project_open_at_acceptance(monkeypatch: pytest.M
     assert by_id[4]["result"]["meta"]["project_epoch"] == 3
     assert by_id[4]["result"]["meta"]["current_project_epoch"] == 4
     assert not (second / "06_HANDOFF" / "premiere").exists()
+
+
+def test_hello_advertises_handoff_build_expectations() -> None:
+    by_id = _by_id(_run_inprocess(_req(1, "bridge.hello")))
+    capabilities = by_id[1]["result"]["capabilities"]
+    assert capabilities["handoff.build"] == ["expected_approval_id", "expected_plan_id"]
+    assert set(capabilities) <= set(by_id[1]["result"]["methods"])
+
+
+def test_handoff_build_rejects_malformed_expectations(tmp_path: Path) -> None:
+    by_id = _by_id(_run_inprocess(
+        _req(1, "project.create", project_dir=str(tmp_path / "p")),
+        _req(2, "handoff.build", expected_approval_id=""),
+        _req(3, "handoff.build", expected_plan_id=7),
+    ))
+    for request_id in (2, 3):
+        assert by_id[request_id]["error"]["code"] == studio_bridge.INVALID_PARAMS
 
 
 def test_no_progress_after_job_finished_and_job_seq_is_monotonic() -> None:
@@ -429,12 +446,42 @@ def test_alpha_flow_over_real_process_with_korean_paths(tmp_path: Path, fake_mod
         refused = bridge.call("handoff.approve", confirm=True, expected_plan_id="plan-that-was-never-shown")
         assert refused["error"]["data"]["error_code"] == "PLAN_CHANGED"
         assert not (project / premiere_handoff.APPROVAL_FILE).exists()
+        hello = bridge.call("bridge.hello")["result"]
+        assert {"expected_approval_id", "expected_plan_id"} <= set(hello["capabilities"]["handoff.build"])
+        replaced = bridge.call("handoff.approve", confirm=True, expected_plan_id=handoff["plan_id"])["result"]
         approved = bridge.call("handoff.approve", confirm=True, expected_plan_id=handoff["plan_id"])["result"]
         assert approved["plan_id"] == handoff["plan_id"]
-        built = bridge.call("handoff.build")["result"]
-        assert built["status"] == "ready" and built["approval_id"] == approved["approval"]["approval_id"]
+        stale_id, current_id = replaced["approval"]["approval_id"], approved["approval"]["approval_id"]
+        assert stale_id != current_id  # the second approval replaced the first
+        bundle_root = project / premiere_handoff.BUNDLE_ROOT
+
+        def bundle_entries() -> list[str]:
+            return sorted(path.name for path in bundle_root.iterdir()) if bundle_root.exists() else []
+
+        # A host still holding the replaced approval (or another plan) is refused
+        # before anything is written: no folder for either approval appears.
+        for expectation, changed in (
+            ({"expected_approval_id": stale_id}, ["approval_id"]),
+            ({"expected_plan_id": "plan-that-was-never-shown"}, ["plan_id"]),
+            ({"expected_approval_id": stale_id, "expected_plan_id": handoff["plan_id"]}, ["approval_id"]),
+        ):
+            refused = bridge.call("handoff.build", **expectation)
+            assert refused["error"]["code"] == studio_bridge.APPROVAL_ERROR, refused
+            data = refused["error"]["data"]
+            assert data["error_code"] == "APPROVAL_MISMATCH" and data["changed_fields"] == changed
+            assert data["current_approval_id"] == current_id and data["current_plan_id"] == handoff["plan_id"]
+            assert bundle_entries() == []
+
+        built = bridge.call("handoff.build", expected_approval_id=current_id,
+                            expected_plan_id=handoff["plan_id"])["result"]
+        assert built["status"] == "ready" and built["approval_id"] == current_id
+        assert built["plan_id"] == handoff["plan_id"]
         assert Path(built["folder"]).is_dir() and Path(built["folder"]).is_relative_to(project.resolve())
-        rebuilt = bridge.call("handoff.build")["result"]
+        assert bundle_entries() == [current_id]
+        refused = bridge.call("handoff.build", expected_approval_id=stale_id)
+        assert refused["error"]["data"]["error_code"] == "APPROVAL_MISMATCH"
+        assert bundle_entries() == [current_id]
+        rebuilt = bridge.call("handoff.build")["result"]  # no expectation: unchanged behaviour
         assert rebuilt["reused"] is True  # an existing bundle is checked, never overwritten
 
         diagnostics = bridge.call("diagnostics.check")["result"]

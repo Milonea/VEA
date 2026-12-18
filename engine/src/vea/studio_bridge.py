@@ -182,6 +182,7 @@ class BridgeServer:
         self.project: dict[str, Any] | None = None
         self._busy_projects: dict[str, str] = {}
         self.engine = engine_methods.EngineMethods(self)
+        self.engine_capabilities = engine_methods.CAPABILITIES
         self._methods: dict[str, Method] = {
             # v0 surface, unchanged parameters and result fields.
             "bridge.hello": Method("inline", self._hello),
@@ -574,6 +575,7 @@ class BridgeServer:
             "methods": sorted(self._methods),
             "job_methods": sorted(name for name, item in self._methods.items() if item.kind == "job"),
             "tools": {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe")},
+            "capabilities": {name: list(items) for name, items in self.engine_capabilities.items()},
         }
 
     @staticmethod

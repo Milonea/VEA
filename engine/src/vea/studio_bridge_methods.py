@@ -38,6 +38,12 @@ if TYPE_CHECKING:
     from .studio_bridge import BridgeServer, Job, ProgressFn, RequestContext
 
 CHECKPOINT_POLL_SECONDS = 0.25
+# Optional behaviours a host can feature-detect through bridge.hello
+# ("capabilities"), keyed by method. Only additions; never remove an entry
+# within vea-studio-bridge-v1.
+CAPABILITIES: dict[str, list[str]] = {
+    "handoff.build": ["expected_approval_id", "expected_plan_id"],
+}
 CANCEL_GRACE_SECONDS = 5.0
 OUTPUT_TAIL_LINES = 40
 RECOVERY_LINE = re.compile(r"vea recover ([A-Z][A-Z0-9_]+)")
@@ -144,6 +150,11 @@ class EngineMethods:
     # -- errors -------------------------------------------------------------
     def translate(self, exc: BaseException, method: str, log: Any) -> Any:
         b = _bridge()
+        if isinstance(exc, premiere_handoff.ApprovalMismatch):
+            return b.BridgeError(b.APPROVAL_ERROR, "Handoff approval mismatch", {
+                "error_code": exc.code, "detail": str(exc), "changed_fields": list(exc.changed_fields),
+                **{f"expected_{key}": value for key, value in exc.expected.items()},
+                **{f"current_{key}": value for key, value in exc.current.items()}})
         if isinstance(exc, premiere_handoff.ApprovalProblem):
             return b.BridgeError(b.APPROVAL_ERROR, "Handoff approval rejected", {
                 "error_code": exc.code, "detail": str(exc), "changed_fields": list(exc.changed_fields or [])})
@@ -607,15 +618,22 @@ class EngineMethods:
     def handoff_build(self, ctx: "RequestContext", params: dict[str, Any]) -> dict[str, Any]:
         self._license_check()
         root = self._project_dir(ctx, params)
+        expected = {
+            "expected_approval_id": self._opt_str(params, "expected_approval_id"),
+            "expected_plan_id": self._opt_str(params, "expected_plan_id"),
+        }
 
         def work() -> dict[str, Any]:
-            result = premiere_handoff.build_bundle(root)
+            # build_bundle compares the expectations with the approval in effect
+            # before it writes anything (APPROVAL_MISMATCH otherwise).
+            result = premiere_handoff.build_bundle(root, **expected)
             manifest = result["manifest"]
             return {
                 "status": result["status"],
                 "reused": result["reused"],
                 "folder": str(result["folder"]),
                 "approval_id": manifest.get("approval_id"),
+                "plan_id": manifest.get("plan_id"),
                 "files": sorted(premiere_handoff.BUNDLE_FILES.values()),
                 "clip_count": manifest.get("clip_count"),
                 "cue_count": manifest.get("cue_count"),
