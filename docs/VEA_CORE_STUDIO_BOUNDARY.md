@@ -73,6 +73,7 @@
 | `engine/src/vea/studio_bridge.py`, `engine/tests/test_studio_bridge.py` | Core(공개 브리지) | 이름에 "studio"가 있지만 어떤 GUI든 쓸 수 있는 공개 인터페이스입니다. 이 작업에서는 수정하지 않으며, 이름·버전 계약 승격은 GUI-02에서 정합니다. |
 | `spikes/gui-01/**` | Core(공개 실험 기록) | GUI-01 결정 근거로 남깁니다. **이 ADR 이후 프로덕션 GUI 코드(GUI-02 이후)는 공개 `spikes/`에 더하지 않고 Studio 저장소에서 작성**합니다. Studio는 MIT 조건(저작권·허가 고지 유지)으로 spike 코드를 가져갈 수 있습니다. |
 | `docs/VEA_STUDIO_GUI_01_TECH_SPIKE.md` | Core(공개 문서) | 기술 비교는 공개해도 됩니다. 가격·판매량·계약 같은 사업 자료는 이후 공개 문서에 쓰지 않습니다. |
+| `design-system/**`, `docs/VEA_STUDIO_DESIGN_SYSTEM.md` | Core(공개, **P3 분류는 소유자 승인 대기**) | GUI-02(AMO-27)의 중립 다크 토큰·접근성 대비 계약·토큰→QSS/`QPalette` 생성기와 검사 코드만 둡니다. 엔진을 import하지 않고 엔진도 이것을 import하지 않습니다. 로고·아이콘 원본·브랜드 테마·Figma 원본·Studio 앱 화면 코드는 계속 P2로 Studio 쪽에 둡니다([디자인 시스템 9절](VEA_STUDIO_DESIGN_SYSTEM.md#9-배치와-corestudio-경계)). |
 
 ### 2.4 경계를 지키는 규칙
 
@@ -262,6 +263,7 @@ Studio가 의존해도 되는 표면과 각자의 버전 규칙입니다. 이 �
 | Core 엔진·CLI·계약·브리지·검증 코드, 개발자 문서, 합성 테스트 Fixture | P3 | |
 | 라이선스 **검증** 코드, 공개 키가 비어 있는 `distribution_build.py`, 로컬 시뮬레이터 | P3 | sandbox 키는 저장소 밖 |
 | GUI-01 기술 검증 문서·spike 코드 | P3 | 이미 MIT 공개 |
+| 중립 디자인 토큰·대비 계약·QSS/`QPalette` 생성기(`design-system/`) | P3(소유자 승인 대기) | 브랜드 테마·아이콘·화면 디자인 원본은 P2 |
 
 공개 저장소의 현재 자동 방어(확인): `tools/check_public_hygiene.py`(미디어·편집기 프로젝트 확장자, 50 MiB 초과, 대표적 개인 키·토큰 패턴, 사용자 절대 경로), `secret-scan` workflow(Gitleaks). 후속 작업으로 `.p12`·`.pfx`·`.p8` 확장자 차단과 Studio 패키지 이름(`vea_studio`) 유입 차단을 위생 검사에 더하는 것을 제안합니다. 자동 검사는 사업 자료·디자인 원본처럼 형식이 일정하지 않은 P2를 잡지 못하므로 PR 검토에서 이 표로 확인합니다.
 
