@@ -263,6 +263,39 @@
     };
   }
 
+  function requestKey(record, plan) {
+    return { approvalId: record ? record.approvalId : null, fingerprint: planFingerprint(plan) };
+  }
+
+  /**
+   * "인계 묶음 생성"을 한 번 누른 결과를 요청 기록으로 남깁니다. 생성 결과나
+   * 거부 사유는 그때의 승인 ID·계획 지문에만 묶이며, 나중에 승인하거나 계획을
+   * 바꿔도 자동으로 다시 생성하지 않습니다.
+   */
+  function requestHandoff(record, plan, segments, textFor) {
+    const result = buildHandoff(record, plan, segments, textFor);
+    return { ...requestKey(record, plan), status: result.ok ? "built" : "refused", result };
+  }
+
+  /**
+   * 화면을 다시 그릴 때 요청 기록이 아직 현재 승인·계획에 해당하는지 봅니다.
+   * - 거부 기록: 승인이나 계획이 바뀌면 지웁니다(null). 다시 눌러야 합니다.
+   * - 생성 기록: 승인이나 계획이 바뀌면 그때의 거부 사유로 바꿔 무효화합니다.
+   *   이 거부 기록도 이후 승인·계획이 바뀌면 지워지므로 자동 재생성은 없습니다.
+   */
+  function reconcileHandoffRequest(request, record, plan) {
+    if (!request) return null;
+    const current = requestKey(record, plan);
+    const unchanged = request.approvalId === current.approvalId && request.fingerprint === current.fingerprint;
+    if (unchanged) return request;
+    if (request.status === "refused") return null;
+    const state = approvalState(record, plan);
+    let code = "APPROVAL_STALE";
+    if (plan.status !== "ready") code = "PLAN_BLOCKED";
+    else if (state === "none") code = "APPROVAL_NOT_ISSUED";
+    return { ...current, status: "refused", result: { ok: false, code }, invalidated: true };
+  }
+
   return Object.freeze({
     SAMPLE,
     INSTRUCTIONS,
@@ -278,6 +311,8 @@
     planFingerprint,
     approve,
     approvalState,
-    buildHandoff
+    buildHandoff,
+    requestHandoff,
+    reconcileHandoffRequest
   });
 });

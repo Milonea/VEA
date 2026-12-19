@@ -176,3 +176,51 @@ test("html pages only reference keys present in the dictionaries", () => {
     }
   }
 });
+
+test("withLang carries the language on in-site links only", () => {
+  assert.equal(i18n.withLang("demo.html", "en"), "demo.html?lang=en");
+  assert.equal(i18n.withLang("index.html#features", "en"), "index.html?lang=en#features");
+  assert.equal(i18n.withLang("demo.html?lang=ko&x=1#a", "en"), "demo.html?lang=en&x=1#a");
+  assert.equal(i18n.withLang("#main", "en"), "#main");
+  assert.equal(i18n.withLang("https://github.com/Milonea/VEA", "en"), "https://github.com/Milonea/VEA");
+  assert.equal(i18n.withLang("mailto:x@example.com", "en"), "mailto:x@example.com");
+  assert.equal(i18n.withLang("//example.com/a", "en"), "//example.com/a");
+});
+
+test("a refused handoff request is dropped once approval arrives; it never auto-builds", () => {
+  const current = plan(["preserveJoke", "deleteAside"]);
+  let request = core.requestHandoff(null, current, SAMPLE.segments, text("ko"));
+  assert.equal(request.status, "refused");
+  assert.equal(request.result.code, "APPROVAL_NOT_ISSUED");
+  assert.equal(core.reconcileHandoffRequest(request, null, current), request, "same state keeps the refusal visible");
+  const { record } = core.approve(current);
+  request = core.reconcileHandoffRequest(request, record, current);
+  assert.equal(request, null, "approval alone does not build");
+  request = core.requestHandoff(record, current, SAMPLE.segments, text("ko"));
+  assert.equal(request.status, "built");
+  assert.equal(core.reconcileHandoffRequest(request, record, current), request);
+});
+
+test("a built handoff is invalidated when the plan changes and re-approval does not rebuild", () => {
+  const original = plan(["preserveJoke", "deleteAside"]);
+  const first = core.approve(original).record;
+  let request = core.requestHandoff(first, original, SAMPLE.segments, text("ko"));
+  assert.equal(request.status, "built");
+
+  const changed = plan(["preserveJoke", "deleteAside"], { minSilenceMs: 2000 });
+  request = core.reconcileHandoffRequest(request, first, changed);
+  assert.equal(request.status, "refused");
+  assert.equal(request.result.code, "APPROVAL_STALE");
+  assert.equal(request.invalidated, true);
+
+  const second = core.approve(changed).record;
+  assert.notEqual(second.approvalId, first.approvalId);
+  assert.equal(core.reconcileHandoffRequest(request, second, changed), null, "re-approval clears the stale result without building");
+
+  const built = core.requestHandoff(second, changed, SAMPLE.segments, text("ko"));
+  const reverted = core.reconcileHandoffRequest(core.reconcileHandoffRequest(built, second, original), first, original);
+  assert.equal(reverted, null, "returning to an older approved plan does not resurrect a bundle");
+
+  const blocked = plan(["invalidRange"]);
+  assert.equal(core.reconcileHandoffRequest(built, second, blocked).result.code, "PLAN_BLOCKED");
+});

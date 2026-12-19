@@ -13,6 +13,7 @@
 | `assets/demo.js` | 데모 화면 연결 |
 | `assets/styles.css` | 반응형·다크/라이트 공용 스타일 |
 | `tests/site.test.js` | 데모 계산·번역 사전 Node.js 테스트(`npm test`에 포함) |
+| `tests/test_site_browser.py` | Playwright 브라우저 테스트: 홈↔데모 이동·새로고침의 언어 유지, 인계 생성 요청 무효화(CI에서 실행) |
 
 로고와 파비콘은 저장소가 이미지 파일(`*.svg`, `*.png` 등)을 `.gitignore`로 막고 있어 별도 파일 없이 HTML 안의 인라인 SVG와 `data:` URI로 넣었습니다.
 
@@ -32,9 +33,15 @@ python -m http.server 8000 --directory site
 ```bash
 python tools/check_site.py      # 로컬 자원·링크·CSP·한/영 키 일치·네트워크 API 금지
 node --test site/tests/*.test.js
+# 브라우저 테스트(선택 의존성: pip install playwright==1.59.0 && python -m playwright install chromium)
+python -m unittest discover -s site/tests -p "test_*.py" -v
 ```
 
-`tools/check_site.py`는 CI(`.github/workflows/validate.yml`)와 `python tools/validate.py --scope all`에서도 실행됩니다. 브라우저 렌더링·접근성 도구 검사는 자동화하지 않았으므로 수동으로 확인합니다.
+언어는 `?lang=` → 저장된 선택 → 브라우저 언어 → 한국어 순서로 정하고, 정해진 언어를 저장하면서 주소의 `lang`(기록을 남기지 않는 `replaceState`)과 사이트 안 링크의 `lang`에 함께 반영합니다. 그래서 홈↔데모 이동과 새로고침, 저장소를 쓸 수 없는 환경에서도 현재 언어가 유지됩니다.
+
+데모의 "인계 묶음 생성" 결과(생성 또는 거부)는 누른 시점의 승인 ID·계획 지문에 묶입니다. 승인이나 계획이 바뀌면 이전 요청은 무효가 되고(생성 결과는 거부 사유로 바뀜), 다시 승인해도 자동으로 생성하지 않으므로 생성 버튼을 다시 눌러야 합니다.
+
+`tools/check_site.py`는 CI(`.github/workflows/validate.yml`)와 `python tools/validate.py --scope all`에서도 실행됩니다. 브라우저 테스트는 Chromium 계열만 다룹니다. Safari·Firefox와 접근성 도구 검사는 자동화하지 않았으므로 수동으로 확인합니다.
 
 ## GitHub Pages 게시
 

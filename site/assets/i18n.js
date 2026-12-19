@@ -333,6 +333,22 @@
     }
   }
 
+  /**
+   * 사이트 안 상대 링크에 `lang` 쿼리를 붙입니다. 외부·`#`만 있는 링크와
+   * mailto 등은 그대로 둡니다. 기존 쿼리와 `#조각`은 보존합니다.
+   */
+  function withLang(href, lang) {
+    if (!href || href.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//")) return href;
+    const hashIndex = href.indexOf("#");
+    const hash = hashIndex >= 0 ? href.slice(hashIndex) : "";
+    const beforeHash = hashIndex >= 0 ? href.slice(0, hashIndex) : href;
+    const queryIndex = beforeHash.indexOf("?");
+    const path = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
+    const params = new URLSearchParams(queryIndex >= 0 ? beforeHash.slice(queryIndex + 1) : "");
+    params.set("lang", lang);
+    return `${path}?${params.toString()}${hash}`;
+  }
+
   /** 문서의 data-i18n* 속성을 선택한 언어로 바꿉니다. */
   function apply(doc, lang) {
     doc.documentElement.lang = lang;
@@ -349,6 +365,23 @@
     if (titleKey) doc.title = translate(lang, titleKey);
     for (const button of doc.querySelectorAll("[data-lang-option]")) {
       button.setAttribute("aria-pressed", String(button.getAttribute("data-lang-option") === lang));
+    }
+    /* 홈↔데모 이동에도 현재 언어가 따라가도록 사이트 안 링크에 lang을 붙입니다. */
+    for (const link of doc.querySelectorAll("a[href]")) {
+      if (!link.hasAttribute("data-base-href")) link.setAttribute("data-base-href", link.getAttribute("href"));
+      link.setAttribute("href", withLang(link.getAttribute("data-base-href"), lang));
+    }
+  }
+
+  /** 새로고침해도 현재 언어가 유지되도록 주소의 lang 쿼리를 바꿉니다(기록은 남기지 않음). */
+  function syncLocation(win, lang) {
+    try {
+      const url = new URL(win.location.href);
+      if (url.searchParams.get("lang") === lang) return;
+      url.searchParams.set("lang", lang);
+      win.history.replaceState(win.history.state, "", url.href);
+    } catch (error) {
+      /* replaceState를 쓸 수 없으면 저장된 선택과 링크의 lang으로만 유지합니다. */
     }
   }
 
@@ -367,12 +400,16 @@
       if (!SUPPORTED.includes(lang)) return;
       current = lang;
       writeStored(storage, lang);
+      syncLocation(win, lang);
       apply(doc, lang);
       for (const listener of listeners) listener(lang);
     };
     for (const button of doc.querySelectorAll("[data-lang-option]")) {
       button.addEventListener("click", () => setLanguage(button.getAttribute("data-lang-option")));
     }
+    /* 쿼리로 정한 언어도 저장해, lang 없는 주소로 들어와도 같은 언어를 씁니다. */
+    writeStored(storage, current);
+    syncLocation(win, current);
     apply(doc, current);
     return {
       get lang() {
@@ -384,7 +421,7 @@
     };
   }
 
-  const api = { MESSAGES, SUPPORTED, STORAGE_KEY, translate, resolveLanguage, apply, init };
+  const api = { MESSAGES, SUPPORTED, STORAGE_KEY, translate, resolveLanguage, withLang, apply, init };
   if (typeof window !== "undefined" && window.document) {
     api.ready = new Promise((resolve) => {
       const start = () => resolve(init(window));
