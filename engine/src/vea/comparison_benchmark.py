@@ -861,29 +861,33 @@ def format_report(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _write_new_json(path: Path, payload: dict[str, Any]) -> None:
-    """기존 파일을 덮어쓰지 않고 새 보고서를 쓴다."""
-    path = path.expanduser()
+def write_new_text(path: Path, text: str, *, prefix: str = ".vea-report-") -> None:
+    """기존 파일을 덮어쓰지 않고 새 텍스트 파일을 쓴다. 이미 있으면 BenchmarkInputError."""
+    path = Path(path).expanduser()
     if path.exists():
         raise BenchmarkInputError(f"보고서 파일이 이미 있어 덮어쓰지 않습니다: {path.name}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".amo16-", suffix=".json", dir=path.parent)
+    descriptor, temporary = tempfile.mkstemp(prefix=prefix, suffix=path.suffix or ".tmp", dir=path.parent)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
         try:
             os.link(temporary, path)
         except FileExistsError:
             raise
         except OSError:
             # 하드 링크를 지원하지 않는 볼륨: 배타적 생성으로 기존 파일을 덮어쓰지 않는다.
-            with open(path, "x", encoding="utf-8") as handle:
-                handle.write(Path(temporary).read_text(encoding="utf-8"))
+            with open(path, "x", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
     except FileExistsError as error:
         raise BenchmarkInputError(f"보고서 파일이 이미 있어 덮어쓰지 않습니다: {path.name}") from error
     finally:
         os.unlink(temporary)
+
+
+def _write_new_json(path: Path, payload: dict[str, Any]) -> None:
+    """기존 파일을 덮어쓰지 않고 새 보고서를 쓴다."""
+    write_new_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n", prefix=".amo16-")
 
 
 EXIT_CODES = {PASS: 0, FAIL: 1, UNMEASURED: 3}
