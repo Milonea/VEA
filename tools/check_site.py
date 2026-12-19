@@ -6,7 +6,10 @@ verifies, without a browser:
 
 - every HTML page declares ``lang``, charset, viewport, a title and a CSP;
 - no inline script, inline style, ``<style>`` block or ``on*`` handler (CSP);
-- scripts, stylesheets, icons and images are local files inside ``site/``;
+- scripts, stylesheets, icons and images are local files inside ``site/``
+  (icons and images may also be inline ``data:image/`` URIs, because the
+  repository ignores image files);
+- referenced files are not excluded by the root ``.gitignore`` name patterns;
 - local links and ``#fragment`` targets exist, ids are unique;
 - links to this repository's GitHub ``blob``/``tree`` paths exist locally;
 - every ``data-i18n`` key used by HTML or by literal ``t("...")`` calls exists
@@ -17,6 +20,7 @@ verifies, without a browser:
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import sys
@@ -160,6 +164,19 @@ def check_messages(messages: dict[str, dict[str, str]]) -> list[str]:
     return failures
 
 
+def _ignored_name_patterns(repo_root: Path) -> list[str]:
+    """Simple file-name patterns (e.g. ``*.svg``) from the root ``.gitignore``."""
+    path = repo_root / ".gitignore"
+    if not path.is_file():
+        return []
+    patterns = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith(("#", "!")) and "/" not in line:
+            patterns.append(line)
+    return patterns
+
+
 def _is_external(url: str) -> bool:
     parts = urlsplit(url)
     return bool(parts.scheme) or url.startswith("//")
@@ -186,6 +203,7 @@ def check_site(site: Path = SITE, repo_root: Path = ROOT) -> list[str]:
     failures.extend(check_messages(messages))
     known_keys = set(messages.get(LANGUAGES[0], {}))
     scans = {page.resolve(): scan_page(page) for page in pages}
+    ignored_patterns = _ignored_name_patterns(repo_root)
 
     for page, scan in scans.items():
         name = page.relative_to(site.resolve()).as_posix()
@@ -207,12 +225,16 @@ def check_site(site: Path = SITE, repo_root: Path = ROOT) -> list[str]:
             failures.append(f"{name}: i18n key '{key}' is not defined")
 
         for kind, url in scan.resources:
+            if kind in {"link", "img"} and url.startswith("data:image/"):
+                continue
             if _is_external(url):
                 failures.append(f"{name}: external {kind} resource is not allowed: {url}")
                 continue
             target = (page.parent / unquote(url.split("#", 1)[0].split("?", 1)[0])).resolve()
             if not target.is_file() or site.resolve() not in target.parents:
                 failures.append(f"{name}: missing or out-of-site {kind} resource {url}")
+            elif any(fnmatch.fnmatch(target.name, pattern) for pattern in ignored_patterns):
+                failures.append(f"{name}: {kind} resource {url} is excluded by .gitignore and would not be published")
 
         for url in scan.links:
             if url.startswith("mailto:"):

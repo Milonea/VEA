@@ -82,6 +82,16 @@ class CheckSiteTests(unittest.TestCase):
         self.assertTrue(any("missing or out-of-site link missing.html" in item for item in failures))
         self.assertTrue(any("repository link target does not exist: docs/EDITOR_GUIDE.md" in item for item in failures))
 
+    def test_missing_local_asset_is_rejected(self) -> None:
+        (self.site / "assets" / "styles.css").unlink()
+        self.assertTrue(any("missing or out-of-site link resource assets/styles.css" in item for item in self._failures()))
+
+    def test_gitignored_asset_is_rejected(self) -> None:
+        (self.repo / ".gitignore").write_text("# media\n*.svg\nassets/local/\n", encoding="utf-8")
+        (self.site / "assets" / "logo.svg").write_text("<svg/>", encoding="utf-8")
+        self._edit("index.html", "</body>", '<img src="assets/logo.svg" alt=""></body>')
+        self.assertTrue(any("assets/logo.svg is excluded by .gitignore" in item for item in self._failures()))
+
     def test_network_api_in_script_is_rejected(self) -> None:
         with (self.site / "assets" / "demo.js").open("a", encoding="utf-8") as handle:
             handle.write('\nfetch("https://example.com");\n')
