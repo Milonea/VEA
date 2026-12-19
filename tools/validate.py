@@ -69,6 +69,10 @@ def steps_for_scope(
             command=(py, "tools/check_docs.py"),
         ),
         ValidationStep(
+            name="Check homepage and demo site",
+            command=(py, "tools/check_site.py"),
+        ),
+        ValidationStep(
             name="Check public repository hygiene",
             command=(py, "tools/check_public_hygiene.py"),
         ),

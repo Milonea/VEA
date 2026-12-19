@@ -2,6 +2,10 @@
 
 이 문서는 공개 저장소에서 실제 구현·검증된 변경만 기록합니다. 아직 릴리스 태그는 만들지 않았습니다.
 
+## Unreleased — 2026-12-19
+
+- 공식 홈페이지와 한·영 데모(AMO-47 / BETA-05): `site/`에 정적 홈페이지(`index.html`)와 인터랙티브 데모(`demo.html`)를 추가했습니다. 서버·빌드 도구·외부 스크립트·글꼴·분석 도구 없이 동작하고, CSP로 인라인 스크립트와 네트워크 요청을 막으며, `KO`/`EN` 버튼과 `?lang=`으로 한국어·영어를 전환합니다(선택만 브라우저에 저장). 데모는 합성 60초 녹화로 무음 기준·컷 여백, 보존·삭제 지시, 충돌·범위 초과 차단, 승인 지문과 승인 뒤 변경 시 `APPROVAL_STALE` 거부, 컷 이후 SRT·시간 대응표 미리보기를 보여 주는 단순화된 시뮬레이션이며 실제 엔진을 실행하지 않습니다. `tools/check_site.py`(로컬 자원·링크·저장소 문서 링크·CSP·한/영 키와 자리표시자 일치·네트워크 API 금지)를 CI와 `tools/validate.py`에 추가했고, 데모 계산·번역 사전 Node.js 테스트를 `npm test`에 넣었습니다. 홈↔데모 이동·새로고침에서 선택한 언어를 유지하고(주소·사이트 안 링크의 `lang`과 저장된 선택을 함께 갱신), 승인 전 거부된 생성 요청이나 계획 변경 전 생성 결과가 이후 승인만으로 다시 생성되지 않도록 요청을 승인 ID·계획 지문에 묶었습니다. 이 두 흐름은 Playwright 브라우저 테스트(`site/tests/test_site_browser.py`, CI는 러너의 Chrome 사용)로 확인합니다. GitHub Pages 게시 설정과 Safari·Firefox·접근성 도구 검사는 하지 않았습니다.
+
 ## Unreleased — 2026-12-18
 
 - VEA Studio GUI-01 기술 검증: 기존 엔진을 바꾸지 않고 실험용 stdio JSON-RPC 브리지(`python -m vea.studio_bridge`, 프로토콜 `vea-studio-bridge-v0`)를 추가했습니다. 한 줄에 메시지 하나(ASCII JSON)로 주고받고, 엔진 `print`가 프로토콜 스트림에 섞이지 않게 막으며, 긴 작업(`media.waveform`)은 진행률 알림을 보낸 뒤 응답하고 `job.cancel`로 FFmpeg 하위 프로세스까지 멈춥니다. 미디어는 읽기만 합니다. 같은 브리지에 Tauri 2 + React/TS PoC와 PySide6 PoC를 붙여 패키징 크기·기동 시간·재생 형식·다크 테마·한/영 전환을 비교했고, 권장안(PySide6 호스트 + 별도 프로세스 브리지)과 검증 대기 항목을 [기술 검증 문서](docs/VEA_STUDIO_GUI_01_TECH_SPIKE.md)에 남겼습니다. Tauri Rust 셸과 Windows 실기는 검증 대기입니다.
