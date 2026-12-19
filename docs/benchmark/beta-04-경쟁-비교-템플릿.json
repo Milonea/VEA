@@ -1,0 +1,304 @@
+{
+  "schema": "vea-beta04-competitor-comparison",
+  "schema_version": 1,
+  "session": {
+    "linear_issue": "AMO-46",
+    "protocol": "docs/benchmark/beta-04-경쟁-비교-프로토콜.md",
+    "measured_by": "",
+    "measurement_period": "",
+    "notes": "",
+    "synthetic": false
+  },
+  "field_guide": {
+    "공통_증거": "AMO-16과 같은 증거 규칙입니다. product(vea·premiere·firecut·recut·cutback·vrew·makemyclip), product_version, machine_id, os, gpu, storage, codec, settings(비어 있지 않은 객체), source_id(경로 금지), review_log는 모두 채워야 하고, 같은 원본 짝은 machine_id·os·gpu·storage가 같아야 집계됩니다.",
+    "scenario": "monologue_10m(10분 독백), gameplay_30m(30분 게임), multitrack_1h(1시간 다중 트랙), vfr_3h(3시간 이상 VFR), instruction_conflict(지시 충돌), revision_rerender(수정 재출력), other(기타) 중 하나. 같은 원본 짝은 시나리오도 같아야 합니다.",
+    "comparable": "반드시 true 또는 false(불리언). 비교할 수 없으면 false와 not_comparable_reason을 남깁니다.",
+    "측정값_객체": "time·cuts·subtitles·offline은 각각 선택입니다. 재지 않은 차원은 객체를 지우거나 null로 둡니다. 값이 잘못된 객체는 그 차원만 제외됩니다.",
+    "time": "editor_intervention_seconds=파일 선택~Premiere 검수 완료 사이 편집자 조작 시간, rework_seconds=결과 품질을 맞추기 위한 재작업·다른 도구 보완 시간, machine_wait_seconds, total_elapsed_seconds",
+    "cuts": "reference_cut_ranges=정답 삭제 구간 수, true_positive_cuts=맞게 자른 구간, false_positive_cuts=오탐(자르면 안 되는데 자른 구간), false_negative_cuts=미탐(놓친 정답 구간). true_positive_cuts+false_negative_cuts=reference_cut_ranges. required_keep_ranges_total/missed=의뢰서의 명시 유지 구간과 누락 수",
+    "subtitles": "reference_characters=정답 자막 문자 수(공백 제외 권장), character_errors=치환·삭제·삽입 문자 수, timing_checkpoints=시간 검사점 수, max_timing_error_frames=검사점 시간 오차 최대(프레임)",
+    "offline": "network_disabled=네트워크를 끈 상태였는지(true만 집계), completed=끝까지 완료했는지, uploads_detected=외부 전송이 감지됐는지"
+  },
+  "runs": [
+    {
+      "product": "vea",
+      "product_version": "",
+      "machine_id": "",
+      "os": "",
+      "gpu": "",
+      "storage": "",
+      "codec": "",
+      "settings": {},
+      "source_id": "",
+      "review_log": "",
+      "scenario": "",
+      "comparable": true,
+      "not_comparable_reason": "",
+      "time": {
+        "editor_intervention_seconds": null,
+        "machine_wait_seconds": null,
+        "total_elapsed_seconds": null,
+        "rework_seconds": null
+      },
+      "cuts": {
+        "reference_cut_ranges": null,
+        "true_positive_cuts": null,
+        "false_positive_cuts": null,
+        "false_negative_cuts": null,
+        "required_keep_ranges_total": null,
+        "required_keep_ranges_missed": null
+      },
+      "subtitles": {
+        "reference_characters": null,
+        "character_errors": null,
+        "timing_checkpoints": null,
+        "max_timing_error_frames": null
+      },
+      "offline": {
+        "network_disabled": true,
+        "completed": null,
+        "uploads_detected": null
+      }
+    },
+    {
+      "product": "premiere",
+      "product_version": "",
+      "machine_id": "",
+      "os": "",
+      "gpu": "",
+      "storage": "",
+      "codec": "",
+      "settings": {},
+      "source_id": "",
+      "review_log": "",
+      "scenario": "",
+      "comparable": true,
+      "not_comparable_reason": "",
+      "time": {
+        "editor_intervention_seconds": null,
+        "machine_wait_seconds": null,
+        "total_elapsed_seconds": null,
+        "rework_seconds": null
+      },
+      "cuts": {
+        "reference_cut_ranges": null,
+        "true_positive_cuts": null,
+        "false_positive_cuts": null,
+        "false_negative_cuts": null,
+        "required_keep_ranges_total": null,
+        "required_keep_ranges_missed": null
+      },
+      "subtitles": {
+        "reference_characters": null,
+        "character_errors": null,
+        "timing_checkpoints": null,
+        "max_timing_error_frames": null
+      },
+      "offline": {
+        "network_disabled": true,
+        "completed": null,
+        "uploads_detected": null
+      }
+    },
+    {
+      "product": "firecut",
+      "product_version": "",
+      "machine_id": "",
+      "os": "",
+      "gpu": "",
+      "storage": "",
+      "codec": "",
+      "settings": {},
+      "source_id": "",
+      "review_log": "",
+      "scenario": "",
+      "comparable": true,
+      "not_comparable_reason": "",
+      "time": {
+        "editor_intervention_seconds": null,
+        "machine_wait_seconds": null,
+        "total_elapsed_seconds": null,
+        "rework_seconds": null
+      },
+      "cuts": {
+        "reference_cut_ranges": null,
+        "true_positive_cuts": null,
+        "false_positive_cuts": null,
+        "false_negative_cuts": null,
+        "required_keep_ranges_total": null,
+        "required_keep_ranges_missed": null
+      },
+      "subtitles": {
+        "reference_characters": null,
+        "character_errors": null,
+        "timing_checkpoints": null,
+        "max_timing_error_frames": null
+      },
+      "offline": {
+        "network_disabled": true,
+        "completed": null,
+        "uploads_detected": null
+      }
+    },
+    {
+      "product": "recut",
+      "product_version": "",
+      "machine_id": "",
+      "os": "",
+      "gpu": "",
+      "storage": "",
+      "codec": "",
+      "settings": {},
+      "source_id": "",
+      "review_log": "",
+      "scenario": "",
+      "comparable": true,
+      "not_comparable_reason": "",
+      "time": {
+        "editor_intervention_seconds": null,
+        "machine_wait_seconds": null,
+        "total_elapsed_seconds": null,
+        "rework_seconds": null
+      },
+      "cuts": {
+        "reference_cut_ranges": null,
+        "true_positive_cuts": null,
+        "false_positive_cuts": null,
+        "false_negative_cuts": null,
+        "required_keep_ranges_total": null,
+        "required_keep_ranges_missed": null
+      },
+      "subtitles": {
+        "reference_characters": null,
+        "character_errors": null,
+        "timing_checkpoints": null,
+        "max_timing_error_frames": null
+      },
+      "offline": {
+        "network_disabled": true,
+        "completed": null,
+        "uploads_detected": null
+      }
+    },
+    {
+      "product": "cutback",
+      "product_version": "",
+      "machine_id": "",
+      "os": "",
+      "gpu": "",
+      "storage": "",
+      "codec": "",
+      "settings": {},
+      "source_id": "",
+      "review_log": "",
+      "scenario": "",
+      "comparable": true,
+      "not_comparable_reason": "",
+      "time": {
+        "editor_intervention_seconds": null,
+        "machine_wait_seconds": null,
+        "total_elapsed_seconds": null,
+        "rework_seconds": null
+      },
+      "cuts": {
+        "reference_cut_ranges": null,
+        "true_positive_cuts": null,
+        "false_positive_cuts": null,
+        "false_negative_cuts": null,
+        "required_keep_ranges_total": null,
+        "required_keep_ranges_missed": null
+      },
+      "subtitles": {
+        "reference_characters": null,
+        "character_errors": null,
+        "timing_checkpoints": null,
+        "max_timing_error_frames": null
+      },
+      "offline": {
+        "network_disabled": true,
+        "completed": null,
+        "uploads_detected": null
+      }
+    },
+    {
+      "product": "vrew",
+      "product_version": "",
+      "machine_id": "",
+      "os": "",
+      "gpu": "",
+      "storage": "",
+      "codec": "",
+      "settings": {},
+      "source_id": "",
+      "review_log": "",
+      "scenario": "",
+      "comparable": true,
+      "not_comparable_reason": "",
+      "time": {
+        "editor_intervention_seconds": null,
+        "machine_wait_seconds": null,
+        "total_elapsed_seconds": null,
+        "rework_seconds": null
+      },
+      "cuts": {
+        "reference_cut_ranges": null,
+        "true_positive_cuts": null,
+        "false_positive_cuts": null,
+        "false_negative_cuts": null,
+        "required_keep_ranges_total": null,
+        "required_keep_ranges_missed": null
+      },
+      "subtitles": {
+        "reference_characters": null,
+        "character_errors": null,
+        "timing_checkpoints": null,
+        "max_timing_error_frames": null
+      },
+      "offline": {
+        "network_disabled": true,
+        "completed": null,
+        "uploads_detected": null
+      }
+    },
+    {
+      "product": "makemyclip",
+      "product_version": "",
+      "machine_id": "",
+      "os": "",
+      "gpu": "",
+      "storage": "",
+      "codec": "",
+      "settings": {},
+      "source_id": "",
+      "review_log": "",
+      "scenario": "",
+      "comparable": true,
+      "not_comparable_reason": "",
+      "time": {
+        "editor_intervention_seconds": null,
+        "machine_wait_seconds": null,
+        "total_elapsed_seconds": null,
+        "rework_seconds": null
+      },
+      "cuts": {
+        "reference_cut_ranges": null,
+        "true_positive_cuts": null,
+        "false_positive_cuts": null,
+        "false_negative_cuts": null,
+        "required_keep_ranges_total": null,
+        "required_keep_ranges_missed": null
+      },
+      "subtitles": {
+        "reference_characters": null,
+        "character_errors": null,
+        "timing_checkpoints": null,
+        "max_timing_error_frames": null
+      },
+      "offline": {
+        "network_disabled": true,
+        "completed": null,
+        "uploads_detected": null
+      }
+    }
+  ]
+}
