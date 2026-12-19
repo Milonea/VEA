@@ -442,3 +442,87 @@ def test_cli_never_overwrites_and_reports_input_errors(tmp_path, capsys):
 def test_sample_to_stdout(capsys):
     assert cc.main(["sample"]) == 0
     assert json.loads(capsys.readouterr().out)["session"]["synthetic"] is True
+
+
+# ---------------------------------------------------------------------------
+# 검토 HOLD 회귀 (PR #50)
+
+
+def test_cut_pairs_with_different_reference_are_excluded_instead_of_crashing():
+    # 경쟁 제품 정답 컷 0건, VEA 양수: 이전에는 F1 None 비교로 TypeError.
+    runs = paired(10, {"cuts": cuts(9, 1, 1)}, {"cuts": cuts(0, 2, 0)})
+    report = cc.evaluate(document(runs))
+    comparison = report["dimensions"]["cut_accuracy"]["comparisons"]["firecut"]
+    assert comparison["outcome"] == cc.UNMEASURED
+    assert comparison["pairs"] == 0
+    assert any("정답 기준이 달라" in reason and "reference_cut_ranges" in reason for reason in comparison["reasons"])
+    assert "같은 원본 짝 0건 (필요 10건 이상)" in comparison["reasons"]
+    cc.render_markdown(report)
+    cc.render_html(report)
+
+
+def test_reference_mismatch_recounts_minimum_pairs_per_dimension():
+    runs = paired(
+        11,
+        {"cuts": cuts(9, 1, 1), "subtitles": subtitles(10, 0.5)},
+        {"cuts": cuts(6, 4, 4), "subtitles": subtitles(20, 0.5)},
+    )
+    runs[1]["cuts"]["required_keep_ranges_total"] = 7
+    runs[3]["cuts"]["required_keep_ranges_total"] = 7
+    runs[5]["subtitles"]["timing_checkpoints"] = 9
+    runs[7]["subtitles"]["reference_characters"] = 999
+    runs[7]["subtitles"]["character_errors"] = 1
+    report = cc.evaluate(document(runs))
+    cut = report["dimensions"]["cut_accuracy"]["comparisons"]["firecut"]
+    sub = report["dimensions"]["subtitle_quality"]["comparisons"]["firecut"]
+    assert (cut["pairs"], cut["outcome"]) == (9, cc.UNMEASURED)
+    assert (sub["pairs"], sub["outcome"]) == (9, cc.UNMEASURED)
+    assert any("src-00" in r and "required_keep_ranges_total" in r for r in cut["reasons"])
+    assert any("src-02" in r and "timing_checkpoints" in r for r in sub["reasons"])
+    assert any("src-03" in r and "reference_characters" in r for r in sub["reasons"])
+    # 기준이 같은 짝이 충분하면 판정한다.
+    report = cc.evaluate(document(paired(10, {"cuts": cuts(9, 1, 1)}, {"cuts": cuts(6, 4, 4)})))
+    assert outcome(report, "cut_accuracy") == cc.ADVANTAGE
+
+
+def test_subtitle_limit_and_ranking_use_unrounded_values():
+    report = cc.evaluate(document(paired(10, {"subtitles": subtitles(10, 1.0004)}, {"subtitles": subtitles(10, 1.0)})))
+    comparison = report["dimensions"]["subtitle_quality"]["comparisons"]["firecut"]
+    assert comparison["outcome"] == cc.DISADVANTAGE
+    assert comparison["vea"]["max_timing_error_frames"] == 1.0  # 표시만 반올림
+    assert report["claims"] == []
+    report = cc.evaluate(document(paired(10, {"subtitles": subtitles(10, 0.5004)}, {"subtitles": subtitles(10, 0.5)})))
+    assert outcome(report, "subtitle_quality") == cc.DISADVANTAGE
+    # CER 차이가 반올림 자릿수보다 작아도 우열을 가린다.
+    report = cc.evaluate(
+        document(paired(10, {"subtitles": subtitles(1, 0.5, 100000)}, {"subtitles": subtitles(2, 0.5, 100000)}))
+    )
+    comparison = report["dimensions"]["subtitle_quality"]["comparisons"]["firecut"]
+    assert comparison["vea"]["character_error_rate"] == comparison["competitor"]["character_error_rate"]
+    assert comparison["outcome"] == cc.ADVANTAGE
+
+
+def test_cut_ranking_uses_unrounded_f1():
+    # F1 차이가 반올림 자릿수(4) 아래: 0.99999 대 0.99998 수준.
+    vea, other = cuts(99999, 0, 1), cuts(99998, 0, 2)
+    report = cc.evaluate(document(paired(10, {"cuts": vea}, {"cuts": other})))
+    comparison = report["dimensions"]["cut_accuracy"]["comparisons"]["firecut"]
+    assert comparison["vea"]["f1"] == comparison["competitor"]["f1"]
+    assert comparison["outcome"] == cc.ADVANTAGE
+
+
+@pytest.mark.parametrize("value", ["true", "false", 1, 0, None, [], {}])
+def test_session_synthetic_must_be_boolean(value):
+    runs = paired(1, {"offline": offline()}, {"offline": offline(False)})
+    with pytest.raises(cc.ComparisonInputError, match="session.synthetic"):
+        cc.evaluate(document(runs, synthetic=value))
+
+
+def test_session_synthetic_boolean_values_are_accepted(tmp_path, capsys):
+    runs = paired(1, {"offline": offline()}, {"offline": offline(False)})
+    assert cc.evaluate(document(runs, synthetic=False))["claims"]
+    assert cc.evaluate(document(runs, synthetic=True))["claims"] == []
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(document(runs, synthetic="true")), encoding="utf-8")
+    assert cc.main(["summarize", str(path)]) == 2
+    assert "session.synthetic" in capsys.readouterr().err

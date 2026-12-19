@@ -51,6 +51,9 @@ python -m vea.competitor_comparison sample --output <작업 폴더>/beta04-synth
 - 측정값 객체 네 개는 각각 선택입니다. 재지 않은 차원은 객체를 지우거나 `null`로 둡니다. 값이 잘못된 객체는 그 차원만 제외되고 기록의 다른 차원은 그대로 집계됩니다.
 - 공통 증거가 빠지거나 `scenario`가 목록에 없으면 기록 전체가 제외됩니다.
 - **같은 원본 짝:** 비교는 VEA와 비교 대상이 같은 `source_id`·같은 `scenario`·같은 환경(`machine_id`·`os`·`gpu`·`storage`)으로 측정한 기록끼리만 합니다. 다르면 그 짝은 사유와 함께 빠집니다.
+- **같은 정답 기준:** 같은 원본 짝이라도 `cuts`의 `reference_cut_ranges`·`required_keep_ranges_total`, `subtitles`의 `reference_characters`·`timing_checkpoints`가 다르면 그 짝은 해당 차원에서만 사유와 함께 빠지고, 최소 짝 수는 남은 짝으로 다시 셉니다.
+- **판정 값:** 허용치와 우열은 반올림하지 않은 값으로 판정합니다. 보고서의 비율·프레임 값은 표시용으로만 반올림합니다.
+- `session.synthetic`은 생략하거나 불리언 `true`/`false`로 적습니다. 문자열 `"true"` 등은 입력 오류(종료 코드 2)입니다.
 
 ### 3.1 `time` — 편집 소요 시간
 

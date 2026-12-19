@@ -217,6 +217,8 @@ def _check_document(document: Any) -> list[Any]:
     session = document.get("session", {})
     if not isinstance(session, dict):
         raise ComparisonInputError("session은 객체여야 합니다.")
+    if "synthetic" in session and not isinstance(session["synthetic"], bool):
+        raise ComparisonInputError("session.synthetic은 true 또는 false(불리언)여야 합니다.")
     runs = document.get("runs")
     if not isinstance(runs, list):
         raise ComparisonInputError("runs 배열이 필요합니다.")
@@ -330,8 +332,31 @@ def _pairs(runs: list[Run], competitor: str, reasons: list[str]) -> list[tuple[R
     return pairs
 
 
-def _with_dimension(pairs: list[tuple[Run, Run]], dimension: str) -> list[tuple[Run, Run]]:
-    return [(v, o) for v, o in pairs if dimension in v.groups and dimension in o.groups]
+# 같은 원본 짝이라면 같아야 하는 정답 기준. 다르면 그 짝은 해당 차원에서 뺀다.
+REFERENCE_FIELDS = {
+    "cut_accuracy": ("reference_cut_ranges", "required_keep_ranges_total"),
+    "subtitle_quality": ("reference_characters", "timing_checkpoints"),
+}
+
+
+def _with_dimension(
+    pairs: list[tuple[Run, Run]], dimension: str, reasons: list[str]
+) -> list[tuple[Run, Run]]:
+    """두 기록 모두 이 차원을 쟀고 정답 기준이 같은 짝만 남긴다."""
+    usable = []
+    for vea_run, other in pairs:
+        if dimension not in vea_run.groups or dimension not in other.groups:
+            continue
+        differing = [
+            name
+            for name in REFERENCE_FIELDS.get(dimension, ())
+            if vea_run.groups[dimension][name] != other.groups[dimension][name]
+        ]
+        if differing:
+            reasons.append(f"{vea_run.source_id}: 정답 기준이 달라 {DIMENSION_NAMES[dimension]} 비교에서 제외 ({', '.join(differing)})")
+            continue
+        usable.append((vea_run, other))
+    return usable
 
 
 def _not_enough(dimension: str, count: int, reasons: list[str]) -> bool:
@@ -361,7 +386,7 @@ def _compare_time(pairs: list[tuple[Run, Run]], reasons: list[str]) -> dict[str,
         return group["editor_intervention_seconds"] + group["rework_seconds"]
 
     usable = []
-    for vea_run, other in _with_dimension(pairs, "time"):
+    for vea_run, other in _with_dimension(pairs, "time", reasons):
         if effective(other) <= 0:
             reasons.append(f"{other.source_id}: 경쟁 제품 편집 소요 시간이 0이라 절감률을 계산할 수 없어 제외")
             continue
@@ -392,7 +417,8 @@ def _compare_time(pairs: list[tuple[Run, Run]], reasons: list[str]) -> dict[str,
     }
 
 
-def _cut_scores(runs: list[Run]) -> dict[str, Any]:
+def _cut_raw(runs: list[Run]) -> dict[str, Any]:
+    """반올림하지 않은 합계와 정밀도·재현율·F1. 판정은 이 값으로 한다."""
     totals = {name: sum(int(run.groups["cut_accuracy"][name]) for run in runs) for name in CUT_FIELDS}
     tp, fp, fn = totals["true_positive_cuts"], totals["false_positive_cuts"], totals["false_negative_cuts"]
     # 예측한 컷이 없으면 오탐도 없으므로 정밀도 1로 본다(재현율이 그만큼 낮아진다).
@@ -401,18 +427,17 @@ def _cut_scores(runs: list[Run]) -> dict[str, Any]:
     f1 = None
     if recall is not None:
         f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-    return {
-        **totals,
-        "precision": _round(precision),
-        "recall": _round(recall),
-        "f1": _round(f1),
-    }
+    return {**totals, "precision": precision, "recall": recall, "f1": f1}
+
+
+def _cut_display(raw: dict[str, Any]) -> dict[str, Any]:
+    return {**raw, **{name: _round(raw[name]) for name in ("precision", "recall", "f1")}}
 
 
 def _compare_cuts(pairs: list[tuple[Run, Run]], reasons: list[str]) -> dict[str, Any]:
-    usable = _with_dimension(pairs, "cut_accuracy")
-    vea = _cut_scores([v for v, _ in usable])
-    other = _cut_scores([o for _, o in usable])
+    usable = _with_dimension(pairs, "cut_accuracy", reasons)
+    vea = _cut_raw([v for v, _ in usable])
+    other = _cut_raw([o for _, o in usable])
     missed = _vea_keep_missed(usable)
     if _not_enough("cut_accuracy", len(usable), reasons):
         outcome = UNMEASURED
@@ -426,43 +451,57 @@ def _compare_cuts(pairs: list[tuple[Run, Run]], reasons: list[str]) -> dict[str,
         outcome = _sign_outcome(vea["f1"] > other["f1"], vea["f1"] == other["f1"])
         if outcome != PARITY:
             reasons.append(f"F1 VEA {vea['f1']:.3f} / 경쟁 제품 {other['f1']:.3f}")
-    return {"outcome": outcome, "pairs": len(usable), "vea": vea, "competitor": other}
+    return {"outcome": outcome, "pairs": len(usable), "vea": _cut_display(vea), "competitor": _cut_display(other)}
 
 
-def _subtitle_scores(runs: list[Run]) -> dict[str, Any]:
-    characters = sum(int(run.groups["subtitle_quality"]["reference_characters"]) for run in runs)
-    errors = sum(int(run.groups["subtitle_quality"]["character_errors"]) for run in runs)
+def _subtitle_raw(runs: list[Run]) -> dict[str, Any]:
+    """반올림하지 않은 자막 값. 판정은 이 값으로 한다."""
     timing = [run.groups["subtitle_quality"]["max_timing_error_frames"] for run in runs]
     return {
-        "reference_characters": characters,
-        "character_errors": errors,
-        "character_error_rate": _round(errors / characters) if characters else None,
+        "reference_characters": sum(int(run.groups["subtitle_quality"]["reference_characters"]) for run in runs),
+        "character_errors": sum(int(run.groups["subtitle_quality"]["character_errors"]) for run in runs),
         "timing_checkpoints": sum(int(run.groups["subtitle_quality"]["timing_checkpoints"]) for run in runs),
-        "max_timing_error_frames": _round(max(timing), 3) if timing else None,
-        "median_timing_error_frames": _median(timing),
+        "max_timing_error_frames": max(timing) if timing else None,
+        "median_timing_error_frames": statistics.median(timing) if timing else None,
     }
 
 
+def _subtitle_display(raw: dict[str, Any]) -> dict[str, Any]:
+    characters = raw["reference_characters"]
+    return {
+        "reference_characters": characters,
+        "character_errors": raw["character_errors"],
+        "character_error_rate": _round(raw["character_errors"] / characters) if characters else None,
+        "timing_checkpoints": raw["timing_checkpoints"],
+        "max_timing_error_frames": _round(raw["max_timing_error_frames"], 3),
+        "median_timing_error_frames": _round(raw["median_timing_error_frames"], 3),
+    }
+
+
+def _cmp(a: float, b: float) -> int:
+    """-1은 a가 작고(VEA 오류가 적어 나음), 1은 a가 크다."""
+    return (a > b) - (a < b)
+
+
 def _compare_subtitles(pairs: list[tuple[Run, Run]], reasons: list[str]) -> dict[str, Any]:
-    usable = _with_dimension(pairs, "subtitle_quality")
-    vea = _subtitle_scores([v for v, _ in usable])
-    other = _subtitle_scores([o for _, o in usable])
+    usable = _with_dimension(pairs, "subtitle_quality", reasons)
+    vea = _subtitle_raw([v for v, _ in usable])
+    other = _subtitle_raw([o for _, o in usable])
     if _not_enough("subtitle_quality", len(usable), reasons):
         outcome = UNMEASURED
     elif vea["max_timing_error_frames"] > SUBTITLE_MAX_TIMING_ERROR_FRAMES:
         outcome = DISADVANTAGE
         reasons.append(
-            f"VEA 자막 시간 오차 최대 {vea['max_timing_error_frames']}프레임 "
+            f"VEA 자막 시간 오차 최대 {vea['max_timing_error_frames']:g}프레임 "
             f"(허용 {SUBTITLE_MAX_TIMING_ERROR_FRAMES:g}프레임)이라 자막 우위를 주장하지 않음"
         )
     else:
-        cer = (vea["character_error_rate"] > other["character_error_rate"]) - (
-            vea["character_error_rate"] < other["character_error_rate"]
+        # 오류율은 정수 교차곱으로 비교해 나눗셈·반올림 오차 없이 판정한다.
+        cer = _cmp(
+            vea["character_errors"] * other["reference_characters"],
+            other["character_errors"] * vea["reference_characters"],
         )
-        timing = (vea["max_timing_error_frames"] > other["max_timing_error_frames"]) - (
-            vea["max_timing_error_frames"] < other["max_timing_error_frames"]
-        )
-        # -1은 VEA가 낫고(오류가 적음), 1은 경쟁 제품이 낫다.
+        timing = _cmp(vea["max_timing_error_frames"], other["max_timing_error_frames"])
         if cer <= 0 and timing <= 0:
             outcome = PARITY if cer == timing == 0 else ADVANTAGE
         elif cer >= 0 and timing >= 0:
@@ -470,7 +509,12 @@ def _compare_subtitles(pairs: list[tuple[Run, Run]], reasons: list[str]) -> dict
         else:
             outcome = MIXED
             reasons.append("문자 오류율과 시간 오차의 우열이 엇갈림")
-    return {"outcome": outcome, "pairs": len(usable), "vea": vea, "competitor": other}
+    return {
+        "outcome": outcome,
+        "pairs": len(usable),
+        "vea": _subtitle_display(vea),
+        "competitor": _subtitle_display(other),
+    }
 
 
 def _offline_status(runs: list[Run]) -> dict[str, Any]:
@@ -484,7 +528,7 @@ def _offline_status(runs: list[Run]) -> dict[str, Any]:
 
 
 def _compare_offline(pairs: list[tuple[Run, Run]], reasons: list[str]) -> dict[str, Any]:
-    usable = _with_dimension(pairs, "offline")
+    usable = _with_dimension(pairs, "offline", reasons)
     vea = _offline_status([v for v, _ in usable])
     other = _offline_status([o for _, o in usable])
     if _not_enough("offline", len(usable), reasons):
