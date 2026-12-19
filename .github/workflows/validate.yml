@@ -46,6 +46,8 @@ jobs:
         run: npm test
       - name: Check documentation links
         run: python tools/check_docs.py
+      - name: Check homepage and demo site
+        run: python tools/check_site.py
       - name: Check public repository hygiene
         run: python tools/check_public_hygiene.py
       - name: Check policy integrity

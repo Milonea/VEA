@@ -51,6 +51,7 @@ class ValidateEntrypointTests(unittest.TestCase):
         self.assertIn(("npm", "test"), commands)
         self.assertIn(("python", "tools/generate_feature_dashboard.py", "--check"), commands)
         self.assertIn(("python", "tools/check_docs.py"), commands)
+        self.assertIn(("python", "tools/check_site.py"), commands)
         self.assertIn(("python", "tools/check_public_hygiene.py"), commands)
         self.assertIn(("python", "tools/check_policy_integrity.py"), commands)
 

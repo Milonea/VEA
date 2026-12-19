@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ko" data-i18n-title="meta.title.demo">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="VEA는 영상 분석 엔진과 편집기 자동화를 공통 데이터 계약으로 연결하는 MIT 라이선스 오픈소스 프레임워크입니다." data-i18n-attr="content:meta.description">
+  <title>VEA 인터랙티브 데모 — 무음 컷·승인·Premiere 인계</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+  <script src="assets/i18n.js" defer></script>
+  <script src="assets/demo-core.js" defer></script>
+  <script src="assets/demo.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">본문으로 건너뛰기</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="VEA">
+        <img src="assets/favicon.svg" alt="" width="28" height="28">
+        <span>VEA</span>
+      </a>
+      <nav aria-label="주요 메뉴" data-i18n-attr="aria-label:nav.label">
+        <ul class="nav-list">
+          <li><a href="index.html" data-i18n="nav.home">홈</a></li>
+          <li><a href="index.html#features" data-i18n="nav.features">기능</a></li>
+          <li><a href="demo.html" aria-current="page" data-i18n="nav.demo">데모</a></li>
+          <li><a href="https://github.com/Milonea/VEA" rel="noopener" data-i18n="nav.github">GitHub</a></li>
+        </ul>
+      </nav>
+      <div class="lang-switch" role="group" aria-label="언어 선택" data-i18n-attr="aria-label:lang.label">
+        <button type="button" data-lang-option="ko" aria-pressed="true" lang="ko">KO</button>
+        <button type="button" data-lang-option="en" aria-pressed="false" lang="en">EN</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="section">
+    <div class="container">
+      <h1 data-i18n="demo.title">인터랙티브 데모</h1>
+      <p class="lead" data-i18n="demo.lead">합성 60초 녹화로 VEA의 계획 → 승인 → 인계 원칙을 체험합니다.</p>
+      <p class="notice" role="note" data-i18n="demo.disclaimer">이 데모는 브라우저 안에서만 동작하는 단순화된 시뮬레이션입니다. 실제 엔진(vea CLI)을 실행하지 않으며, 결과 수치는 실제 편집 성능이나 실기 검증 결과가 아닙니다.</p>
+      <noscript><p class="notice">JavaScript가 필요합니다. / This demo requires JavaScript.</p></noscript>
+
+      <div class="demo-layout">
+        <aside class="demo-controls">
+          <section class="panel" aria-labelledby="source-title">
+            <h2 id="source-title" data-i18n="demo.source.title">1. 원본</h2>
+            <p data-i18n="demo.source.body">발화 8개가 있는 합성 녹화(60초, 30fps). 원본은 읽기만 합니다.</p>
+          </section>
+
+          <section class="panel" aria-labelledby="settings-title">
+            <h2 id="settings-title" data-i18n="demo.settings.title">2. 무음 기준</h2>
+            <div class="field">
+              <label for="min-gap" data-i18n="demo.minGap">최소 무음 길이</label>
+              <input id="min-gap" type="range" min="400" max="3000" step="100" value="1200">
+              <output id="min-gap-value" for="min-gap">1.2 s</output>
+            </div>
+            <div class="field">
+              <label for="padding" data-i18n="demo.padding">컷 앞뒤 여백</label>
+              <input id="padding" type="range" min="0" max="500" step="50" value="150">
+              <output id="padding-value" for="padding">0.15 s</output>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="instr-title">
+            <h2 id="instr-title" data-i18n="demo.instr.title">3. 의뢰서 지시</h2>
+            <fieldset class="checks">
+              <legend class="visually-hidden" data-i18n="demo.instr.title">3. 의뢰서 지시</legend>
+              <label><input type="checkbox" data-instruction="preserveJoke" checked> <span data-i18n="instr.preserveJoke">00:17–00:25 농담 뒤 여운은 그대로 보존</span></label>
+              <label><input type="checkbox" data-instruction="deleteAside" checked> <span data-i18n="instr.deleteAside">00:43.8–00:49.2 주제와 무관한 이야기 삭제</span></label>
+              <label><input type="checkbox" data-instruction="conflictKeep"> <span data-i18n="instr.conflictKeep">00:46–00:48 유지 (삭제 지시와 충돌)</span></label>
+              <label><input type="checkbox" data-instruction="invalidRange"> <span data-i18n="instr.invalidRange">00:58–01:10 삭제 (원본 길이 초과)</span></label>
+            </fieldset>
+          </section>
+
+          <button type="button" class="button" id="reset" data-i18n="demo.reset">처음 상태로</button>
+        </aside>
+
+        <div class="demo-results">
+          <section class="panel" aria-labelledby="plan-title">
+            <h2 id="plan-title" data-i18n="demo.timeline.title">편집 계획</h2>
+            <p id="plan-status" class="plan-status" role="status" aria-live="polite"></p>
+            <ul id="conflicts" class="conflicts"></ul>
+            <div id="timeline" class="timeline" role="img" aria-label="원본 시간축 위의 발화·컷·보존 구간" data-i18n-attr="aria-label:demo.timeline.label"></div>
+            <div class="timeline-axis" aria-hidden="true"><span>00:00</span><span>00:30</span><span>01:00</span></div>
+            <ul class="legend">
+              <li><span class="swatch speech" aria-hidden="true"></span><span data-i18n="legend.speech">발화</span></li>
+              <li><span class="swatch cut" aria-hidden="true"></span><span data-i18n="legend.cut">무음 컷</span></li>
+              <li><span class="swatch delete" aria-hidden="true"></span><span data-i18n="legend.delete">삭제 지시</span></li>
+              <li><span class="swatch protected" aria-hidden="true"></span><span data-i18n="legend.protected">보존으로 제외된 무음 후보</span></li>
+            </ul>
+            <dl class="summary">
+              <div><dt data-i18n="summary.source">원본 길이</dt><dd id="sum-source">—</dd></div>
+              <div><dt data-i18n="summary.output">출력 길이</dt><dd id="sum-output">—</dd></div>
+              <div><dt data-i18n="summary.saved">줄어든 시간</dt><dd id="sum-saved">—</dd></div>
+              <div><dt data-i18n="summary.cuts">컷 수</dt><dd id="sum-cuts">—</dd></div>
+              <div><dt data-i18n="summary.protected">보존된 무음 후보</dt><dd id="sum-protected">—</dd></div>
+            </dl>
+          </section>
+
+          <section class="panel" aria-labelledby="approve-title">
+            <h2 id="approve-title" data-i18n="demo.approve.title">4. 승인</h2>
+            <button type="button" class="button primary" id="approve" data-i18n="demo.approve.button">이 계획 승인</button>
+            <p id="approval-status" class="approval-status" role="status" aria-live="polite"></p>
+          </section>
+
+          <section class="panel" aria-labelledby="handoff-title">
+            <h2 id="handoff-title" data-i18n="demo.handoff.title">5. Premiere 인계</h2>
+            <button type="button" class="button" id="build" data-i18n="demo.handoff.button">인계 묶음 생성</button>
+            <p id="handoff-status" class="handoff-status" role="status" aria-live="polite"></p>
+            <div id="handoff-output" class="handoff-output" hidden>
+              <h3 data-i18n="handoff.srt">컷 이후 SRT</h3>
+              <pre id="srt-output" class="srt" tabindex="0"></pre>
+              <h3 data-i18n="handoff.timemap">원본↔출력 시간 대응표</h3>
+              <div class="table-wrap" tabindex="0">
+                <table>
+                  <thead><tr><th scope="col">#</th><th scope="col" data-i18n="timemap.source">원본 구간</th><th scope="col" data-i18n="timemap.output">출력 구간</th></tr></thead>
+                  <tbody id="timemap-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel next" aria-labelledby="next-title">
+            <h2 id="next-title" data-i18n="demo.next.title">실제 엔진으로 해 보기</h2>
+            <p data-i18n="demo.next.body">설치 뒤 vea sample create로 합성 샘플 프로젝트를 만들고, vea premiere-handoff로 같은 흐름을 실제 파일로 확인할 수 있습니다.</p>
+            <p><a href="https://github.com/Milonea/VEA/blob/main/docs/INSTALL.ko.md" rel="noopener" data-i18n="start.install">설치 안내 (한국어)</a> · <a href="https://github.com/Milonea/VEA/blob/main/docs/INSTALL.en.md" rel="noopener" data-i18n="start.installEn">Install guide (English)</a></p>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p><span data-i18n="footer.license">MIT License로 배포되는 오픈소스 프로젝트입니다.</span> <a href="https://github.com/Milonea/VEA/blob/main/LICENSE" rel="noopener">LICENSE</a> · <a href="https://github.com/Milonea/VEA/blob/main/docs/SECURITY_PRIVACY.md" rel="noopener" data-i18n="footer.security">보안·개인정보</a></p>
+      <p class="muted" data-i18n="footer.privacy">이 사이트는 쿠키·분석 도구·외부 스크립트를 쓰지 않습니다. 언어 선택만 브라우저에 저장합니다.</p>
+    </div>
+  </footer>
+</body>
+</html>

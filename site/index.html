@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ko" data-i18n-title="meta.title.index">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="VEA는 영상 분석 엔진과 편집기 자동화를 공통 데이터 계약으로 연결하는 MIT 라이선스 오픈소스 프레임워크입니다." data-i18n-attr="content:meta.description">
+  <title>VEA — 원본을 지키는 영상 편집 자동화</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+  <script src="assets/i18n.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">본문으로 건너뛰기</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="VEA">
+        <img src="assets/favicon.svg" alt="" width="28" height="28">
+        <span>VEA</span>
+      </a>
+      <nav aria-label="주요 메뉴" data-i18n-attr="aria-label:nav.label">
+        <ul class="nav-list">
+          <li><a href="#features" data-i18n="nav.features">기능</a></li>
+          <li><a href="#workflow" data-i18n="nav.workflow">작업 흐름</a></li>
+          <li><a href="#status" data-i18n="nav.status">검증 상태</a></li>
+          <li><a href="#start" data-i18n="nav.start">시작하기</a></li>
+          <li><a href="demo.html" data-i18n="nav.demo">데모</a></li>
+          <li><a href="https://github.com/Milonea/VEA" rel="noopener" data-i18n="nav.github">GitHub</a></li>
+        </ul>
+      </nav>
+      <div class="lang-switch" role="group" aria-label="언어 선택" data-i18n-attr="aria-label:lang.label">
+        <button type="button" data-lang-option="ko" aria-pressed="true" lang="ko">KO</button>
+        <button type="button" data-lang-option="en" aria-pressed="false" lang="en">EN</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container hero-inner">
+        <p class="eyebrow" data-i18n="hero.eyebrow">오픈소스 · MIT License · 로컬 우선</p>
+        <h1 data-i18n="hero.title">원본은 지키고, 반복 편집은 계획으로.</h1>
+        <p class="lead" data-i18n="hero.lead">VEA(Video Editing Automation)는 녹화본을 분석해 무음·의뢰서 지시를 반영한 편집 계획을 만들고, 사람이 승인한 계획 하나로 Premiere에서 다시 편집할 수 있는 XML·SRT를 함께 내보냅니다.</p>
+        <div class="cta-row">
+          <a class="button primary" href="demo.html" data-i18n="hero.ctaDemo">데모 체험하기</a>
+          <a class="button" href="https://github.com/Milonea/VEA" rel="noopener" data-i18n="hero.ctaGithub">GitHub에서 보기</a>
+        </div>
+        <p class="note" data-i18n="hero.note">현재 엔진 구현과 자동 회귀 테스트까지 완료된 상태이며, 실제 Windows·Premiere 실기 검증은 진행 전입니다.</p>
+        <div class="hero-visual" aria-hidden="true">
+          <div class="track"><span class="clip c1"></span><span class="gap"></span><span class="clip c2"></span><span class="gap keep"></span><span class="clip c3"></span><span class="gap"></span><span class="clip c4"></span></div>
+          <div class="track out"><span class="clip c1"></span><span class="clip c2"></span><span class="gap keep"></span><span class="clip c3"></span><span class="clip c4"></span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="pillars-title">
+      <div class="container">
+        <h2 id="pillars-title" data-i18n="pillars.title">VEA가 약속하는 것</h2>
+        <div class="grid grid-4">
+          <article class="card">
+            <h3 data-i18n="pillar1.title">원본 비파괴</h3>
+            <p data-i18n="pillar1.body">원본 미디어와 기존 시퀀스를 덮어쓰거나 삭제하지 않습니다. 결과물은 새 폴더와 REVIEW 사본에만 씁니다.</p>
+          </article>
+          <article class="card">
+            <h3 data-i18n="pillar2.title">승인 우선, fail-closed</h3>
+            <p data-i18n="pillar2.body">Dry-run과 실제 실행은 같은 계획을 씁니다. 승인 뒤 입력·설정이 바뀌면 다시 승인하기 전까지 생성을 거부합니다.</p>
+          </article>
+          <article class="card">
+            <h3 data-i18n="pillar3.title">내 컴퓨터에서</h3>
+            <p data-i18n="pillar3.body">분석과 전사는 로컬에서 실행합니다. 진단 자료를 보낼 때도 원본·의뢰문은 항상 빼고 식별 경로를 가립니다.</p>
+          </article>
+          <article class="card">
+            <h3 data-i18n="pillar4.title">계약 기반 크로스플랫폼</h3>
+            <p data-i18n="pillar4.body">macOS·Windows, Python·JavaScript 경계를 버전 지정 JSON Schema와 공용 Fixture로 함께 검증합니다.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section alt" id="workflow" aria-labelledby="workflow-title">
+      <div class="container">
+        <h2 id="workflow-title" data-i18n="workflow.title">작업 흐름</h2>
+        <p class="section-lead" data-i18n="workflow.lead">분석부터 인계까지 네 단계이며, 편집기에 무언가를 쓰기 전에는 항상 사람이 확인합니다.</p>
+        <ol class="steps">
+          <li class="step">
+            <span class="step-num" aria-hidden="true">1</span>
+            <h3 data-i18n="step1.title">분석</h3>
+            <p data-i18n="step1.body">FFprobe로 스트림·트랙을 읽고, 분석용 마이크와 출력 트랙을 따로 고릅니다. VFR과 누락 트랙을 감지합니다.</p>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">2</span>
+            <h3 data-i18n="step2.title">계획</h3>
+            <p data-i18n="step2.body">무음 기준과 의뢰서 지시로 편집 계획을 만듭니다. 명시적 보존이 무음 제거보다 우선합니다.</p>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">3</span>
+            <h3 data-i18n="step3.title">승인</h3>
+            <p data-i18n="step3.body">계획·입력·설정을 지문으로 묶은 승인 기록을 남깁니다. 하나라도 바뀌면 승인이 낡은 것으로 처리됩니다.</p>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">4</span>
+            <h3 data-i18n="step4.title">인계</h3>
+            <p data-i18n="step4.body">승인된 계획 하나에서 FCP7 XML, 컷 이후 SRT, 원본↔출력 시간 대응표를 함께 만듭니다.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="container">
+        <h2 id="features-title" data-i18n="features.title">v1 핵심 요구사항 R1~R7</h2>
+        <p class="section-lead" data-i18n="features.lead">모두 엔진 구현과 자동 회귀 테스트까지 마쳤습니다. 실제 원본·호스트 실기 검증은 별도로 진행합니다.</p>
+        <div class="grid grid-3">
+          <article class="card feature">
+            <h3 data-i18n="r1.title">R1 원본·트랙 선택</h3>
+            <p data-i18n="r1.body">OBS 다중 트랙에서 분석용 트랙과 출력 트랙을 분리하고, 샘플 디코딩으로 미리 진단합니다.</p>
+            <p class="badges"><span class="badge ok" data-i18n="badge.implemented">구현 · 자동 테스트</span><span class="badge wait" data-i18n="badge.pending">실기 검증 대기</span></p>
+          </article>
+          <article class="card feature">
+            <h3 data-i18n="r2.title">R2 로컬 전사</h3>
+            <p data-i18n="r2.body">모델 설치 뒤 오프라인 CPU 전사. CUDA가 없으면 대체 경로를 안내하고 용어 교정은 개별 취소할 수 있습니다.</p>
+            <p class="badges"><span class="badge ok" data-i18n="badge.implemented">구현 · 자동 테스트</span><span class="badge wait" data-i18n="badge.pending">실기 검증 대기</span></p>
+          </article>
+          <article class="card feature">
+            <h3 data-i18n="r3.title">R3 지시 충돌 차단</h3>
+            <p data-i18n="r3.body">유지·삭제 동시 지시, 보존 구간 안의 컷, 역전·범위 초과 구간은 검토 전까지 실행을 막습니다.</p>
+            <p class="badges"><span class="badge ok" data-i18n="badge.implemented">구현 · 자동 테스트</span><span class="badge wait" data-i18n="badge.pending">실기 검증 대기</span></p>
+          </article>
+          <article class="card feature">
+            <h3 data-i18n="r4.title">R4 채널 프로필 재사용</h3>
+            <p data-i18n="r4.body">용어집·트랙 규칙·무음 기준을 불변 버전으로 저장하고, 채널을 바꿔도 설정이 새지 않습니다.</p>
+            <p class="badges"><span class="badge ok" data-i18n="badge.implemented">구현 · 자동 테스트</span><span class="badge wait" data-i18n="badge.pending">실기 검증 대기</span></p>
+          </article>
+          <article class="card feature">
+            <h3 data-i18n="r5.title">R5 편집 가능한 Premiere 인계</h3>
+            <p data-i18n="r5.body">XML·SRT·시간 대응표를 한 계획에서 만들고, 검사점별 1프레임 이내 오차를 대조합니다.</p>
+            <p class="badges"><span class="badge ok" data-i18n="badge.implemented">구현 · 자동 테스트</span><span class="badge wait" data-i18n="badge.pending">실기 검증 대기</span></p>
+          </article>
+          <article class="card feature">
+            <h3 data-i18n="r6.title">R6 승인·복구</h3>
+            <p data-i18n="r6.body">변경 시 재승인을 요구하고, 중단 뒤 재개 결과가 정상 실행과 일치하며 원본 해시를 유지합니다.</p>
+            <p class="badges"><span class="badge ok" data-i18n="badge.implemented">구현 · 자동 테스트</span><span class="badge wait" data-i18n="badge.pending">실기 검증 대기</span></p>
+          </article>
+          <article class="card feature">
+            <h3 data-i18n="r7.title">R7 혼자 설치하고 해결하기</h3>
+            <p data-i18n="r7.body">한국어·영어 설치 안내, 환경 진단과 오류 코드별 복구 안내, 합성 샘플 프로젝트, 동의 기반 진단 내보내기.</p>
+            <p class="badges"><span class="badge ok" data-i18n="badge.implemented">구현 · 자동 테스트</span><span class="badge wait" data-i18n="badge.pending">실기 검증 대기</span></p>
+          </article>
+          <article class="card feature cta-card">
+            <h3 data-i18n="demoCta.title">설치 전에 흐름부터 보고 싶다면</h3>
+            <p data-i18n="demoCta.body">브라우저에서 합성 60초 녹화로 무음 컷, 보존 지시, 승인, 인계 SRT 생성을 직접 조작해 보세요.</p>
+            <p><a class="button primary" href="demo.html" data-i18n="hero.ctaDemo">데모 체험하기</a></p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section alt" id="status" aria-labelledby="status-title">
+      <div class="container narrow">
+        <h2 id="status-title" data-i18n="status.title">솔직한 검증 상태</h2>
+        <p data-i18n="status.body">VEA는 아직 프로덕션 릴리스 준비 완료가 아닙니다. CI 통과는 실제 Premiere·GPU·Apple Silicon·외장 SSD 검증을 뜻하지 않으며, 우리는 이 상태들을 따로 기록합니다.</p>
+        <ul class="status-list">
+          <li class="done" data-i18n="status.item1">완료: JSON Schema 계약, 엔진·JavaScript 자동 회귀 테스트, 합성 호스트 검증</li>
+          <li class="pending" data-i18n="status.item2">대기: 실제 Windows·Premiere 가져오기 대조, Whisper CPU/CUDA 전사, 신규 계정 설치 실기</li>
+          <li class="open" data-i18n="status.item3">미정: 결제·판매처 연동, VEA Studio 데스크톱 호스트 확정</li>
+        </ul>
+        <p><a href="https://github.com/Milonea/VEA/blob/main/docs/FEATURE_SUPPORT_MATRIX.md" rel="noopener" data-i18n="status.link">기능 지원표 전체 보기</a></p>
+      </div>
+    </section>
+
+    <section class="section" id="start" aria-labelledby="start-title">
+      <div class="container narrow">
+        <h2 id="start-title" data-i18n="start.title">시작하기</h2>
+        <p class="section-lead" data-i18n="start.lead">Python 3.11 이상과 Node.js 20 이상, 미디어 기능에는 FFmpeg·FFprobe가 필요합니다.</p>
+        <ol class="start-steps">
+          <li>
+            <p data-i18n="start.step1">저장소를 받고 엔진을 설치합니다.</p>
+            <pre><code>git clone https://github.com/Milonea/VEA.git
+cd VEA
+python -m pip install -e ./engine</code></pre>
+          </li>
+          <li>
+            <p data-i18n="start.step2">환경을 점검합니다.</p>
+            <pre><code>vea setup check</code></pre>
+          </li>
+          <li>
+            <p data-i18n="start.step3">합성 샘플 프로젝트로 전체 흐름을 실행합니다.</p>
+            <pre><code>vea sample create ./vea-sample --run</code></pre>
+          </li>
+        </ol>
+        <ul class="link-list">
+          <li><a href="https://github.com/Milonea/VEA/blob/main/docs/INSTALL.ko.md" rel="noopener" data-i18n="start.install">설치 안내 (한국어)</a></li>
+          <li><a href="https://github.com/Milonea/VEA/blob/main/docs/INSTALL.en.md" rel="noopener" data-i18n="start.installEn">Install guide (English)</a></li>
+          <li><a href="https://github.com/Milonea/VEA/blob/main/docs/EDITOR_GUIDE.md" rel="noopener" data-i18n="start.editor">편집자용 E2E 가이드</a></li>
+          <li><a href="https://github.com/Milonea/VEA/blob/main/docs/PREMIERE_HANDOFF.md" rel="noopener" data-i18n="start.handoff">Premiere 인계 안내</a></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p><span data-i18n="footer.license">MIT License로 배포되는 오픈소스 프로젝트입니다.</span> <a href="https://github.com/Milonea/VEA/blob/main/LICENSE" rel="noopener">LICENSE</a> · <a href="https://github.com/Milonea/VEA/blob/main/docs/SECURITY_PRIVACY.md" rel="noopener" data-i18n="footer.security">보안·개인정보</a> · <a href="https://github.com/Milonea/VEA/blob/main/CHANGELOG.md" rel="noopener" data-i18n="footer.changelog">변경 기록</a></p>
+      <p class="muted" data-i18n="footer.privacy">이 사이트는 쿠키·분석 도구·외부 스크립트를 쓰지 않습니다. 언어 선택만 브라우저에 저장합니다.</p>
+    </div>
+  </footer>
+</body>
+</html>

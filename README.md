@@ -41,6 +41,7 @@ python -m unittest discover -s packages/python/tests -v
 python -m pytest engine/tests -q
 npm test
 python tools/check_docs.py
+python tools/check_site.py
 python tools/check_public_hygiene.py
 python tools/check_policy_integrity.py
 ```
@@ -93,6 +94,7 @@ macOS는 코드 개발과 경량 전처리, Windows는 실제 제작과 Premiere
 - 구조·계약: [아키텍처](docs/ARCHITECTURE.md), [작업 요청·결과 계약](docs/AGENT_INTEGRATION_CONTRACT.md), [Extension 개발](docs/EXTENSION_DEVELOPMENT.md), [Recipe 개발](docs/RECIPE_DEVELOPMENT.md), [Premiere 통합](docs/PREMIERE_INTEGRATION.md)
 - VEA Studio(Phase 2): [GUI-01 기술 검증 — Tauri 대 PySide6](docs/VEA_STUDIO_GUI_01_TECH_SPIKE.md), [Core·Studio 경계 설계(DIST-01)](docs/VEA_CORE_STUDIO_BOUNDARY.md), [ADR 0001](docs/adr/0001-core-studio-boundary.md)
 - VEA Studio(Phase 2): [Studio 브리지 프로토콜 `vea-studio-bridge-v1`(1차 통합 알파)](docs/VEA_STUDIO_BRIDGE_PROTOCOL.md)
+- 홈페이지·데모: [공식 홈페이지와 한·영 인터랙티브 데모](site/README.md) — 정적 HTML(`site/index.html`, `site/demo.html`), 로컬·GitHub Pages용
 - 상태·검증: [기능 지원표](docs/FEATURE_SUPPORT_MATRIX.md), [기능 지원 상태판 HTML](docs/feature-support-dashboard.html), [통합 실기 테스트 체크리스트](docs/INTEGRATION_TEST_CHECKLIST.md), [Windows host 검증 체크리스트](docs/WINDOWS_HOST_VALIDATION_CHECKLIST.md)
 - 공개 경계: [보안·개인정보](docs/SECURITY_PRIVACY.md), [라이선스·원본 권리 결정 기록](docs/LICENSE_PROVENANCE.md), [제3자 라이선스 감사](docs/VEA_THIRD_PARTY_LICENSE_AUDIT.md), [Migration Matrix](docs/MIGRATION_MATRIX.md)
 
