@@ -1,0 +1,83 @@
+{
+  "schema": "vea-beta04-competitor-report",
+  "schema_version": 1,
+  "synthetic": false,
+  "session": {
+    "linear_issue": "AMO-46",
+    "measurement_period": "2026-12-24 KST",
+    "notes": "Apple M2에서 합성 원본 1건을 3회 실행한 실측입니다. 자동 처리 중앙값 7.929초, 컷 TP 2 · FP 0 · FN 0, 자막 오류 1/74자, 최대 15.06프레임 오차입니다. 편집자 시간과 오프라인 동작은 미측정입니다. 외부 제품 전체 [실측 대기]"
+  },
+  "products": {
+    "vea": {
+      "name": "VEA",
+      "role": "vea",
+      "accepted_runs": 1
+    }
+  },
+  "dimensions": {
+    "time": {
+      "name": "편집 소요 시간",
+      "min_pairs": 20,
+      "comparisons": {}
+    },
+    "cut_accuracy": {
+      "name": "컷 정확도(오탐·미탐)",
+      "min_pairs": 10,
+      "comparisons": {}
+    },
+    "subtitle_quality": {
+      "name": "자막 품질",
+      "min_pairs": 10,
+      "comparisons": {}
+    },
+    "offline": {
+      "name": "로컬 오프라인 동작",
+      "min_pairs": 1,
+      "comparisons": {}
+    }
+  },
+  "matrix": {},
+  "claims": [],
+  "synthetic_advantages": [],
+  "baseline_advantages": [],
+  "scenarios": {
+    "monologue_10m": {
+      "name": "10분 독백",
+      "vea_runs": 0,
+      "pairs": {}
+    },
+    "gameplay_30m": {
+      "name": "30분 게임",
+      "vea_runs": 0,
+      "pairs": {}
+    },
+    "multitrack_1h": {
+      "name": "1시간 다중 트랙",
+      "vea_runs": 0,
+      "pairs": {}
+    },
+    "vfr_3h": {
+      "name": "3시간 이상 VFR",
+      "vea_runs": 0,
+      "pairs": {}
+    },
+    "instruction_conflict": {
+      "name": "지시 충돌",
+      "vea_runs": 0,
+      "pairs": {}
+    },
+    "revision_rerender": {
+      "name": "수정 재출력",
+      "vea_runs": 0,
+      "pairs": {}
+    },
+    "other": {
+      "name": "기타",
+      "vea_runs": 1,
+      "pairs": {}
+    }
+  },
+  "accepted_runs": 1,
+  "excluded_runs": [],
+  "excluded_measurements": []
+}
