@@ -256,9 +256,10 @@ def inspect_outputs(folder: Path) -> dict:
             }
         )
     return {
-        "tokenizer_sha256": hashlib.sha256(
-            Path(tokenizer_path).read_bytes()
-        ).hexdigest(),
+        "model_file": {
+            "name": Path(tokenizer_path).name,
+            "sha256": hashlib.sha256(Path(tokenizer_path).read_bytes()).hexdigest(),
+        },
         "outputs": outputs,
     }
 

@@ -186,7 +186,10 @@
     }
   ],
   "postprocessing": {
-    "tokenizer_sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+    "model_file": {
+      "name": "tokenizer.json",
+      "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"
+    },
     "outputs": [
       {
         "text_tokens_per_segment": [
