@@ -1,0 +1,2 @@
+# AMO-46: 공개 Systran/faster-whisper-small 모델의 tokenizer.json을 재해시해 SHA-256 체크섬 오탐으로 확인한 과거 기록 한 건.
+24ce44078cb2d2501a53bde527db5959c8bf7bcb:docs/benchmark/beta-04-mac/review.json:generic-api-key:189
