@@ -1,0 +1,226 @@
+{
+  "vea": "0.1.0",
+  "python": "3.13.3",
+  "macos": "27.2.1",
+  "cpu": "Apple M2",
+  "ffmpeg": "7.1.1",
+  "source_sha256": "86bd9d768fd6e1de8a1d8dcc71fdc870bb18006def08e0a8d57a072c5811c0e4",
+  "reference_edges_seconds": [
+    0.5019583333333333,
+    20.047083333333333
+  ],
+  "trials": [
+    {
+      "started_utc": "2026-12-23T21:41:47.341457+00:00",
+      "prepare_seconds": 0.537608,
+      "transcribe_seconds": 8.13856,
+      "total_seconds": 8.676168,
+      "child_cpu_seconds": 17.09,
+      "kept_source_frames": [
+        [
+          0,
+          240
+        ],
+        [
+          330,
+          570
+        ],
+        [
+          660,
+          900
+        ]
+      ],
+      "removed_source_frames": [
+        [
+          240,
+          330
+        ],
+        [
+          570,
+          660
+        ]
+      ],
+      "cuts": {
+        "reference_cut_ranges": 2,
+        "true_positive_cuts": 2,
+        "false_positive_cuts": 0,
+        "false_negative_cuts": 0,
+        "required_keep_ranges_total": 3,
+        "required_keep_ranges_missed": 0
+      },
+      "transcript_text_sha256": "a3ce88362ad850c98ca4555bcae9b0f7f5a270c014aa000d10a2b249a4d500e1",
+      "subtitle_edges_seconds": [
+        0.0,
+        19.76
+      ],
+      "subtitles": {
+        "reference_characters": 74,
+        "character_errors": 1,
+        "timing_checkpoints": 2,
+        "max_timing_error_frames": 15.058749999999998
+      },
+      "backend": {
+        "backend": "faster-whisper",
+        "backend_version": "1.2.1",
+        "model": "small",
+        "device": "cpu",
+        "compute_type": "int8",
+        "chunk_cache_hits": 0
+      }
+    },
+    {
+      "started_utc": "2026-12-23T21:41:56.019321+00:00",
+      "prepare_seconds": 0.964378,
+      "transcribe_seconds": 6.964917,
+      "total_seconds": 7.929295,
+      "child_cpu_seconds": 16.59,
+      "kept_source_frames": [
+        [
+          0,
+          240
+        ],
+        [
+          330,
+          570
+        ],
+        [
+          660,
+          900
+        ]
+      ],
+      "removed_source_frames": [
+        [
+          240,
+          330
+        ],
+        [
+          570,
+          660
+        ]
+      ],
+      "cuts": {
+        "reference_cut_ranges": 2,
+        "true_positive_cuts": 2,
+        "false_positive_cuts": 0,
+        "false_negative_cuts": 0,
+        "required_keep_ranges_total": 3,
+        "required_keep_ranges_missed": 0
+      },
+      "transcript_text_sha256": "a3ce88362ad850c98ca4555bcae9b0f7f5a270c014aa000d10a2b249a4d500e1",
+      "subtitle_edges_seconds": [
+        0.0,
+        19.76
+      ],
+      "subtitles": {
+        "reference_characters": 74,
+        "character_errors": 1,
+        "timing_checkpoints": 2,
+        "max_timing_error_frames": 15.058749999999998
+      },
+      "backend": {
+        "backend": "faster-whisper",
+        "backend_version": "1.2.1",
+        "model": "small",
+        "device": "cpu",
+        "compute_type": "int8",
+        "chunk_cache_hits": 0
+      }
+    },
+    {
+      "started_utc": "2026-12-23T21:42:03.950214+00:00",
+      "prepare_seconds": 0.566409,
+      "transcribe_seconds": 5.088975,
+      "total_seconds": 5.655384,
+      "child_cpu_seconds": 14.87,
+      "kept_source_frames": [
+        [
+          0,
+          240
+        ],
+        [
+          330,
+          570
+        ],
+        [
+          660,
+          900
+        ]
+      ],
+      "removed_source_frames": [
+        [
+          240,
+          330
+        ],
+        [
+          570,
+          660
+        ]
+      ],
+      "cuts": {
+        "reference_cut_ranges": 2,
+        "true_positive_cuts": 2,
+        "false_positive_cuts": 0,
+        "false_negative_cuts": 0,
+        "required_keep_ranges_total": 3,
+        "required_keep_ranges_missed": 0
+      },
+      "transcript_text_sha256": "a3ce88362ad850c98ca4555bcae9b0f7f5a270c014aa000d10a2b249a4d500e1",
+      "subtitle_edges_seconds": [
+        0.0,
+        19.76
+      ],
+      "subtitles": {
+        "reference_characters": 74,
+        "character_errors": 1,
+        "timing_checkpoints": 2,
+        "max_timing_error_frames": 15.058749999999998
+      },
+      "backend": {
+        "backend": "faster-whisper",
+        "backend_version": "1.2.1",
+        "model": "small",
+        "device": "cpu",
+        "compute_type": "int8",
+        "chunk_cache_hits": 0
+      }
+    }
+  ],
+  "postprocessing": {
+    "tokenizer_sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+    "outputs": [
+      {
+        "text_tokens_per_segment": [
+          15,
+          19,
+          15
+        ],
+        "subtitle_crossings_seconds": [
+          8,
+          16
+        ]
+      },
+      {
+        "text_tokens_per_segment": [
+          15,
+          19,
+          15
+        ],
+        "subtitle_crossings_seconds": [
+          8,
+          16
+        ]
+      },
+      {
+        "text_tokens_per_segment": [
+          15,
+          19,
+          15
+        ],
+        "subtitle_crossings_seconds": [
+          8,
+          16
+        ]
+      }
+    ]
+  }
+}
