@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from _r7_helpers import offline  # noqa: F401
 from vea import diagnostics, licensing
 from vea.cli import main
 

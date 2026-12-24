@@ -24,7 +24,6 @@ from .disk_space import (
     disk_space_message,
     disk_space_report,
     estimate_prepare_space,
-    estimate_transcription_scratch,
 )
 from .environment import collect_environment, select_transcription_device
 from .glossary import revert_glossary_corrections
@@ -39,7 +38,7 @@ from .media import (
     probe_media,
     require_binary,
 )
-from .models import EditDecision, FrameRate, InstructionSet, TimelineClip
+from .models import FrameRate, InstructionSet, TimelineClip
 from .package import finalize_handoff, premiere_verification_status, refresh_codex_handoff_report, write_cuts_csv, _has_verified_premiere_subtitles
 from .premiere import export_fcp7_xml, export_video_only_source_xml
 from . import premiere_handoff
@@ -63,7 +62,7 @@ from .subtitles import (
     write_srt,
     write_transcript_artifacts,
 )
-from .timecode import format_srt_timestamp, frames_to_seconds
+from .timecode import format_srt_timestamp
 from .timeline import TimelineError, build_timeline, make_edit_map
 from .runtime_settings import (
     ResolvedTranscription,
@@ -2733,7 +2732,6 @@ def _command_silence_split(args: argparse.Namespace) -> int:
             "--overwrite를 지정하세요: " + ", ".join(existing_outputs)
         )
 
-    existing_boundaries = set(cut_frames)
     project_name = str(project_meta.get("title") or root.name)
     output_folder = root / "08_PREMIERE"
     suggested_filename = version_filename(project_name, "REVIEW", ".prproj", directory=output_folder)
@@ -2791,7 +2789,6 @@ def _command_silence_split(args: argparse.Namespace) -> int:
             "preserve_video_effects": True,
             "reason": "Razor API는 Premiere 27.1+에서 사용할 수 있습니다. 패널이 런타임 지원 여부를 확인하며 미지원 버전에서는 검토 마커만 추가합니다.",
         },
-        "validation_status": "analysis_ready" if not analysis.get("blocked") else "needs_review",
     }
     payload = {
         **analysis,

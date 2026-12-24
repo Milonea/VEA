@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import PySide6
-from PySide6.QtCore import QByteArray, QObject, QProcess, QProcessEnvironment, Qt, QTimer, QUrl, Signal, qVersion
+from PySide6.QtCore import QByteArray, QObject, QProcess, QProcessEnvironment, QTimer, QUrl, Signal, qVersion
 from PySide6.QtGui import QColor, QPainter, QPalette
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget

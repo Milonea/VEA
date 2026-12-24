@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from _r7_helpers import T0, clock, machine, offline  # noqa: F401
+from _r7_helpers import T0
 from vea import distribution_build, licensing, sample_project
 from vea.cli import main
 

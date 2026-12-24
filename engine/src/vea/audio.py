@@ -6,7 +6,7 @@ import subprocess
 from fractions import Fraction
 from pathlib import Path
 
-from .media import AudioStream, MediaInfo, MediaToolError, require_binary
+from .media import MediaInfo, MediaToolError, require_binary
 from .models import TimelineClip
 from .timecode import round_fraction
 

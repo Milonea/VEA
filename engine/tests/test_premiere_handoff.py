@@ -952,7 +952,6 @@ def test_mute_range_verdict_does_not_depend_on_array_order(expected, observed, p
 
 def test_approve_during_build_does_not_lose_issued_approval(project, monkeypatch):
     import threading
-    import time
 
     approval_a = handoff.approve_plan(project)["approval"]["approval_id"]
     original_lock = handoff._ledger_lock

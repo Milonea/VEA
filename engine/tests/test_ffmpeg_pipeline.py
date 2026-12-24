@@ -23,7 +23,6 @@ from vea.models import FrameRate, TimelineClip
 from vea.package import finalize_handoff
 from vea.premiere import export_fcp7_xml
 from vea.project import initialize_project
-from vea.timecode import frames_to_seconds
 
 
 FFMPEG = shutil.which("ffmpeg")
@@ -81,7 +80,6 @@ def synthetic_media(tmp_path):
 
 
 def _clips(source: Path) -> list[TimelineClip]:
-    fps = FrameRate.parse(30)
     return [
         TimelineClip(
             source_file=str(source),
