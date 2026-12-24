@@ -6,15 +6,24 @@ from pathlib import Path
 
 
 def normalize_path(path: str | Path) -> str:
-    """Resolve a local path and normalize its Unicode spelling for portable records."""
-    resolved = str(Path(path).expanduser().resolve())
-    return unicodedata.normalize("NFC", resolved)
+    """Resolve a path for I/O without rewriting Unicode names that can be distinct on disk."""
+    return str(Path(path).expanduser().resolve())
 
 
 def same_path(left: str | Path, right: str | Path) -> bool:
-    left_path = os.path.normcase(normalize_path(left).replace("\\", "/"))
-    right_path = os.path.normcase(normalize_path(right).replace("\\", "/"))
-    return left_path == right_path
+    left_path = normalize_path(left)
+    right_path = normalize_path(right)
+    left_key = os.path.normcase(left_path.replace("\\", "/"))
+    right_key = os.path.normcase(right_path.replace("\\", "/"))
+    if left_key == right_key:
+        return True
+    if unicodedata.normalize("NFC", left_key) != unicodedata.normalize("NFC", right_key):
+        return False
+    # Only the filesystem can tell if the two spellings refer to one file.
+    try:
+        return os.path.samefile(left_path, right_path)
+    except OSError:
+        return False
 
 
 def same_recorded_path(left: str, right: str) -> bool:

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -178,8 +179,9 @@ def test_cancel_running_job_over_real_pipes() -> None:
 
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg not installed")
-def test_waveform_peaks_for_unicode_path(tmp_path: Path) -> None:
-    source = tmp_path / "한글 경로" / "샘플 클립.m4a"
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_waveform_peaks_for_unicode_path(tmp_path: Path, form: str) -> None:
+    source = tmp_path / unicodedata.normalize(form, "한글 경로/샘플 클립.m4a")
     source.parent.mkdir()
     subprocess.run(
         ["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "sine=frequency=220:duration=3",
@@ -187,11 +189,14 @@ def test_waveform_peaks_for_unicode_path(tmp_path: Path) -> None:
         check=True,
         timeout=60,
     )
-    before = source.stat().st_mtime_ns, source.stat().st_size
+    before = source.stat().st_mtime_ns, source.read_bytes()
     bridge = BridgeProcess()
     try:
         bridge.send(_req(1, "media.probe", path=str(source)))
-        probe = bridge.until(lambda f: f.get("id") == 1)[-1]["result"]
+        response = bridge.until(lambda f: f.get("id") == 1)[-1]
+        assert "error" not in response, response
+        probe = response["result"]
+        assert probe["path"] == str(source.resolve())
         assert len(probe["audio_streams"]) == 1
         bridge.send(_req(2, "media.waveform", path=str(source), buckets=300))
         seen = bridge.until(lambda f: f.get("id") == 2)
@@ -204,4 +209,4 @@ def test_waveform_peaks_for_unicode_path(tmp_path: Path) -> None:
         assert bridge.until(lambda f: f.get("id") == 3)[-1]["error"]["code"] == studio_bridge.MEDIA_ERROR
     finally:
         assert bridge.close() == 0
-    assert (source.stat().st_mtime_ns, source.stat().st_size) == before
+    assert (source.stat().st_mtime_ns, source.read_bytes()) == before
