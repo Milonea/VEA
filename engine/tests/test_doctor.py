@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-import types
 from types import SimpleNamespace
 
 from vea import cli

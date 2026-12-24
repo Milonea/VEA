@@ -920,7 +920,6 @@ def _record_bundle_state(root: Path, approval_id: str, manifest_sha256: str, sta
 
 def _reuse_bundle(root: Path, approval_id: str, record: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
     """Reuse the existing folder for this approval. Caller holds the ledger lock."""
-    target = root / BUNDLE_ROOT / approval_id
     manifest, problem = _bundle_problem(root, approval_id)
     if manifest is None:
         raise HandoffError(

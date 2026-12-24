@@ -662,7 +662,7 @@ def test_interrupted_transcription_resumes_completed_chunk_without_duplicate_seg
         glossary_path = tmp_path / "recovery" / "glossary.txt"
         glossary_path.write_text("\n".join(glossary) + "\n", encoding="utf-8")
         kwargs["glossary_file"] = glossary_path
-    factory = FakeWhisperFactory(**SCENARIOS[scenario]["factory"]).install(monkeypatch)
+    FakeWhisperFactory(**SCENARIOS[scenario]["factory"]).install(monkeypatch)
     module = sys.modules["faster_whisper"]
     real_transcribe = module.WhisperModel.transcribe
     inference_calls = 0

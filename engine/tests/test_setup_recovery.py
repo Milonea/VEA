@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from _r7_helpers import T0, clock, issue, keyring, machine, release_build, write  # noqa: F401
+from _r7_helpers import T0, issue, keyring, write
 from vea import cli, diagnostics, licensing, recovery, sample_project, setup_check
 from vea.cli import build_parser, main
 

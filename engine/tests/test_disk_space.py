@@ -3,7 +3,6 @@ from types import SimpleNamespace
 import pytest
 
 from vea.disk_space import (
-    DEFAULT_SAFETY_RESERVE_BYTES,
     disk_space_report,
     estimate_prepare_space,
     estimate_transcription_scratch,

@@ -8,7 +8,6 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from .models import FrameRate
 from .paths import normalize_path
 
 VOICE_HINTS = ("mic", "microphone", "voice", "discord", "chat", "보이스", "마이크", "음성")

@@ -335,6 +335,7 @@ def test_handoff_build_rejects_malformed_expectations(tmp_path: Path) -> None:
         _req(1, "project.create", project_dir=str(tmp_path / "p")),
         _req(2, "handoff.build", expected_approval_id=""),
         _req(3, "handoff.build", expected_plan_id=7),
+        sequential=True,
     ))
     for request_id in (2, 3):
         assert by_id[request_id]["error"]["code"] == studio_bridge.INVALID_PARAMS
@@ -367,6 +368,7 @@ def test_handoff_approve_requires_confirmation(tmp_path: Path) -> None:
         _req(2, "handoff.approve"),
         _req(3, "handoff.approve", confirm=True),
         _req(4, "handoff.build"),
+        sequential=True,
     )
     by_id = _by_id(frames)
     assert by_id[2]["error"]["data"]["error_code"] == "APPROVAL_CONFIRMATION_REQUIRED"
