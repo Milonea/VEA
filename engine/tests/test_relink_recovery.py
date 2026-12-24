@@ -88,7 +88,18 @@ def test_failed_replace_does_not_restore_unchanged_target(project, monkeypatch, 
     assert "RELINK_ROLLBACK_FAILED" not in str(caught.value)
     assert project / "10_REPORTS" / "existing.md" in restored
     assert inventory(project) == before
-    assert target.stat() == target_stat
+    # inventory() reads the files, which can advance atime across a second
+    # boundary. Compare identity and modification metadata at full precision.
+    current = target.stat()
+    assert current.st_dev == target_stat.st_dev
+    assert current.st_ino == target_stat.st_ino
+    assert current.st_mode == target_stat.st_mode
+    assert current.st_nlink == target_stat.st_nlink
+    assert current.st_uid == target_stat.st_uid
+    assert current.st_gid == target_stat.st_gid
+    assert current.st_size == target_stat.st_size
+    assert current.st_mtime_ns == target_stat.st_mtime_ns
+    assert current.st_ctime_ns == target_stat.st_ctime_ns
 
 
 @pytest.mark.parametrize("operation", ["metadata", "new_file", "xml", "source_copy", "version", "checkpoint_rename", "temporary_create"])

@@ -194,7 +194,7 @@ def test_subtitle_valid_duration_keeps_review_hold_code(tmp_path):
     target = tmp_path / "out.srt"
     assert main(["subtitles", str(source), "--output", str(target)]) == 2
     assert target.is_file()
-    report = json.loads(target.with_suffix(".validation.json").read_text())
+    report = json.loads(target.with_suffix(".validation.json").read_text(encoding="utf-8"))
     assert any(issue["code"] == "out_of_range" for issue in report["issues"])
 
 

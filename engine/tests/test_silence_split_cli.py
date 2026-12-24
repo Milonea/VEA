@@ -77,33 +77,33 @@ def test_existing_plan_is_held_and_requires_regeneration(tmp_path):
     transcript.unlink()
     assert _run(project) == 2
     plan_path = project / "10_REPORTS" / "silence_split_plan.json"
-    assert json.loads(plan_path.read_text())["analysis"]["blocked"] is True
-    assert json.loads((project / "manifest.json").read_text())["smart_silence_split"]["validation_status"] == "needs_review"
-    assert json.loads((project / "manifest.json").read_text())["smart_silence_split"]["analysis_status"] == "needs_review"
-    assert json.loads((project / "checkpoint.json").read_text())["stages"]["silence_split_analysis"]["status"] == "needs_review"
-    transcript.write_text((project / "07_TRANSCRIPTS" / "transcript.srt").read_text())
+    assert json.loads(plan_path.read_text(encoding="utf-8"))["analysis"]["blocked"] is True
+    assert json.loads((project / "manifest.json").read_text(encoding="utf-8"))["smart_silence_split"]["validation_status"] == "needs_review"
+    assert json.loads((project / "manifest.json").read_text(encoding="utf-8"))["smart_silence_split"]["analysis_status"] == "needs_review"
+    assert json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))["stages"]["silence_split_analysis"]["status"] == "needs_review"
+    transcript.write_bytes((project / "07_TRANSCRIPTS" / "transcript.srt").read_bytes())
     with pytest.raises(FileExistsError):
         _run(project)
     assert _run(project, "--overwrite") == 0
-    assert json.loads(plan_path.read_text())["reviewed_input"] is True
+    assert json.loads(plan_path.read_text(encoding="utf-8"))["reviewed_input"] is True
 
 
 def test_verification_cue_change_invalidates_cache(tmp_path):
     project, _, _ = _project(tmp_path)
     assert _run(project) == 0
     path = project / "10_REPORTS" / "premiere_subtitle_verification.json"
-    evidence = json.loads(path.read_text())
+    evidence = json.loads(path.read_text(encoding="utf-8"))
     evidence["cue_count"] = 3
-    path.write_text(json.dumps(evidence))
+    path.write_text(json.dumps(evidence), encoding="utf-8")
     with pytest.raises(FileExistsError):
         _run(project)
-    plan = json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text())
+    plan = json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text(encoding="utf-8"))
     assert plan["validation_status"] == "needs_review"
     assert plan["analysis"]["blocked"] is True
-    manifest = json.loads((project / "manifest.json").read_text())
+    manifest = json.loads((project / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["smart_silence_split"]["analysis_status"] == "needs_review"
     assert manifest["smart_silence_split"]["validation_status"] == "needs_review"
-    assert json.loads((project / "checkpoint.json").read_text())["stages"]["silence_split_analysis"]["status"] == "needs_review"
+    assert json.loads((project / "checkpoint.json").read_text(encoding="utf-8"))["stages"]["silence_split_analysis"]["status"] == "needs_review"
     assert _run(project, "--overwrite") == 2
 
 
@@ -111,9 +111,9 @@ def test_verification_cue_change_invalidates_cache(tmp_path):
 def test_legacy_numbers_require_migration(tmp_path, field, value):
     project, _, _ = _project(tmp_path)
     path = project / "10_REPORTS" / "premiere_subtitle_verification.json"
-    evidence = json.loads(path.read_text())
+    evidence = json.loads(path.read_text(encoding="utf-8"))
     evidence[field] = value
-    path.write_text(json.dumps(evidence))
+    path.write_text(json.dumps(evidence), encoding="utf-8")
     with pytest.raises(ValueError):
         _run(project)
 
@@ -152,7 +152,7 @@ def test_silence_split_stops_with_needs_review_without_reviewed_srt(tmp_path, ca
     assert result == 2
     assert not transcript.exists()
     assert "needs_review" in capsys.readouterr().out
-    assert json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text())["validation_status"] == "needs_review"
+    assert json.loads((project / "10_REPORTS" / "silence_split_plan.json").read_text(encoding="utf-8"))["validation_status"] == "needs_review"
     assert not (project / "10_REPORTS" / "silence_candidates.json").exists()
 
 
