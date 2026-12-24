@@ -1,9 +1,11 @@
 import json
 import os
 from fractions import Fraction
+from types import SimpleNamespace
 
 import pytest
 
+from vea import checkpoint
 from vea.checkpoint import Checkpoint, atomic_write_text, canonical_hash, file_fingerprint
 from vea.instruction_parser import parse_instructions
 from vea.models import FrameRate
@@ -132,6 +134,39 @@ def test_file_fingerprint_stat_and_hash(tmp_path):
     assert default["hash_mode"] == "sha256" and default["sha256"] == full["sha256"]
 
 
+def _changed_stat(stat, field):
+    fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_birthtime_ns")
+    values = {name: getattr(stat, name, 0) for name in fields}
+    values[field] += 1
+    return SimpleNamespace(**values)
+
+
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+@pytest.mark.parametrize("field", ["st_ctime_ns", "st_ino", "st_dev", "st_size", "st_mtime_ns"])
+def test_fingerprint_compares_handle_with_path(tmp_path, monkeypatch, platform, field):
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"source")
+    handle_stat = _changed_stat(source.stat(), field)
+    monkeypatch.setattr(checkpoint, "os", SimpleNamespace(name=platform, fstat=lambda fd: handle_stat))
+
+    if platform == "nt" and field == "st_ctime_ns":
+        assert file_fingerprint(source)["size_bytes"] == 6
+    else:
+        with pytest.raises(OSError, match="SHA-256"):
+            file_fingerprint(source)
+
+
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+def test_fingerprint_rejects_change_between_handle_reads(tmp_path, monkeypatch, platform):
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"source")
+    stat = source.stat()
+    snapshots = iter((_changed_stat(stat, "st_ctime_ns"), stat))
+    monkeypatch.setattr(checkpoint, "os", SimpleNamespace(name=platform, fstat=lambda fd: next(snapshots)))
+    with pytest.raises(OSError, match="SHA-256"):
+        file_fingerprint(source)
+
+
 def test_full_fingerprint_detects_content_change_with_same_size_and_mtime(tmp_path):
     source = tmp_path / "source.bin"
     source.write_bytes(b"before")
@@ -163,6 +198,47 @@ def test_changed_input_content_invalidates_a_checkpoint_signature(tmp_path):
     assert not checkpoint.cached("analysis", changed_signature, [output])
 
 
+@pytest.mark.parametrize("winerror", [5, 32, 33])
+def test_checkpoint_retries_windows_reader_conflict(tmp_path, monkeypatch, winerror):
+    target = tmp_path / "checkpoint.json"
+    target.write_bytes(b"old")
+    replace = os.replace
+    attempts = []
+
+    def busy_once(source, destination):
+        attempts.append(source)
+        assert target.read_bytes() == b"old"
+        if len(attempts) == 1:
+            error = PermissionError("reader busy")
+            error.winerror = winerror
+            raise error
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", busy_once)
+    atomic_write_text(target, "new")
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert target.read_bytes() == b"new"
+
+
+def test_checkpoint_stops_retrying_and_preserves_previous_file(tmp_path, monkeypatch):
+    target = tmp_path / "checkpoint.json"
+    target.write_bytes(b"old")
+    delays = []
+
+    def busy(source, destination):
+        error = PermissionError("reader busy")
+        error.winerror = 5
+        raise error
+
+    monkeypatch.setattr(os, "replace", busy)
+    monkeypatch.setattr(checkpoint.time, "sleep", delays.append)
+    with pytest.raises(PermissionError, match="reader busy"):
+        atomic_write_text(target, "new")
+    assert 0 < sum(delays) < 1
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.glob(".checkpoint.json.*.tmp")) == []
+
+
 def test_atomic_text_write_keeps_previous_file_when_replace_fails(tmp_path, monkeypatch):
     target = tmp_path / "validation.md"
     target.write_text("previous valid report", encoding="utf-8")
@@ -181,6 +257,6 @@ def test_atomic_text_write_keeps_previous_file_when_replace_fails(tmp_path, monk
 def test_corrupt_checkpoint_is_preserved(tmp_path):
     path = tmp_path / "checkpoint.json"
     path.write_text("{bad json", encoding="utf-8")
-    checkpoint = Checkpoint(tmp_path, "p2")
+    Checkpoint(tmp_path, "p2")
     assert (tmp_path / "checkpoint.corrupt.json").read_text(encoding="utf-8") == "{bad json"
     assert json.loads(path.read_text(encoding="utf-8"))["project_id"] == "p2"

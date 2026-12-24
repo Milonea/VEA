@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,8 +15,13 @@ CHECKPOINT_VERSION = 1
 STAGE_STATUSES = {"pending", "running", "completed", "failed", "needs_review", "skipped"}
 
 
-def _stat_identity(stat: os.stat_result) -> tuple[int, int, int, int, int]:
-    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+def _stat_identity(stat: os.stat_result, *, cross_api: bool = False) -> tuple[int, ...]:
+    identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    # On Windows stat() and fstat() can report creation and change times
+    # respectively as ctime. Keep ctime for same-handle and POSIX checks.
+    if cross_api and os.name == "nt":
+        return identity + (getattr(stat, "st_birthtime_ns", 0),)
+    return identity + (stat.st_ctime_ns,)
 
 
 def canonical_hash(value: Any) -> str:
@@ -40,12 +46,29 @@ def file_fingerprint(path: str | Path, full_hash: bool = True) -> dict[str, Any]
                 digest.update(chunk)
             after = os.fstat(handle.fileno())
         current_path = file.stat()
-        if _stat_identity(before) != _stat_identity(after) or _stat_identity(after) != _stat_identity(current_path):
+        if (
+            _stat_identity(before) != _stat_identity(after)
+            or _stat_identity(after, cross_api=True) != _stat_identity(current_path, cross_api=True)
+        ):
             raise OSError(f"파일 SHA-256 계산 중 입력이 변경되었습니다: {file}")
         result["sha256"] = digest.hexdigest()
         result["size_bytes"] = after.st_size
         result["mtime_ns"] = after.st_mtime_ns
     return result
+
+
+def _replace_atomic(temporary: Path, target: Path) -> None:
+    # Studio Bridge polls checkpoint.json. On Windows a reader without
+    # FILE_SHARE_DELETE can briefly block the rename, even after fsync.
+    for delay in (0.01, 0.02, 0.04, 0.08):
+        try:
+            os.replace(temporary, target)
+            return
+        except OSError as exc:
+            if target.name != "checkpoint.json" or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+    os.replace(temporary, target)
 
 
 def atomic_write_bytes(path: str | Path, payload: bytes) -> None:
@@ -60,7 +83,7 @@ def atomic_write_bytes(path: str | Path, payload: bytes) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, target)
+        _replace_atomic(temporary, target)
     except BaseException:
         try:
             os.unlink(temporary)
